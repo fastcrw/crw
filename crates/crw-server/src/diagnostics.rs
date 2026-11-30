@@ -35,7 +35,8 @@ pub fn search_startup_status(cfg: &SearchConfig) -> (Level, String) {
     } else {
         (
             Level::WARN,
-            "search: enabled but no [search].searxng_url — /v1/search will return 503".to_string(),
+            "search: enabled but no [search].search_backend_url, so /v1/search will return 503"
+                .to_string(),
         )
     }
 }
@@ -92,7 +93,7 @@ mod tests {
     fn startup_status_enabled_no_url_warns() {
         let (level, msg) = search_startup_status(&cfg(true, None));
         assert_eq!(level, Level::WARN);
-        assert!(msg.contains("no [search].searxng_url"), "{msg}");
+        assert!(msg.contains("no [search].search_backend_url"), "{msg}");
     }
 
     #[test]

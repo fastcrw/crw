@@ -5,7 +5,7 @@ use crate::commands::setup::config_file::{self, SearchSection, UserConfig};
 use crate::commands::setup::docker::{self, DockerStatus};
 use crate::commands::setup::searxng;
 use crate::commands::setup::ui::{self, SetupError, SummaryItem};
-use dialoguer::Select;
+use dialoguer::{Input, Select};
 
 /// Run the local setup flow.
 ///
@@ -46,11 +46,15 @@ pub async fn run(non_interactive: bool) -> Result<(), SetupError> {
     println!("  local search backend in Docker.");
     println!();
 
+    let saved_backend_url = saved_search_backend_url();
     let search_backend_url = if non_interactive {
-        ui::print_info("Skipping search backend setup (--non-interactive).");
-        None
+        match &saved_backend_url {
+            Some(url) => ui::print_info(&format!("Keeping search backend {url}.")),
+            None => ui::print_info("Skipping search backend setup (--non-interactive)."),
+        }
+        saved_backend_url
     } else {
-        prompt_searxng_setup().await?
+        prompt_searxng_setup(saved_backend_url.as_deref()).await?
     };
 
     println!();
@@ -277,19 +281,38 @@ async fn handle_download_failure() -> Result<bool, SetupError> {
     }
 }
 
+/// The `[search].search_backend_url` already saved in config.toml, if any.
+/// Setup keeps it unless the user picks another backend or explicitly skips
+/// search, so a hand-set URL survives a re-run for anything else.
+fn saved_search_backend_url() -> Option<String> {
+    let path = config_file::user_config_path().ok()?;
+    config_file::read_user_config(&path)
+        .ok()?
+        .search?
+        .search_backend_url
+        .filter(|url| !url.trim().is_empty())
+}
+
 /// Prompt for SearXNG setup.
-async fn prompt_searxng_setup() -> Result<Option<String>, SetupError> {
+async fn prompt_searxng_setup(saved: Option<&str>) -> Result<Option<String>, SetupError> {
     let status = searxng::check_status();
 
-    // If already running, just return the URL
-    if let searxng::SearxngStatus::Running { url } = &status {
+    // The wizard's own container is running. Use it, unless a different URL
+    // is saved: that one was chosen on purpose, so ask instead of replacing it.
+    if let searxng::SearxngStatus::Running { url } = &status
+        && saved.is_none_or(|saved| saved == url)
+    {
         ui::print_success(&format!("Search backend already running at {}", url));
         return Ok(Some(url.clone()));
     }
 
+    if let Some(url) = saved {
+        ui::print_detail(&format!("Saved search backend: {url}"));
+    }
+
     let items = vec![
         "Yes, using Docker (recommended)\n      • Auto-managed container\n      • ~500MB disk space\n      • Starts automatically when needed",
-        "No, I'll set it up myself\n      • Manual setup required\n      • Set CRW_SEARCH_BACKEND_URL to your instance",
+        "No, I'll set it up myself\n      • Enter the URL of your own instance\n      • Saved to ~/.config/crw/config.toml",
         "Skip (no search feature)\n      • crw search command won't work\n      • Scraping still works fine",
     ];
 
@@ -304,23 +327,61 @@ async fn prompt_searxng_setup() -> Result<Option<String>, SetupError> {
     match choice {
         0 => {
             if !ensure_docker_ready().await? {
-                return Ok(None);
+                return Ok(saved.map(str::to_string));
             }
             searxng::pull_image().await?;
-            let url = searxng::start_container().await?;
-            Ok(Some(url))
+            match searxng::start_container().await {
+                Ok(url) => Ok(Some(url)),
+                Err(error) if searxng::is_port_conflict(&error) => {
+                    ui::print_error(&format!(
+                        "Port {} is already in use by another program, so the search backend container could not start.",
+                        searxng::SEARXNG_DEFAULT_PORT
+                    ));
+                    ui::print_detail("Enter the URL of a search backend you run yourself instead.");
+                    prompt_search_backend_url(saved)
+                }
+                Err(error) => Err(error.into()),
+            }
         }
-        1 => {
-            ui::print_info(
-                "Set up a search backend and export CRW_SEARCH_BACKEND_URL when it is ready",
-            );
-            Ok(None)
-        }
+        1 => prompt_search_backend_url(saved),
         2 => {
-            ui::print_info("Skipping search backend setup");
+            match saved {
+                Some(url) => ui::print_info(&format!("Removed the saved search backend ({url})")),
+                None => ui::print_info("Skipping search backend setup"),
+            }
             Ok(None)
         }
         _ => unreachable!(),
+    }
+}
+
+/// Ask for the URL of a search backend the user runs themselves. It is written
+/// to config.toml, the one place `crw search`, `crw serve` and `crw mcp` all
+/// read. An empty answer keeps whatever was saved before.
+fn prompt_search_backend_url(saved: Option<&str>) -> Result<Option<String>, SetupError> {
+    let theme = ui::select_style();
+    let mut input = Input::<String>::with_theme(&theme)
+        .with_prompt("  Search backend URL (e.g., http://localhost:8888)")
+        .allow_empty(true)
+        .validate_with(|input: &String| validate_backend_url(input));
+    if let Some(url) = saved {
+        input = input.default(url.to_string());
+    }
+    let url = input.interact_text().map_err(ui::handle_dialoguer_error)?;
+    let url = url.trim();
+    if url.is_empty() {
+        ui::print_info("No URL entered. Re-run `crw setup --local` when your instance is ready.");
+        return Ok(saved.map(str::to_string));
+    }
+    Ok(Some(url.to_string()))
+}
+
+fn validate_backend_url(input: &str) -> Result<(), &'static str> {
+    let input = input.trim();
+    if input.is_empty() || input.starts_with("http://") || input.starts_with("https://") {
+        Ok(())
+    } else {
+        Err("URL must start with http:// or https://")
     }
 }
 
@@ -368,6 +429,14 @@ fn build_user_config(search_backend_url: Option<&str>) -> UserConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_url_validation_accepts_http_urls_and_empty() {
+        assert!(validate_backend_url("http://localhost:8888").is_ok());
+        assert!(validate_backend_url(" https://search.example.com ").is_ok());
+        assert!(validate_backend_url("").is_ok());
+        assert!(validate_backend_url("localhost:8888").is_err());
+    }
 
     #[test]
     fn local_setup_leaves_llm_configuration_demand_driven() {

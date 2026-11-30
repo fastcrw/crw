@@ -149,9 +149,23 @@ fn create_container() -> Result<String, String> {
             "--cpus",
             "1.0",
         ],
-    )?;
+    )
+    .inspect_err(|error| {
+        // `docker run` creates the container before it binds the port, so a
+        // port conflict leaves a stopped container behind that the next run
+        // would try to start again. Remove it so a re-run starts clean.
+        if is_port_conflict(error) {
+            let _ = docker::remove_container(SEARXNG_CONTAINER_NAME);
+        }
+    })?;
 
     Ok(container_id)
+}
+
+/// Whether a `docker run`/`docker start` error means the host port is taken.
+pub fn is_port_conflict(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("port is already allocated") || error.contains("address already in use")
 }
 
 /// Resolve the SearXNG settings file path under the user's config directory.
@@ -746,6 +760,19 @@ search:
         let mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn port_conflict_errors_are_recognised() {
+        assert!(is_port_conflict(
+            "docker: Error response from daemon: driver failed programming external connectivity on endpoint searxng: Bind for 0.0.0.0:8080 failed: port is already allocated."
+        ));
+        assert!(is_port_conflict(
+            "Error starting userland proxy: listen tcp4 0.0.0.0:8080: bind: address already in use"
+        ));
+        assert!(!is_port_conflict(
+            "Unable to find image 'searxng/searxng:latest' locally"
+        ));
     }
 
     #[test]

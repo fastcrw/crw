@@ -298,7 +298,7 @@ pub async fn search_inner(
         .ok_or_else(|| {
             CrwError::SearchDisabled(
                 "Search is disabled. Set [search].search_backend_url in config or define \
-                 CRW_SEARCH__SEARXNG_URL to point at a search backend instance."
+                 CRW_SEARCH__SEARCH_BACKEND_URL to point at a search backend instance."
                     .into(),
             )
         })?
