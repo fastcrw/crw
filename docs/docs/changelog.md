@@ -8,6 +8,13 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.49.5](https://github.com/fastcrw/crw/compare/v0.49.4...v0.49.5) (2026-11-30)
+
+
+### Bug Fixes
+
+* **cli:** keep the saved search backend and stop guessing port 8080 ([ff798a2](https://github.com/fastcrw/crw/commit/ff798a2a95cd80568d7be92c7d4f4917136aaa37))
+
 ## [0.49.4](https://github.com/fastcrw/crw/compare/v0.49.3...v0.49.4) (2026-11-28)
 
 
