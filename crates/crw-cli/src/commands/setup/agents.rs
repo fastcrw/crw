@@ -69,6 +69,27 @@ const AGENTS: &[Agent] = &[
     },
 ];
 
+/// Say what was skipped instead of skipping silently, and how to do it by
+/// hand. Pi has no MCP config to register into, so it gets its extension.
+fn print_nothing_detected(home: &Path) {
+    println!();
+    ui::print_section_header("AI TOOL INTEGRATION (OPTIONAL)");
+    let names = AGENTS.iter().map(|agent| agent.name).collect::<Vec<_>>();
+    ui::print_info(&format!(
+        "No supported AI coding tool found ({}).",
+        names.join(", ")
+    ));
+    ui::print_detail("For another MCP client, add a server that runs `crw mcp`.");
+    ui::print_detail("Client guides: https://docs.fastcrw.com/mcp-clients/");
+    if home.join(PI_CONFIG_DIR).is_dir() {
+        ui::print_detail("Pi detected: add web search and scrape tools with:");
+        ui::print_detail("  npx github:fastcrw/pi-crw install");
+    }
+}
+
+/// Pi's config directory. Pi takes tools as extensions, not MCP servers.
+const PI_CONFIG_DIR: &str = ".pi";
+
 /// Offer MCP + skill registration after the primary Cloud/Local setup has
 /// already succeeded. Every failure below is non-fatal: an integration helper
 /// must never turn a valid CRW configuration into a failed setup.
@@ -78,6 +99,7 @@ pub fn offer_install() {
     };
     let detected = detect_agents(&home);
     if detected.is_empty() {
+        print_nothing_detected(&home);
         return;
     }
 

@@ -1,6 +1,7 @@
 //! Search subcommand — web search through CRW Cloud or a local backend.
 
 use super::diag::is_managed_api_url;
+use super::setup::searxng;
 use clap::{Args, ValueEnum};
 use crw_core::config::AppConfig;
 use crw_core::types::SearchResult;
@@ -10,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const DEFAULT_CLOUD_API_URL: &str = "https://api.fastcrw.com";
-const DEFAULT_LOCAL_SEARCH_URL: &str = "http://127.0.0.1:8080";
 
 #[derive(Debug, PartialEq, Eq)]
 enum SearchTarget {
@@ -21,6 +21,8 @@ enum SearchTarget {
     Local {
         backend_url: String,
     },
+    /// No backend URL and no Cloud credentials anywhere.
+    Unconfigured,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -113,7 +115,7 @@ pub async fn run(args: SearchArgs) {
             .expect("failed to build HTTP client"),
     );
 
-    let target = resolve_search_target(args.search_backend_url.as_deref());
+    let target = resolve_search_target(args.search_backend_url.as_deref()).await;
 
     let results = match &target {
         SearchTarget::Cloud { api_url, api_key } => {
@@ -135,6 +137,16 @@ pub async fn run(args: SearchArgs) {
                     std::process::exit(1);
                 }
             }
+        }
+        SearchTarget::Unconfigured => {
+            eprintln!("error: no search backend configured");
+            eprintln!();
+            eprintln!("hint: set one up with either of:");
+            eprintln!("          crw setup --local     # run or enter a local search backend");
+            eprintln!("          crw setup --cloud     # use fastCRW Cloud search");
+            eprintln!();
+            eprintln!("      or pass --search-backend-url <URL> for a single search.");
+            std::process::exit(1);
         }
         SearchTarget::Local { backend_url } => {
             let client = SearxngClient::new(
@@ -383,18 +395,38 @@ fn local_error_message(error: &SearchError) -> String {
     }
 }
 
-fn resolve_search_target(explicit_backend: Option<&str>) -> SearchTarget {
+async fn resolve_search_target(explicit_backend: Option<&str>) -> SearchTarget {
     let legacy_backend = non_empty_env("CRW_SEARXNG_URL");
     let env_api_url = non_empty_env("CRW_API_URL");
     let env_api_key = non_empty_env("CRW_API_KEY");
     let config = AppConfig::load().ok();
-    choose_search_target(
+    match choose_search_target(
         explicit_backend,
         legacy_backend.as_deref(),
         env_api_url.as_deref(),
         env_api_key.as_deref(),
         config.as_ref(),
-    )
+    ) {
+        // A container that `crw setup` started before it wrote its URL to
+        // config.toml still counts. Anything else on that port is not ours,
+        // so the query is never sent to whatever happens to listen there.
+        // `docker ps` can hang against a stuck daemon, so it gets a short
+        // budget and runs off the async thread.
+        SearchTarget::Unconfigured => {
+            let status = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::task::spawn_blocking(searxng::check_status),
+            )
+            .await;
+            match status {
+                Ok(Ok(searxng::SearxngStatus::Running { url })) => {
+                    SearchTarget::Local { backend_url: url }
+                }
+                _ => SearchTarget::Unconfigured,
+            }
+        }
+        target => target,
+    }
 }
 
 fn choose_search_target(
@@ -423,10 +455,11 @@ fn choose_search_target(
         };
     }
 
-    SearchTarget::Local {
-        backend_url: config
-            .and_then(|cfg| cfg.search.search_backend_url.clone())
-            .unwrap_or_else(|| DEFAULT_LOCAL_SEARCH_URL.to_string()),
+    match config.and_then(|cfg| cfg.search.resolve_backend_url()) {
+        Some(backend_url) => SearchTarget::Local {
+            backend_url: backend_url.to_string(),
+        },
+        None => SearchTarget::Unconfigured,
     }
 }
 
@@ -526,11 +559,37 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_search_uses_local_default() {
+    fn unconfigured_search_is_reported_not_guessed() {
         assert_eq!(
             choose_search_target(None, None, None, None, None),
+            SearchTarget::Unconfigured
+        );
+        assert_eq!(
+            choose_search_target(None, None, None, None, Some(&AppConfig::default())),
+            SearchTarget::Unconfigured
+        );
+    }
+
+    #[test]
+    fn legacy_searxng_url_key_still_selects_local() {
+        let mut cfg = AppConfig::default();
+        cfg.search.searxng_url = Some("https://search.example.com".to_string());
+        assert_eq!(
+            choose_search_target(None, None, None, None, Some(&cfg)),
             SearchTarget::Local {
-                backend_url: DEFAULT_LOCAL_SEARCH_URL.to_string(),
+                backend_url: "https://search.example.com".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn configured_local_backend_is_used() {
+        let mut cfg = AppConfig::default();
+        cfg.search.search_backend_url = Some("http://localhost:8888".to_string());
+        assert_eq!(
+            choose_search_target(None, None, None, None, Some(&cfg)),
+            SearchTarget::Local {
+                backend_url: "http://localhost:8888".to_string(),
             }
         );
     }

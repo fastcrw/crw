@@ -10,7 +10,7 @@ pub(crate) use crw_core::user_config as config_file;
 mod docker;
 pub(crate) mod llm;
 mod local;
-mod searxng;
+pub(crate) mod searxng;
 mod shell;
 pub mod ui;
 mod wizard;

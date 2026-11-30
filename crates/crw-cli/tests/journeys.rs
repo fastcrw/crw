@@ -250,7 +250,8 @@ fn journey_c_setup_local_non_interactive_writes_config_and_exits_zero() {
 }
 
 /// Choosing Local after Cloud is a real mode switch. Persisted Cloud routing
-/// must not silently keep winning after Local setup reports success.
+/// must not silently keep winning after Local setup reports success. A search
+/// backend the user saved is not Cloud routing: scripted setup keeps it.
 #[test]
 fn local_setup_removes_previous_cloud_routing() {
     let config_dir = tempfile::tempdir().expect("tempdir");
@@ -286,7 +287,7 @@ search_backend_url = "http://old-search:8080"
     assert!(!config.contains("[client]"));
     assert!(!config.contains("api.fastcrw.com"));
     assert!(!config.contains("fc-old-cloud"));
-    assert!(!config.contains("old-search"));
+    assert!(config.contains(r#"search_backend_url = "http://old-search:8080""#));
 }
 
 /// A legacy shell export has higher precedence than the new Local config and

@@ -38,7 +38,9 @@ fn keys(state: &AppState) -> ResearchKeys<'_> {
 fn searxng(state: &AppState) -> Result<Arc<SearxngClient>, CrwError> {
     state.searxng.as_ref().cloned().ok_or_else(|| {
         CrwError::SearchDisabled(
-            "Search is disabled. Set [search].searxng_url or CRW_SEARCH__SEARXNG_URL.".into(),
+            "Search is disabled. Set [search].search_backend_url or \
+             CRW_SEARCH__SEARCH_BACKEND_URL."
+                .into(),
         )
     })
 }
