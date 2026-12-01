@@ -84,7 +84,14 @@ fn fold_prescraped(pool: &mut [SearchResult], prescraped: &[SearchResult]) {
             r.links = src.links.clone();
             r.metadata = src.metadata.clone();
             r.truncated = src.truncated;
-            r.safety = src.safety.clone();
+            if let Some(found) = &src.safety {
+                let info = r.safety.get_or_insert_with(|| SafetyInfo { flags: vec![] });
+                for f in &found.flags {
+                    if !info.flags.contains(f) {
+                        info.flags.push(f.clone());
+                    }
+                }
+            }
         } else if src.error.is_some() {
             r.error = src.error.clone();
         }
