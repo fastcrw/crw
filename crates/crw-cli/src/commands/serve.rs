@@ -102,6 +102,14 @@ pub async fn run(args: ServeArgs) {
             std::process::exit(1);
         }
     };
+    // Known-phishing host list for search screening. Server entry points only,
+    // so stdio MCP, smoke and diag never download it.
+    if !state.config.search.safety_blocklist_url.is_empty() {
+        crw_search::safety::spawn_blocklist_refresh(
+            state.blocklist.clone(),
+            state.config.search.safety_blocklist_url.clone(),
+        );
+    }
     tracing::info!(
         "JS renderers in fallback order: {:?}",
         state.renderer.js_renderer_names()

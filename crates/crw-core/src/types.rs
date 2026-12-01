@@ -4046,6 +4046,7 @@ mod tests {
             summary: None,
             error: None,
             truncated: None,
+            safety: None,
         };
         let json = serde_json::to_value(&r).unwrap();
         for key in [
@@ -5023,6 +5024,17 @@ pub struct SearchResult {
     /// (not `false`) when the scrape completed — backward-compatible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// Risk flags raised by the safety heuristics. Absent when nothing fired.
+    /// Native `/v1` only: the Firecrawl-compat `/v2` shape never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety: Option<SafetyInfo>,
+}
+
+/// Safety annotations on a search result (names of the flags that fired).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyInfo {
+    pub flags: Vec<String>,
 }
 
 /// A single image result. Mirrors `ImageResult` in

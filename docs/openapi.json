@@ -1065,6 +1065,19 @@
           "markdown": {
             "type": "string",
             "description": "Present when scrapeOptions.formats includes 'markdown'"
+          },
+          "safety": {
+            "type": "object",
+            "description": "Risk flags raised by safety checks on this result (native API only). Absent when nothing fired.",
+            "properties": {
+              "flags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["pipe_to_shell", "agent_instruction", "lookalike_host", "download_and_run"]
+                }
+              }
+            }
           }
         }
       },

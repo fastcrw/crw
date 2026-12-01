@@ -62,6 +62,10 @@ pub fn router() -> Router<AppState> {
             post(routes::search::search).fallback(method_not_allowed),
         )
         .route(
+            "/v1/search/screen",
+            post(routes::search_screen::screen).fallback(method_not_allowed),
+        )
+        .route(
             "/v1/capabilities",
             get(routes::capabilities::capabilities).fallback(method_not_allowed),
         )

@@ -11,6 +11,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::params::SearxngParams;
+use crate::safety::{self, Blocklist, SharedBlocklist};
 
 /// Hard cap on a SearXNG JSON response body (10 MiB). Real responses are
 /// well under 1 MiB; anything bigger is a sign of upstream misbehavior or a
@@ -160,6 +161,37 @@ impl SearxngResponse {
     }
 }
 
+/// Remove rows on a blocklisted host from the raw upstream response. Runs
+/// before any transform, so every caller's limit still fills from the rest.
+fn drop_blocked(resp: &mut SearxngResponse, list: &Blocklist) {
+    if list.is_empty() {
+        return;
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    resp.results.retain(|r| {
+        let url = r.url.as_deref().unwrap_or("");
+        let hit = safety::blocked(list, url);
+        if hit {
+            hosts.push(
+                url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_default(),
+            );
+        }
+        !hit
+    });
+    if hosts.is_empty() {
+        return;
+    }
+    tracing::info!(removed = hosts.len(), hosts = ?hosts, "search: dropped blocklisted results");
+    // All rows removed: an engine hiccup must not turn this into a degraded 503.
+    if resp.results.is_empty() {
+        resp.unresponsive_engines.clear();
+        resp.degraded = false;
+    }
+}
+
 /// Thin async client for SearXNG. One instance per server; reuse across
 /// requests so the underlying `reqwest::Client` connection pool is hot.
 #[derive(Debug, Clone)]
@@ -167,6 +199,8 @@ pub struct SearxngClient {
     http: Arc<reqwest::Client>,
     base_url: String,
     timeout: Duration,
+    /// Known-phishing hosts. `None` (the CLI) skips the screen entirely.
+    blocklist: Option<SharedBlocklist>,
 }
 
 impl SearxngClient {
@@ -177,7 +211,14 @@ impl SearxngClient {
             http,
             base_url: trimmed,
             timeout,
+            blocklist: None,
         }
+    }
+
+    /// Screen every fetched row against this shared list before any transform.
+    pub fn with_blocklist(mut self, list: SharedBlocklist) -> Self {
+        self.blocklist = Some(list);
+        self
     }
 
     /// Configured base URL (trailing slash trimmed). Exposed so the route layer
@@ -259,8 +300,12 @@ impl SearxngClient {
         // `MAX_RESPONSE_BYTES`. `Content-Length` is not trusted (chunked
         // encoding sets none) — `read_capped` enforces on the running sum.
         let buf = read_capped(response, MAX_RESPONSE_BYTES).await?;
-        serde_json::from_slice::<SearxngResponse>(&buf)
-            .map_err(|e| SearchError::InvalidResponse(e.to_string()))
+        let mut resp = serde_json::from_slice::<SearxngResponse>(&buf)
+            .map_err(|e| SearchError::InvalidResponse(e.to_string()))?;
+        if let Some(shared) = &self.blocklist {
+            drop_blocked(&mut resp, &safety::current(shared));
+        }
+        Ok(resp)
     }
 }
 

@@ -265,6 +265,10 @@ max_limit = 20
 research_engines = ["arxiv", "crossref", "google scholar", "semantic scholar"]
 # Engines invoked when the request includes `categories: ["github"]`.
 github_engines = ["github"]
+# Known-phishing host list (one host per line), fetched at boot and hourly.
+# Search results on a listed host are dropped. Empty string disables it.
+# CRW_SEARCH__SAFETY_BLOCKLIST_URL overrides.
+# safety_blocklist_url = "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE.txt"
 
 # ── /v1/map URL filter ──────────────────────────────────────────────────
 # Strips tracking params and drops transactional action URLs from /map
