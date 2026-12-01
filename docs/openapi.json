@@ -124,6 +124,98 @@
         }
       }
     },
+    "/v1/search/screen": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Screen result rows you built elsewhere",
+        "description": "Returns one verdict per item, in request order. `blocked` is true when the URL's host or a parent domain is on the known-phishing list (empty until the server has loaded it). `flags` are the same risk checks `/v1/search` puts in `safety.flags`. Nothing is fetched. At most 500 items per call.",
+        "operationId": "screenSearchResults",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "results"
+                ],
+                "properties": {
+                  "results": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "url"
+                      ],
+                      "properties": {
+                        "url": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "markdown": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One verdict per item, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "verdicts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "blocked": {
+                            "type": "boolean"
+                          },
+                          "flags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "pipe_to_shell",
+                                "agent_instruction",
+                                "lookalike_host",
+                                "download_and_run"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
     "/v1/scrape": {
       "post": {
         "tags": [
@@ -1068,7 +1160,7 @@
           },
           "safety": {
             "type": "object",
-            "description": "Risk flags raised by safety checks on this result (native API only). Absent when nothing fired.",
+            "description": "Risk flags raised by safety checks on this result (native API only). Absent when nothing fired. Page content is checked only when markdown is among the requested formats.",
             "properties": {
               "flags": {
                 "type": "array",

@@ -104,7 +104,8 @@ pub async fn run(args: ServeArgs) {
     };
     // Known-phishing host list for search screening. Server entry points only,
     // so stdio MCP, smoke and diag never download it.
-    if !state.config.search.safety_blocklist_url.is_empty() {
+    // Only a server with search configured loads the list.
+    if state.searxng.is_some() && !state.config.search.safety_blocklist_url.is_empty() {
         crw_search::safety::spawn_blocklist_refresh(
             state.blocklist.clone(),
             state.config.search.safety_blocklist_url.clone(),
