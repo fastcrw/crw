@@ -293,6 +293,10 @@ pub struct AppState {
     /// SearXNG client. `None` when `[search].search_backend_url` is unset, in which
     /// case `/v1/search` returns a clear `search_disabled` error.
     pub searxng: Option<Arc<SearxngClient>>,
+    /// Known-phishing hosts shared with the search client. Empty until a
+    /// loader (`spawn_blocklist_refresh`, called from the server entry points
+    /// only) fills it; `/v1/search/screen` reads it too.
+    pub blocklist: crw_search::safety::SharedBlocklist,
     /// Server-wide default /map URL filter. `None` disables the filter
     /// entirely (legacy behaviour). Per-request overrides may swap or
     /// extend this at handler time.
@@ -326,6 +330,7 @@ impl AppState {
             config.crawler.per_host_interactive_reserve,
         );
 
+        let blocklist = crw_search::safety::new_shared();
         let searxng = if config.search.enabled
             && let Some(url) = config.search.resolve_backend_url()
         {
@@ -340,7 +345,9 @@ impl AppState {
                     CrwError::Internal(format!("failed to build SearXNG http client: {e}"))
                 })?;
             let timeout = Duration::from_millis(config.search.timeout_ms);
-            Some(Arc::new(SearxngClient::new(Arc::new(http), url, timeout)))
+            Some(Arc::new(
+                SearxngClient::new(Arc::new(http), url, timeout).with_blocklist(blocklist.clone()),
+            ))
         } else {
             None
         };
@@ -412,6 +419,7 @@ impl AppState {
             crawl_semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CRAWLS)),
             batch_pipeline_sem,
             searxng,
+            blocklist,
             url_filter,
         };
 

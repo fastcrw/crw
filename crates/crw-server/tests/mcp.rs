@@ -821,6 +821,7 @@ fn real_search_result(idx: u32) -> SearchResult {
         summary: None,
         error: None,
         truncated: None,
+        safety: None,
     }
 }
 

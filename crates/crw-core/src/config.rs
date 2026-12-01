@@ -573,6 +573,12 @@ pub struct SearchConfig {
     /// against the answer-accuracy benchmark before flip.
     #[serde(default)]
     pub answer_list_format: bool,
+    /// URL of a plain-text known-phishing host list (one host per line), fetched
+    /// at boot and hourly. Results on a listed host are dropped from search.
+    /// An empty string disables the list (air-gapped self-hosts); the flag
+    /// heuristics need no data and always run.
+    #[serde(default = "default_safety_blocklist_url")]
+    pub safety_blocklist_url: String,
 }
 
 impl SearchConfig {
@@ -618,10 +624,15 @@ impl Default for SearchConfig {
             snippet_fallback: false,
             rerank_relevance: false,
             answer_list_format: false,
+            safety_blocklist_url: default_safety_blocklist_url(),
         }
     }
 }
 
+fn default_safety_blocklist_url() -> String {
+    "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE.txt"
+        .to_string()
+}
 fn default_query_expand_variants() -> usize {
     1
 }
@@ -4784,6 +4795,10 @@ search_backend_url = "http://from-file:8080"
         assert!(!s.snippet_fallback);
         assert!(!s.rerank_relevance);
         assert!(!s.answer_list_format);
+        assert!(
+            s.safety_blocklist_url
+                .contains("phishing-domains-ACTIVE.txt")
+        );
     }
 
     #[test]
@@ -4811,6 +4826,17 @@ search_backend_url = "http://from-file:8080"
         // Untouched fields keep their defaults.
         assert!(s.rerank_enabled);
         assert!(!s.multi_round);
+    }
+
+    #[test]
+    fn search_config_toml_safety_blocklist_url_override_and_disable() {
+        let s: SearchConfig =
+            toml::from_str("safety_blocklist_url = \"https://example.com/l.txt\"").unwrap();
+        assert_eq!(s.safety_blocklist_url, "https://example.com/l.txt");
+        let s: SearchConfig = toml::from_str("safety_blocklist_url = \"\"").unwrap();
+        assert!(s.safety_blocklist_url.is_empty());
+        let s: SearchConfig = toml::from_str("").unwrap();
+        assert!(!s.safety_blocklist_url.is_empty());
     }
 
     #[test]

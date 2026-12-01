@@ -15,6 +15,7 @@ pub mod preferences;
 pub mod research;
 pub mod scrape;
 pub mod search;
+pub mod search_screen;
 pub mod v1;
 pub mod v2;
 

@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 
-use crw_core::types::{GroupedSearchData, ImageResult, SearchResult, SearchSource};
+use crw_core::types::{GroupedSearchData, ImageResult, SafetyInfo, SearchResult, SearchSource};
 
 use crate::client::{SearxngResponse, SearxngResult};
+use crate::safety;
 
 /// Hard cap on per-source upstream rows we sort/dedupe. SearXNG with all
 /// default engines tops out a couple of hundred rows per source bucket;
@@ -64,6 +65,7 @@ fn dedupe_by_url(items: Vec<SearxngResult>) -> Vec<SearxngResult> {
 
 fn to_search_result(r: &SearxngResult, position: u32) -> SearchResult {
     let description = r.content.clone().unwrap_or_default();
+    let flags = safety::flags(url_of(r), r.title.as_deref().unwrap_or(""), &description);
     SearchResult {
         url: url_of(r).to_string(),
         title: title_of(r),
@@ -81,6 +83,9 @@ fn to_search_result(r: &SearxngResult, position: u32) -> SearchResult {
         summary: None,
         error: None,
         truncated: None,
+        safety: (!flags.is_empty()).then(|| SafetyInfo {
+            flags: flags.into_iter().map(String::from).collect(),
+        }),
     }
 }
 

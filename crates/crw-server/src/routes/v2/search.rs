@@ -113,15 +113,24 @@ fn normalize_search_body(mut v: Value) -> Value {
     v
 }
 
+/// The Firecrawl-compat shape carries no `safety` annotation: it stays
+/// byte-identical, and blocklist removals already happened in the engine.
+fn without_safety(rows: Option<Vec<SearchResult>>) -> Option<Vec<SearchResult>> {
+    rows.map(|mut v| {
+        v.iter_mut().for_each(|r| r.safety = None);
+        v
+    })
+}
+
 fn shape(results: SearchData) -> V2SearchData {
     match results {
         SearchData::Flat(v) => V2SearchData {
-            web: Some(v),
+            web: without_safety(Some(v)),
             ..Default::default()
         },
         SearchData::Grouped(g) => V2SearchData {
-            web: g.web,
-            news: g.news,
+            web: without_safety(g.web),
+            news: without_safety(g.news),
             images: g.images,
         },
     }
@@ -200,6 +209,41 @@ mod tests {
         assert_eq!(u.get("outputTokens").unwrap(), 340);
         assert_eq!(u.get("executedSummaries").unwrap(), 2);
         assert_eq!(u.get("answerExecuted").unwrap(), true);
+    }
+
+    #[test]
+    fn v2_shape_never_carries_a_safety_key() {
+        let flagged = |url: &str| SearchResult {
+            url: url.into(),
+            title: "t".into(),
+            description: "d".into(),
+            snippet: "d".into(),
+            position: 1,
+            score: None,
+            published_date: None,
+            category: None,
+            markdown: None,
+            html: None,
+            raw_html: None,
+            links: None,
+            metadata: None,
+            summary: None,
+            error: None,
+            truncated: None,
+            safety: Some(crw_core::types::SafetyInfo {
+                flags: vec!["pipe_to_shell".into()],
+            }),
+        };
+        let flat = shape(SearchData::Flat(vec![flagged("https://a.com")]));
+        let grouped = shape(SearchData::Grouped(crw_core::types::GroupedSearchData {
+            web: Some(vec![flagged("https://b.com")]),
+            news: Some(vec![flagged("https://c.com")]),
+            images: None,
+        }));
+        for data in [flat, grouped] {
+            let json = serde_json::to_string(&data).unwrap();
+            assert!(!json.contains("safety"), "{json}");
+        }
     }
 
     #[test]

@@ -1,0 +1,113 @@
+//! B1: `SearxngClient::fetch` drops rows on a blocklisted host before any
+//! transform, and the loader fills the shared list.
+
+use crw_search::safety::{self, Blocklist};
+use crw_search::{SearxngClient, SearxngParams, transform_flat};
+use std::sync::Arc;
+use std::time::Duration;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn row(url: &str, score: f64) -> serde_json::Value {
+    serde_json::json!({"url": url, "title": "t", "engine": "e", "content": "c", "score": score})
+}
+
+async fn upstream(rows: Vec<serde_json::Value>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"query": "q", "results": rows, "unresponsive_engines": []}),
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn client(server: &MockServer) -> SearxngClient {
+    SearxngClient::new(
+        Arc::new(reqwest::Client::new()),
+        server.uri(),
+        Duration::from_secs(5),
+    )
+}
+
+fn params() -> SearxngParams {
+    SearxngParams {
+        q: "q".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn fetch_drops_a_blocked_row_and_keeps_positions_contiguous() {
+    let server = upstream(vec![
+        row("https://good.example/a", 3.0),
+        row("https://login.evil.test/x", 2.0),
+        row("https://fine.example/b", 1.0),
+    ])
+    .await;
+    let shared = safety::new_shared();
+    *shared.write().unwrap() = Arc::new(Blocklist::parse("evil.test\n"));
+    let resp = client(&server)
+        .with_blocklist(shared)
+        .fetch(&params())
+        .await
+        .unwrap();
+    assert_eq!(resp.results.len(), 2);
+    let flat = transform_flat(&resp, 2);
+    assert_eq!(flat.len(), 2);
+    assert_eq!(flat[1].position, 2);
+}
+
+#[tokio::test]
+async fn fetch_without_a_list_skips_the_screen() {
+    let server = upstream(vec![row("https://login.evil.test/x", 1.0)]).await;
+    let resp = client(&server).fetch(&params()).await.unwrap();
+    assert_eq!(resp.results.len(), 1);
+}
+
+#[tokio::test]
+async fn all_rows_blocked_is_not_degraded_even_with_unresponsive_engines() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [row("https://evil.test/x", 1.0)],
+            "unresponsive_engines": [["google", "timeout"]],
+        })))
+        .mount(&server)
+        .await;
+    let shared = safety::new_shared();
+    *shared.write().unwrap() = Arc::new(Blocklist::parse("evil.test\n"));
+    let resp = client(&server)
+        .with_blocklist(shared)
+        .fetch(&params())
+        .await
+        .unwrap();
+    assert!(resp.results.is_empty());
+    assert!(!resp.is_degraded());
+}
+
+#[tokio::test]
+async fn loader_fills_the_shared_list_and_survives_a_failing_endpoint() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/list.txt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("# c\nevil.test\nbad.test\n"))
+        .mount(&server)
+        .await;
+    let shared = safety::new_shared();
+    safety::spawn_blocklist_refresh(shared.clone(), format!("{}/list.txt", server.uri()));
+    for _ in 0..50 {
+        if safety::current(&shared).len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(safety::current(&shared).len(), 2);
+    assert!(safety::blocked(
+        &safety::current(&shared),
+        "https://a.bad.test/"
+    ));
+}
