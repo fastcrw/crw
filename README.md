@@ -46,6 +46,9 @@ MCP server with the AI coding tools you already have:
 curl -fsSL https://fastcrw.com/install | CRW_API_KEY=crw_live_... sh
 ```
 
+No key yet? `crw setup --browser` signs you in through the browser and saves
+the credential for you.
+
 ```bash
 crw search "rust tutorials"
 ```

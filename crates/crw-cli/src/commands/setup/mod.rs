@@ -12,6 +12,7 @@ pub(crate) mod llm;
 mod local;
 pub(crate) mod searxng;
 mod shell;
+mod signin;
 pub mod ui;
 mod wizard;
 
@@ -38,6 +39,12 @@ pub struct SetupArgs {
     /// https://fastcrw.com/dashboard (1000 free credits).
     #[arg(long, value_name = "KEY", conflicts_with_all = ["local", "reset", "reset_shell"])]
     pub api_key: Option<String>,
+
+    /// Connect to CRW Cloud by signing in through your browser, with no
+    /// prompts in the terminal. Prints the sign-in link, waits for you to
+    /// approve, and saves the credential. Implies cloud mode.
+    #[arg(long, conflicts_with_all = ["api_key", "local", "reset", "reset_shell"])]
+    pub browser: bool,
 
     /// Skip registering the CRW MCP server and skill with your AI coding tools.
     ///
@@ -116,20 +123,23 @@ pub async fn run(args: SetupArgs) {
     // (what a piped installer runs) and `--local --non-interactive`, have no tty
     // to prompt on, so they register every detected tool and announce it; the
     // interactive wizard still asks which ones. `--no-agents` opts out of all.
-    let scripted_agent_setup = args.api_key.is_some() || (args.local && args.non_interactive);
+    let scripted_agent_setup =
+        args.api_key.is_some() || args.browser || (args.local && args.non_interactive);
     let agent_setup = !args.no_agents && (scripted_agent_setup || !args.non_interactive);
 
     // If specific mode is requested, run that directly
     let result = if let Some(key) = args.api_key.clone() {
         // Non-interactive cloud connect (--api-key / installer pass-through).
         cloud::run_with_key(key).await
+    } else if args.browser {
+        cloud::run_with_browser().await
     } else if args.cloud {
         if args.non_interactive {
             // Cloud setup has no safe default for the API key prompt — fail
             // fast instead of guessing or hanging on stdin.
             Err(ui::SetupError::Other(
-                "cloud setup needs an API key in --non-interactive mode: pass --api-key <KEY> \
-                 (get one at https://fastcrw.com/dashboard) or drop --non-interactive."
+                "cloud setup needs a credential in --non-interactive mode: pass --browser to sign in, \
+                 or --api-key <KEY> (get one at https://fastcrw.com/dashboard)."
                     .to_string(),
             ))
         } else {
@@ -139,7 +149,7 @@ pub async fn run(args: SetupArgs) {
         local::run(args.non_interactive).await
     } else if args.non_interactive {
         Err(ui::SetupError::Other(
-            "--non-interactive needs --local, or --cloud with --api-key, to know which setup to run."
+            "--non-interactive needs --local, --browser, or --api-key <KEY> to know which setup to run."
                 .to_string(),
         ))
     } else {

@@ -1,6 +1,7 @@
 //! Cloud setup flow for CRW.
 
 use crate::commands::setup::config_file::{self, ClientSection, UserConfig};
+use crate::commands::setup::signin;
 use crate::commands::setup::ui::{self, SetupError};
 use console::style;
 use dialoguer::{Input, Select};
@@ -35,7 +36,12 @@ pub enum ApiKeyStatus {
 /// cloud connect that `npx crw-mcp install --api-key` gives agents.
 pub async fn run_with_key(api_key: String) -> Result<(), SetupError> {
     ui::print_section_header("CLOUD SETUP");
+    connect_with_key(api_key, &[]).await
+}
 
+/// Validate a credential, then save it. `notes` print under the saved path,
+/// before the completion banner.
+async fn connect_with_key(api_key: String, notes: &[&str]) -> Result<(), SetupError> {
     let api_key = api_key.trim().to_string();
     if api_key.is_empty() {
         return Err(SetupError::Other("API key is empty".to_string()));
@@ -46,17 +52,17 @@ pub async fn run_with_key(api_key: String) -> Result<(), SetupError> {
         ApiKeyStatus::Valid { credits } => {
             if credits >= 0 {
                 ui::print_success(&format!(
-                    "API key validated ({} credits remaining)",
+                    "Credential validated ({} credits remaining)",
                     credits
                 ));
             } else {
-                ui::print_success("API key validated");
+                ui::print_success("Credential validated");
             }
             println!();
         }
         ApiKeyStatus::Invalid => {
             return Err(SetupError::Other(
-                "Invalid API key — copy it exactly from https://fastcrw.com/dashboard".to_string(),
+                "The API rejected this credential. Copy a key from https://fastcrw.com/dashboard, or run `crw setup --browser`.".to_string(),
             ));
         }
         ApiKeyStatus::NetworkError(e) => {
@@ -66,14 +72,28 @@ pub async fn run_with_key(api_key: String) -> Result<(), SetupError> {
         }
     }
 
-    finish_cloud_setup(&api_key)
+    finish_cloud_setup(&api_key, notes)
 }
 
 /// Run the cloud setup flow.
 pub async fn run() -> Result<(), SetupError> {
     ui::print_section_header("CLOUD SETUP");
 
-    ui::print_step(1, 1, "Connect your CRW API key");
+    ui::print_step(1, 1, "Connect to CRW Cloud");
+
+    let choice = Select::with_theme(&ui::select_style())
+        .with_prompt("  How do you want to connect?")
+        .items([
+            "Sign in with your browser (recommended)",
+            "Paste an API key",
+        ])
+        .default(0)
+        .interact()
+        .map_err(ui::handle_dialoguer_error)?;
+
+    if choice == 0 {
+        return browser_sign_in().await;
+    }
 
     println!("  Visit: {}", style(DASHBOARD_URL).cyan().underlined());
     println!();
@@ -82,17 +102,51 @@ pub async fn run() -> Result<(), SetupError> {
     println!();
 
     let api_key = get_api_key().await?;
-    finish_cloud_setup(&api_key)
+    finish_cloud_setup(&api_key, &[])
+}
+
+/// `crw setup --browser`: browser sign-in with no terminal prompts.
+pub async fn run_with_browser() -> Result<(), SetupError> {
+    ui::print_section_header("CLOUD SETUP");
+    browser_sign_in().await
+}
+
+/// Sign in through the browser, then validate and save the credential through
+/// the same path as `--api-key`, so the saved config is identical.
+async fn browser_sign_in() -> Result<(), SetupError> {
+    let replaced_sign_in = previous_sign_in();
+    let token = signin::sign_in(open_browser).await?;
+    let mut notes = vec![
+        "Saved as a connection named \"crw CLI\" (Dashboard > Connections), not an API key. Revoke it there anytime.",
+    ];
+    if replaced_sign_in {
+        notes.push(
+            "Your previous sign-in stays active: revoke the older \"crw CLI\" entry under Connections.",
+        );
+    }
+    connect_with_key(token, &notes).await
+}
+
+/// True when the saved config already holds a browser sign-in credential.
+fn previous_sign_in() -> bool {
+    config_file::user_config_path()
+        .ok()
+        .and_then(|path| config_file::read_user_config(&path).ok())
+        .and_then(|cfg| cfg.client.and_then(|c| c.api_key))
+        .is_some_and(|key| key.starts_with("crw_mcp_"))
 }
 
 /// Persist the only state cloud mode needs. LLM credentials are deliberately
 /// absent: AI features ask for a provider when the user first invokes one.
 /// This also keeps interactive and `--api-key` setup behavior identical after
 /// validation — paste one key, save it, done.
-fn finish_cloud_setup(api_key: &str) -> Result<(), SetupError> {
+fn finish_cloud_setup(api_key: &str, notes: &[&str]) -> Result<(), SetupError> {
     let cfg_path = config_file::write_user_config(build_user_config(api_key))?;
     ui::print_success("Connected to CRW Cloud");
     ui::print_detail(&format!("Saved {}", cfg_path.display()));
+    for note in notes {
+        ui::print_detail(note);
+    }
     if cloud_env_conflicts(
         api_key,
         non_empty_env("CRW_API_URL").as_deref(),
@@ -158,11 +212,11 @@ async fn get_api_key() -> Result<String, SetupError> {
             ApiKeyStatus::Valid { credits } => {
                 if credits >= 0 {
                     ui::print_success(&format!(
-                        "API key validated ({} credits remaining)",
+                        "Credential validated ({} credits remaining)",
                         credits
                     ));
                 } else {
-                    ui::print_success("API key validated");
+                    ui::print_success("Credential validated");
                 }
                 println!();
                 return Ok(api_key);
@@ -289,8 +343,9 @@ fn open_browser(url: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "start", url])
+        // Not `cmd /c start`: cmd splits the URL at the first `&`.
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
             .spawn();
     }
 }
