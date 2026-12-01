@@ -550,7 +550,7 @@ async fn run_cloud_checks(config: &AppConfig) -> Vec<CheckResult> {
         (true, false) => CheckResult::warn(
             "remote.api-key",
             "no Cloud API key configured",
-            "run `crw setup --cloud --api-key <key>` (get one at fastcrw.com/dashboard)",
+            "run `crw setup --browser` to sign in (or `crw setup --api-key <key>`)",
         ),
         (false, false) => CheckResult::pass(
             "remote.api-key",

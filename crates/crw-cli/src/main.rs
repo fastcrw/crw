@@ -46,7 +46,8 @@ use teardown::{CmdError, finish, install_signal_teardown};
         crw serve --port 3000                                           # Start REST API server\n  \
         crw mcp                                                         # Start MCP server\n  \
         crw browse                                                      # Start browser automation MCP\n  \
-        crw setup                                                       # Interactive setup wizard",
+        crw setup                                                       # Interactive setup wizard\n  \
+        crw setup --browser                                             # Connect Cloud by signing in",
     after_help = "INSTALL:\n  \
         brew install fastcrw/crw/crw                                         # macOS / Linux\n  \
         cargo install crw-cli                                           # Any Rust toolchain\n  \
@@ -184,6 +185,7 @@ async fn main() {
             cloud: false,
             local: false,
             api_key: None,
+            browser: false,
             no_agents: false,
             no_color: false,
             reset_shell: false,
