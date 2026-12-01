@@ -25,7 +25,9 @@
 #
 # Guard 5 — renderer credit-cost truth
 #   Derives the current flat renderer price from `credit_for` and rejects stale
-#   per-renderer prices in the two user-facing billing/reference pages.
+#   per-renderer prices in the two user-facing billing/reference pages and in
+#   the agent-facing docs/llms-full.txt and docs/llms.txt (which must also never
+#   carry the internal LLM pricing ratio).
 #
 # Guard 6: free-tier credit count
 #   Fails on the retired "500 credits to start" / "500 free credits" headline in
@@ -324,6 +326,39 @@ for path in docs:
     )
     if not flat_claim:
         problems.append(f"{path}: missing explicit flat renderer price of {expected} credit")
+
+# The agent-facing copies are hand-maintained and drifted once (chrome listed
+# at 2 credits, plus the internal LLM pricing ratio). Check their renderer
+# table rows, "N for <renderer>" phrases and renderer price lines, and keep
+# the internal ratio out of them.
+renderer_row = re.compile(r"^\|\s*(?:auto|http|lightpanda|chrome|chrome_proxy)\s*\|.*\|\s*(\d+)\s*\|\s*$")
+op_row = re.compile(r"^\|[^|]*\b(?:lightpanda|chrome|chrome_proxy)\b[^|]*\|\s*(\d+)")
+for_renderer = re.compile(r"\b(\d+)\s+(?:credits?\s+)?for\s+(?:chrome|lightpanda|http)\b", re.I)
+cost_field = re.compile(r"(?:chrome|lightpanda)[^\n]{0,40}?creditCost\W{0,4}(\d+)", re.I)
+ratio = re.compile(r"mark-?up|\b\d+\s*[x\u00D7]\s*(?:token|llm)", re.I)
+search_row = re.compile(r"^\|\s*search\s*\|\s*(\d+)", re.I)
+search_doc = re.search(r"^\|\s*`search`\s*\|\s*(\d+)\s+credits?", Path("docs/docs/credit-costs.md").read_text(), re.M)
+if not search_doc:
+    problems.append("docs/docs/credit-costs.md: could not read the search price row")
+renderer_line = re.compile(r"(?:chrome|lightpanda|render)[^\n]{0,80}?\|?\s*(\d+)\s+credits?\b", re.I)
+for path in [Path("docs/llms-full.txt"), Path("docs/llms.txt")]:
+    for line_no, line in enumerate(path.read_text().splitlines(), start=1):
+        found = []
+        row = renderer_row.match(line) or op_row.match(line)
+        if row:
+            found.append(row.group(1))
+        found += for_renderer.findall(line)
+        if "credit" in line.lower():
+            found += renderer_line.findall(line)
+        found += cost_field.findall(line)
+        for value in found:
+            if int(value) != expected:
+                problems.append(f"{path}:{line_no}: renderer price {value}, runtime is {expected}")
+        srow = search_row.match(line)
+        if srow and search_doc and srow.group(1) != search_doc.group(1):
+            problems.append(f"{path}:{line_no}: search price {srow.group(1)}, credit-costs.md says {search_doc.group(1)}")
+        if ratio.search(line):
+            problems.append(f"{path}:{line_no}: internal LLM pricing ratio must not appear")
 
 if problems:
     print("FAIL: renderer credit docs drifted from credit_for:", file=sys.stderr)

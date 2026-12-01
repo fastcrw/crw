@@ -95,9 +95,9 @@ If you're already running Docker containers in production and have basic monitor
 
 ### The hidden cloud cost: credit math
 
-Cloud scraping APIs often charge extra credits for specific features. A plain scrape is 1 credit, but a JavaScript-rendered (Chrome) scrape is 2 credits and structured extraction is 5 credits per page (crawl stays 1 credit per page). If most of your 100K pages/month need rendering or extraction, your real credit consumption is several times the raw page count — which pushes you into a higher pricing tier.
+Many cloud scraping APIs charge extra credits for JavaScript rendering: a plain scrape is 1 credit, but a Chrome-rendered scrape can cost 2 credits or more, and structured extraction is often 5 credits per page. If most of your 100K pages/month need rendering or extraction, your real credit consumption is several times the raw page count, which pushes you into a higher pricing tier.
 
-Self-hosted CRW doesn't have credit multipliers. JavaScript rendering via LightPanda, structured extraction, and crawling are all included at zero marginal cost. The $18/month VPS cost is the same whether you scrape with or without JavaScript rendering.
+Self-hosted CRW doesn't have credit multipliers. JavaScript rendering via LightPanda, structured extraction, and crawling are all included at zero marginal cost. The $18/month VPS cost is the same whether you scrape with or without JavaScript rendering. fastCRW (the managed cloud version) also uses flat 1-credit pricing for every renderer, with no JavaScript-rendering surcharge.
 
 ## Scale 3: Enterprise (500K+ Pages/Month)
 

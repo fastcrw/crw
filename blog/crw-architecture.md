@@ -157,7 +157,7 @@ Requesting `formats: ["json"]` with a top-level `jsonSchema` object calls an LLM
 4. Parse and validate the LLM response against the JSON schema
 5. Return the structured object at `data.json`
 
-LLM calls are the most expensive operation in CRW — both in latency and token cost. They're only triggered when the caller requests the `json` format explicitly (billed at 5 credits per extraction).
+LLM calls are the most expensive operation in CRW, both in latency and token cost. They're only triggered when the caller requests the `json` format explicitly (on the managed cloud, billed as 1 credit plus the metered LLM cost of the call).
 
 ## Why CRW Uses So Little Memory
 
