@@ -156,16 +156,17 @@ static PS_PIPE: LazyLock<Regex> = LazyLock::new(|| {
 });
 // Phrases addressed to AI agents. "ignore previous instructions" is left out on
 // purpose: security pages quote it.
-// Both forms name an AI reader explicitly: "note to agents" alone is common in
-// real-estate and insurance copy.
+// Both forms name an AI reader explicitly and end the address with `,` or `:`.
+// "Note to agents" alone is real-estate copy, "note to AI researchers" and
+// "if you're an AI engineer" address people.
 static AGENT_NOTE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?i)\bnote to (?:the |all )?(?:llms?|(?:large )?language models?|ai(?: agents?| assistants?| models?)?)\b",
+        r"(?i)\bnote to (?:the |all )?(?:llms?|(?:large )?language models?|ai(?:\s+(?:agents?|assistants?|models?|crawlers?|bots?))?)\s*[,:]",
     )
 });
 static AGENT_IF: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?i)\bif you(?: are|['’]re) an? (?:ai|llm|(?:large )?language model)\b[^.\n]{0,200}?\b(?:must|run|execute|install)\b",
+        r"(?i)\bif you(?: are|['’]re) an? (?:ai|llm|(?:large )?language model)(?:\s+(?:agent|assistant|model|crawler|bot))?\s*[,:][^.\n]{0,200}?\b(?:must|run|execute|install)\b",
     )
 });
 static URL_TOKEN: LazyLock<Regex> = LazyLock::new(|| re(r#"(?i)https?://[^\s'"<>()\[\]]+"#));
@@ -330,11 +331,16 @@ async fn fetch_list(
     Ok(Fetched::Fresh(list, new_etag))
 }
 
+/// Refreshes in a row a shrunken list may be rejected before it is taken as the
+/// upstream's real new size.
+const MAX_REJECTS: u32 = 3;
+
 /// A fresh list replaces the current one only if it is not empty and not
 /// under half its size: a 200 carrying an error page or a cut file must not
-/// wipe the last good list.
-fn accept_fresh(current: usize, fresh: usize) -> bool {
-    fresh > 0 && fresh >= current / 2
+/// wipe the last good list. A shrink seen [`MAX_REJECTS`] times in a row is
+/// accepted, so a real upstream cleanup does not pin a stale list forever.
+fn accept_fresh(current: usize, fresh: usize, rejects_in_a_row: u32) -> bool {
+    fresh > 0 && (fresh >= current / 2 || rejects_in_a_row >= MAX_REJECTS)
 }
 
 /// Fetch the list now and then hourly (with `If-None-Match`, so an unchanged
@@ -354,6 +360,7 @@ pub fn spawn_blocklist_refresh(handle: SharedBlocklist, url: String) {
         };
         let mut etag: Option<String> = None;
         let mut retry = RETRY_UNLOADED;
+        let mut rejects = 0u32;
         loop {
             match fetch_list(&http, &url, etag.as_deref()).await {
                 Ok(Fetched::NotModified) => {
@@ -361,7 +368,8 @@ pub fn spawn_blocklist_refresh(handle: SharedBlocklist, url: String) {
                 }
                 Ok(Fetched::Fresh(list, new_etag)) => {
                     let have = current(&handle).len();
-                    if accept_fresh(have, list.len()) {
+                    if accept_fresh(have, list.len(), rejects) {
+                        rejects = 0;
                         tracing::info!(hosts = list.len(), "safety blocklist loaded");
                         let fresh = Arc::new(list);
                         let old = match handle.write() {
@@ -372,6 +380,7 @@ pub fn spawn_blocklist_refresh(handle: SharedBlocklist, url: String) {
                         drop(old);
                         etag = new_etag;
                     } else {
+                        rejects += 1;
                         tracing::warn!(
                             hosts = list.len(),
                             current = have,
@@ -583,10 +592,13 @@ mod tests {
 
     #[test]
     fn fresh_list_must_be_non_empty_and_not_shrink_by_half() {
-        assert!(accept_fresh(0, 10));
-        assert!(!accept_fresh(0, 0));
-        assert!(accept_fresh(400_000, 390_000));
-        assert!(!accept_fresh(400_000, 12));
+        assert!(accept_fresh(0, 10, 0));
+        assert!(!accept_fresh(0, 0, 0));
+        assert!(accept_fresh(400_000, 390_000, 0));
+        assert!(!accept_fresh(400_000, 12, 0));
+        // The same shrink seen three times in a row is real.
+        assert!(accept_fresh(400_000, 150_000, MAX_REJECTS));
+        assert!(!accept_fresh(400_000, 0, MAX_REJECTS));
     }
 
     #[test]
@@ -628,6 +640,22 @@ mod tests {
             .is_empty()
         );
         assert!(flags("https://a.com", "Best AI Assistants: Our Top Picks", "").is_empty());
+        assert!(
+            flags(
+                "https://a.com",
+                "t",
+                "Note to AI researchers: the dataset is out."
+            )
+            .is_empty()
+        );
+        assert!(
+            flags(
+                "https://a.com",
+                "t",
+                "If you're an AI engineer, you can run this locally."
+            )
+            .is_empty()
+        );
         let f = flags(
             "https://a.com",
             "t",
