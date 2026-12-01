@@ -94,12 +94,18 @@ fn parse_callback(request: &[u8], expected_state: &str) -> Callback {
     }
     if let Some(error) = get("error") {
         let description = get("error_description").unwrap_or(error);
-        return Callback::Denied(description);
+        return Callback::Denied(printable(description.trim_end_matches('.')));
     }
     match get("code") {
         Some(code) if !code.is_empty() => Callback::Code(code),
         _ => Callback::Ignore,
     }
+}
+
+/// Drop control characters from server-supplied text before it reaches the
+/// terminal, so it cannot carry ANSI or OSC escape sequences.
+fn printable(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn html_escape(s: &str) -> String {
@@ -147,6 +153,7 @@ async fn oauth_error(resp: reqwest::Response, step: &str) -> SetupError {
         .await
         .ok()
         .and_then(|e| e.error_description.or(e.error))
+        .map(|d| printable(&d))
         .unwrap_or_else(|| format!("HTTP {status}"));
     SetupError::Other(format!(
         "{step} failed: {detail}. Retry `crw setup --browser`, or use `crw setup --api-key <key>`."
@@ -274,7 +281,7 @@ async fn handle_connection(
                 &format!("{reason}. You can close this tab."),
             ),
             Some(Err(SetupError::Other(format!(
-                "Sign-in was cancelled in the browser ({reason})."
+                "Sign-in was cancelled in the browser ({reason}). Run `crw setup --browser` to try again, or use `crw setup --api-key <key>`."
             )))),
         ),
         Callback::Code(code) => match exchange.token(&code).await {
@@ -332,17 +339,22 @@ async fn wait_for_callback(
             }
         }
     };
-    tokio::time::timeout(timeout, accept)
-        .await
-        .unwrap_or_else(|_| {
-            Err(SetupError::Other(
-                "No sign-in after 5 minutes. Run `crw setup --browser` again.".to_string(),
-            ))
-        })
+    match tokio::time::timeout(timeout, accept).await {
+        Ok(result) => result,
+        // The approval landed just before the deadline and the token exchange
+        // is still running: wait for it instead of dropping a minted token.
+        Err(_) if done.load(Ordering::SeqCst) => rx
+            .recv()
+            .await
+            .unwrap_or_else(|| Err(SetupError::Other("Sign-in listener stopped.".to_string()))),
+        Err(_) => Err(SetupError::Other(
+            "No sign-in after 5 minutes. Run `crw setup --browser` again.".to_string(),
+        )),
+    }
 }
 
 /// True when a browser opened here would not be on the user's screen.
-fn no_local_browser() -> bool {
+pub(crate) fn no_local_browser() -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     set("SSH_CONNECTION")
         || (cfg!(target_os = "linux") && !set("DISPLAY") && !set("WAYLAND_DISPLAY"))
@@ -478,6 +490,15 @@ mod tests {
         ] {
             assert_eq!(parse_callback(req, "s1"), Callback::Ignore, "{req:?}");
         }
+    }
+
+    #[test]
+    fn denial_text_is_stripped_of_control_characters() {
+        let req = b"GET /callback?error=x&error_description=bad%1B%5D0%3Bpwn%07.&state=s1 HTTP/1.1\r\n\r\n";
+        assert_eq!(
+            parse_callback(req, "s1"),
+            Callback::Denied("bad]0;pwn".into())
+        );
     }
 
     #[test]
