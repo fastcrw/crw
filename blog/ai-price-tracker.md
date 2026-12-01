@@ -484,7 +484,7 @@ You pass a JSON schema to the extract step describing the fields you want — pr
 
 ### What does it cost to run an AI price tracker with CRW?
 
-Self-hosting the engine is free under AGPL-3.0 — you only pay for your own server and the OpenAI or Anthropic key used for extraction. On the managed cloud, any request using formats: ["json"] (the /v1/extract endpoint) costs 5 credits, so the Hobby tier's 3,000 monthly credits covers roughly 600 price checks a month.
+Self-hosting the engine is free under AGPL-3.0: you only pay for your own server and the OpenAI or Anthropic key used for extraction. On the managed cloud, a request using formats: ["json"] (or the /v1/extract endpoint) costs 1 credit plus the metered LLM cost of that call, with no flat extraction fee.
 
 ### Should I use the /v1/extract endpoint or scrape-and-parse myself?
 

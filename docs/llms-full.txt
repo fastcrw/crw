@@ -1,6 +1,6 @@
 # fastCRW — Full Context for AI Agents
 # Single-fetch reference: API routes, MCP tools, patterns, formats, errors.
-# Updated: 2026-11-03
+# Updated: 2026-12-01
 # Compact index: https://docs.fastcrw.com/llms.txt
 
 ================================================================================
@@ -150,7 +150,7 @@ Success response:
     }
   }
 
-Only requested formats appear in data. creditCost: 1 for HTTP/lightpanda, 2 for chrome.
+Only requested formats appear in data. creditCost: 1 on every engine renderer; omitted for playwright (SaaS-billed).
 
 ────────────────────────────────────────────────────────────────────────────────
 ### 4.2  POST /v1/crawl  +  GET /v1/crawl/{id}
@@ -419,8 +419,8 @@ and imply renderJs:true unless renderJs:false is set explicitly.
 |----------------|---------------------------------------------------|-------------|
 | auto           | Default — HTTP first, then CDP if SPA detected    | 1           |
 | lightpanda     | Lightweight CDP-based JS rendering                | 1           |
-| chrome         | Full Chrome via CDP                               | 2           |
-| chrome_proxy   | Chrome via residential proxy pool (uses country)  | 2           |
+| chrome         | Full Chrome via CDP                               | 1           |
+| chrome_proxy   | Chrome via residential proxy pool (uses country)  | 1           |
 | playwright     | Playwright-backed browser (SaaS billing only)     | SaaS only   |
 
 NOTE: `http` appears in `metadata.renderedWith` response field as an outcome label but is NOT
@@ -971,24 +971,28 @@ TypeScript SDK minimal example:
 
 Cloud only (fastcrw.com) — self-hosted has no billing layer.
 
-| Operation                              | Credit cost                                |
-|----------------------------------------|--------------------------------------------|
-| scrape (HTTP or lightpanda render)     | 1                                          |
-| scrape (chrome render)                 | 2                                          |
-| scrape (chrome_proxy render)           | 2 (engine creditCost field)                |
-| scrape (playwright render)             | SaaS billing layer; engine reports 0       |
-| scrape with formats:["json"] / "summary" | 5 (SaaS billing layer, not engine)      |
-| map                                    | 1                                          |
-| crawl start                            | 1                                          |
-| crawl poll — new pages only            | 1 per newly materialized page              |
-| search                                 | 1                                          |
-| search + scrape results                | 1 + 1 per scraped result                   |
-| crw-browse session                     | 1 (planned cloud rate; binary is free)     |
+| Operation                                                     | Credit cost                                    |
+|---------------------------------------------------------------|------------------------------------------------|
+| scrape (any renderer: http, lightpanda, chrome, chrome_proxy) | 1                                              |
+| scrape (playwright render)                                    | SaaS billing layer; engine reports 0           |
+| scrape with mode "auto" or "max" (opt-in)                     | 1 + unblocking traffic, capped by maxCredits   |
+| scrape with formats:["json"] / "summary"                      | 1 + the metered LLM cost of that call          |
+| extract (POST /v1/extract)                                    | 1 per URL + the metered LLM cost               |
+| map                                                           | 1                                              |
+| crawl start                                                   | 1                                              |
+| crawl poll (new pages only)                                   | 1 per newly materialized page                  |
+| search                                                        | 2                                              |
+| search + scrape results                                       | 2 + 1 per scraped result                       |
+| monitor create / list / get                                   | 0                                              |
+| monitor check (per run)                                       | 1 per scraped page + 1 per page judged changed |
+| browse                                                        | Not billed: local CLI capability, free         |
 
-data.creditCost in scrape response = renderer cost only (1 or 2).
-LLM feature costs (extraction, summary) are in SaaS billing dashboard only.
-Managed-LLM on fastcrw.com: 3× token markup, capped at 8 000 credits/request.
-BYOK requests pay a flat infra fee only (no token markup).
+Every renderer costs 1 credit per page: there is no Chrome or proxy surcharge. The one
+exception is the opt-in auto/max mode above, which is billed by traffic.
+data.creditCost in the scrape response is 1 whichever engine renderer served the page.
+LLM-bearing calls are never a flat fee: the base credit plus the metered LLM cost.
+Refunded, not charged: 4xx, 5xx, and HTTP 200 responses with success:false.
+Full rules: https://docs.fastcrw.com/credit-costs/
 
 
 ================================================================================
