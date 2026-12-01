@@ -36,12 +36,14 @@ pub enum ApiKeyStatus {
 /// cloud connect that `npx crw-mcp install --api-key` gives agents.
 pub async fn run_with_key(api_key: String) -> Result<(), SetupError> {
     ui::print_section_header("CLOUD SETUP");
-    connect_with_key(api_key, &[]).await
+    connect_with_key(api_key, &[], false).await
 }
 
 /// Validate a credential, then save it. `notes` print under the saved path,
-/// before the completion banner.
-async fn connect_with_key(api_key: String, notes: &[&str]) -> Result<(), SetupError> {
+/// before the completion banner. `minted` marks a credential the server just
+/// issued to us: a network failure while validating it must not throw it away
+/// (it is already live under Connections), so it is saved with a warning.
+async fn connect_with_key(api_key: String, notes: &[&str], minted: bool) -> Result<(), SetupError> {
     let api_key = api_key.trim().to_string();
     if api_key.is_empty() {
         return Err(SetupError::Other("API key is empty".to_string()));
@@ -65,9 +67,15 @@ async fn connect_with_key(api_key: String, notes: &[&str]) -> Result<(), SetupEr
                 "The API rejected this credential. Copy a key from https://fastcrw.com/dashboard, or run `crw setup --browser`.".to_string(),
             ));
         }
+        ApiKeyStatus::NetworkError(e) if minted => {
+            ui::print_warning(&format!(
+                "Signed in, but could not check the credential just now ({e}). Saving it anyway."
+            ));
+            println!();
+        }
         ApiKeyStatus::NetworkError(e) => {
             return Err(SetupError::Other(format!(
-                "Could not reach fastcrw.com to validate the key ({e}) — check your connection and retry"
+                "Could not reach fastcrw.com to validate the key ({e}). Check your connection and retry."
             )));
         }
     }
@@ -87,7 +95,9 @@ pub async fn run() -> Result<(), SetupError> {
             "Sign in with your browser (recommended)",
             "Paste an API key",
         ])
-        .default(0)
+        // Over SSH the browser redirect cannot reach this machine, so default
+        // to pasting a key there.
+        .default(usize::from(signin::no_local_browser()))
         .interact()
         .map_err(ui::handle_dialoguer_error)?;
 
@@ -124,7 +134,7 @@ async fn browser_sign_in() -> Result<(), SetupError> {
             "Your previous sign-in stays active: revoke the older \"crw CLI\" entry under Connections.",
         );
     }
-    connect_with_key(token, &notes).await
+    connect_with_key(token, &notes, true).await
 }
 
 /// True when the saved config already holds a browser sign-in credential.
