@@ -8,6 +8,21 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.50.0](https://github.com/fastcrw/crw/compare/v0.49.5...v0.50.0) (2026-12-02)
+
+
+### Features
+
+* **cli:** sign in to Cloud from crw setup through the browser ([0931389](https://github.com/fastcrw/crw/commit/0931389c9e5dbb122619f56336644a4dfbdbf574))
+* **search:** screen results for phishing hosts and risky content ([dbb768c](https://github.com/fastcrw/crw/commit/dbb768cd2c96c8bcdd58fef7f5299a7105133823))
+
+
+### Bug Fixes
+
+* **cli:** keep a fresh sign-in on a validation blip and tidy edge cases ([72a994f](https://github.com/fastcrw/crw/commit/72a994fbb89fc6b5100281619ac53c6ac447212e))
+* **search:** harden the safety list loader and heuristics ([9f1722d](https://github.com/fastcrw/crw/commit/9f1722db19bffea983ff17ba6d8d84cd66822495))
+* **search:** narrow agent_instruction and accept a real list shrink ([db00bc5](https://github.com/fastcrw/crw/commit/db00bc5d8773ebbade4cf622fced481475f7c7ad))
+
 ## [0.49.5](https://github.com/fastcrw/crw/compare/v0.49.4...v0.49.5) (2026-11-30)
 
 
