@@ -191,6 +191,20 @@ pub fn extract_main_content(html: &str) -> String {
         ".mw-body-content",
     ];
 
+    // Visible text of the whole (already chrome-cleaned) page, to tell a real
+    // content container from a small widget that happens to carry a generic
+    // class such as `.content`.
+    let body_text_len = Selector::parse("body")
+        .ok()
+        .and_then(|sel| document.select(&sel).next())
+        .map(crate::dom_util::visible_text_len)
+        .unwrap_or(0);
+    // The page's title heading. A real content container holds it; a widget
+    // beside the content does not.
+    let first_h1 = Selector::parse("h1")
+        .ok()
+        .and_then(|sel| document.select(&sel).next());
+
     let mut best: Option<(String, f64)> = None;
     for sel_str in &scored_selectors {
         if let Ok(sel) = Selector::parse(sel_str)
@@ -198,6 +212,23 @@ pub fn extract_main_content(html: &str) -> String {
         {
             let content = el.html();
             if content.len() < 100 {
+                continue;
+            }
+            // A generic class (`.content`, `#content`, ...) can sit on a widget
+            // beside the content: a WordPress theme's `div.content` merch box
+            // dropped the linked menu grid under "Our Menus". Skip such a pick
+            // when it holds a sliver of the page's text AND not the page's first
+            // h1, so a fuller selector or the body answers. The h1 condition
+            // keeps a 404 or JS-shell article whose title sits in the pick.
+            // Named selectors (`.entry-content`, `#mw-content-text`, ...) are
+            // exempt: their title often lives outside them, beside long comments.
+            // ponytail: first-h1 heuristic; misses a widget that holds the page's
+            // h1, and a page with no h1. Widen with a heading-coverage check if
+            // traces show those.
+            if GENERIC_SCORED_SELECTORS.contains(sel_str)
+                && first_h1.is_some_and(|h| !h.ancestors().any(|a| a.id() == el.id()))
+                && crate::dom_util::visible_text_len(el) * MIN_SCORED_TEXT_SHARE_INV < body_text_len
+            {
                 continue;
             }
             // Skip selectors that wrap nearly the entire body (same as priority check).
@@ -268,6 +299,17 @@ pub enum ReadabilityOutcome {
 }
 
 const LISTING_FALLBACK_MIN_CHARS: usize = 400;
+/// A generic scored-selector pick that lacks the page's first h1 must hold at
+/// least 1/N of the page's visible text.
+const MIN_SCORED_TEXT_SHARE_INV: usize = 5;
+/// Scored selectors that name no content role, only a layout slot.
+const GENERIC_SCORED_SELECTORS: &[&str] = &[
+    "#content",
+    ".content",
+    ".main",
+    ".page-content",
+    "#page-content",
+];
 const MAX_DESCENT_DEPTH: u8 = 3;
 
 /// Provenance-aware variant of [`extract_main_content`].
@@ -1471,6 +1513,44 @@ mod tests {
         assert_eq!(
             srcset_url_tokens("/a.jpg 1x,\n\t/b.jpg 2x"),
             vec!["/a.jpg", "/b.jpg"]
+        );
+    }
+
+    #[test]
+    fn scored_pick_skips_small_generic_content_widget() {
+        // No article/main: the first `.content` is a merch box beside the
+        // page's real body, a grid of linked menu headings.
+        let menus: String = ["Lunch", "Dinner", "Brunch", "Wine", "Cocktail", "Beer", "Dessert", "Kids"]
+            .iter()
+            .map(|m| format!(r#"<div class="col"><a href="/{m}.pdf"><h2>{m} menu for the whole season</h2></a></div>"#))
+            .collect();
+        let html = format!(
+            r#"<html><body><div id="primary"><section class="our-menus"><h1>Our Menus</h1>{menus}</section>
+            <section class="merch"><div class="content"><h1>Merch</h1><p>Branded t-shirts now available</p>
+            <a class="btn" href="https://shop.example/merch">Shop Merch</a></div></section></div></body></html>"#
+        );
+        let content = extract_main_content(&html);
+        assert!(
+            content.contains("Lunch menu"),
+            "menu grid dropped: {content}"
+        );
+        assert!(content.contains("Merch"));
+    }
+
+    #[test]
+    fn scored_pick_holding_the_title_is_kept_beside_bulky_page_text() {
+        // A 404 body in `.content` holds the page's h1; a large hidden-looking
+        // block elsewhere must not push the pick out.
+        let filler = "unrelated catalogue text ".repeat(60);
+        let html = format!(
+            r#"<html><body><div class="content"><h1>Page Not Found</h1><p>The page you asked for is gone. Try the search box or the site map instead.</p></div>
+            <div class="catalogue"><p>{filler}</p></div></body></html>"#
+        );
+        let content = extract_main_content(&html);
+        assert!(content.contains("Page Not Found"));
+        assert!(
+            !content.contains("unrelated catalogue"),
+            "pick widened: {content}"
         );
     }
 
