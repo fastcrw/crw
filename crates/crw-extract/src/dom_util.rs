@@ -29,6 +29,36 @@ pub fn text_char_len(el: ElementRef<'_>) -> usize {
     el.text().map(|s| s.chars().count()).sum()
 }
 
+/// Like [`text_char_len`], but skips text a reader never sees: `script`,
+/// `style`, `noscript` and `template` bodies (a docs site can park a
+/// 100 KB JSON config in a `<template>` that would otherwise dwarf the page).
+pub fn visible_text_len(el: ElementRef<'_>) -> usize {
+    use ego_tree::iter::Edge;
+    // Iterative walk: a pathologically deep DOM must not blow the stack.
+    let mut hidden_depth = 0usize;
+    let mut len = 0usize;
+    for edge in el.traverse() {
+        match edge {
+            Edge::Open(node) => match node.value() {
+                scraper::Node::Element(e)
+                    if hidden_depth > 0
+                        || matches!(e.name(), "script" | "style" | "noscript" | "template") =>
+                {
+                    hidden_depth += 1;
+                }
+                scraper::Node::Text(t) if hidden_depth == 0 => len += t.chars().count(),
+                _ => {}
+            },
+            Edge::Close(node) => {
+                if hidden_depth > 0 && node.value().is_element() {
+                    hidden_depth -= 1;
+                }
+            }
+        }
+    }
+    len
+}
+
 /// Total chars contained inside `<a>` descendants of this element.
 pub fn link_char_len(el: ElementRef<'_>) -> usize {
     let sel = scraper::Selector::parse("a").unwrap();
@@ -230,6 +260,28 @@ mod tests {
     fn root(html: &str, sel: &str) -> Html {
         let _ = sel;
         Html::parse_document(html)
+    }
+
+    #[test]
+    fn visible_text_len_skips_hidden_bodies() {
+        let html = r#"<html><body><div><p>seen</p><script>var x=1;</script>
+            <template data-mint="config">{"docsConfig":{}}</template><style>p{}</style>
+            <noscript>enable js</noscript><b>text</b></div></body></html>"#;
+        let doc = Html::parse_document(html);
+        let div = doc.select(&Selector::parse("div").unwrap()).next().unwrap();
+        let visible: String = div
+            .text()
+            .filter(|t| ["seen", "text"].contains(&t.trim()) || t.trim().is_empty())
+            .collect();
+        assert_eq!(visible_text_len(div), visible.chars().count());
+    }
+
+    #[test]
+    fn visible_text_len_skips_nested_elements_in_hidden_bodies() {
+        let html = r#"<html><body><div>a<template><div><p>tpl</p></div>x</template>b<noscript><p>ns</p></noscript>c</div></body></html>"#;
+        let doc = Html::parse_document(html);
+        let div = doc.select(&Selector::parse("div").unwrap()).next().unwrap();
+        assert_eq!(visible_text_len(div), 3);
     }
 
     #[test]
