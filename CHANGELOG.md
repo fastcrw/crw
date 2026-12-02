@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.50.1](https://github.com/fastcrw/crw/compare/v0.50.0...v0.50.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **extract:** keep a linked page body beside a generic .content widget ([da11e54](https://github.com/fastcrw/crw/commit/da11e54df5143dc7b6c40b8c4d0b30cace526ed8))
+
 ## [0.50.0](https://github.com/fastcrw/crw/compare/v0.49.5...v0.50.0) (2026-12-02)
 
 
