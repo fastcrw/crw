@@ -39,6 +39,21 @@ pub const DEFAULT_BLOCKED_HOSTS: &[&str] = &[
     "chartbeat.com",
     "nr-data.net",
     "newrelic.com",
+    // Monitoring, consent and overlay vendors that render no page content but
+    // keep the network busy before and after `load` (tomatina.com, a Toast
+    // site, spent seconds on each). Entries name the vendors' script and
+    // ingest hosts only, so their own marketing sites stay scrapeable.
+    "datadoghq-browser-agent.com",
+    "browser-intake-datadoghq",
+    // Regional intakes put the site between the two words
+    // (browser-intake-us5-datadoghq.com); docs.datadoghq.com has no hyphen.
+    "-datadoghq.com",
+    "ingest.sentry.io",
+    "ingest.us.sentry.io",
+    "ingest.de.sentry.io",
+    "fides-cdn.ethyca.com",
+    "cdn.userway.org",
+    "api.userway.org",
 ];
 
 /// Outcome of a blocklist check. Mirrors the metric label set so the pump can
@@ -166,6 +181,42 @@ mod tests {
             bl.should_block("Script", "https://www.google-analytics.com/g/collect"),
             Some(BlockReason::Host),
         );
+    }
+
+    #[test]
+    fn blocks_monitoring_consent_and_overlay_hosts_but_not_their_sites() {
+        let bl = Blocklist::defaults();
+        for url in [
+            "https://www.datadoghq-browser-agent.com/us1/v5/datadog-rum.js",
+            "https://browser-intake-datadoghq.com/api/v2/rum",
+            "https://browser-intake-datadoghq.eu/api/v2/logs",
+            "https://o37442.ingest.sentry.io/api/6180756/envelope/",
+            "https://o1.ingest.us.sentry.io/api/2/envelope/",
+            "https://o1.ingest.de.sentry.io/api/2/envelope/",
+            "https://browser-intake-us5-datadoghq.com/api/v2/rum",
+            "https://browser-intake-ap1-datadoghq.com/api/v2/rum",
+            "https://toast.fides-cdn.ethyca.com/fides.js",
+            "https://cdn.userway.org/widgetapp/widget_app_base.js",
+            "https://api.userway.org/api/v1/tunings/x",
+        ] {
+            assert_eq!(
+                bl.should_block("Script", url),
+                Some(BlockReason::Host),
+                "{url}"
+            );
+        }
+        // Host entries apply to every resource type, so these pass only because
+        // the vendors' own sites match no entry.
+        for url in [
+            "https://www.datadoghq.com/blog/",
+            "https://docs.datadoghq.com/real_user_monitoring/",
+            "https://sentry.io/welcome/",
+            "https://docs.sentry.io/platforms/",
+            "https://ethyca.com/",
+            "https://userway.org/",
+        ] {
+            assert_eq!(bl.should_block("Document", url), None, "{url}");
+        }
     }
 
     #[test]
