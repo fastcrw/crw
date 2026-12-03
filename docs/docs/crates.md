@@ -166,6 +166,7 @@ crw https://example.com -o page.md
 ```bash
 crw crawl https://example.com -d 2 -l 10        # BFS crawl, depth 2, 10 pages max
 crw crawl https://example.com --js --format json
+crw crawl https://example.com -l 50 --out ./pages    # one file per page, prints each saved path
 
 crw map https://example.com                     # discover URLs, one per line
 crw map https://example.com --sitemap-only --format json
