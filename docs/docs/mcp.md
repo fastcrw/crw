@@ -206,8 +206,8 @@ Install and launch:
 cargo install crw-browse
 crw-browse
 
-# Or grab a prebuilt binary from the v0.4.0 GitHub release
-# https://github.com/fastcrw/crw/releases/tag/v0.4.0
+# Or use the prebuilt crw CLI from a current GitHub release, which ships the same server
+crw browse
 ```
 
 Wire it into your client the same way you do `crw-mcp` — it uses stdio transport and is a self-hosted binary (no cloud account required).

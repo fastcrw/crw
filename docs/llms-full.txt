@@ -685,7 +685,7 @@ Use crw-browse when:
 
 Install:
   cargo install crw-browse
-  # Or prebuilt binary from https://github.com/fastcrw/crw/releases/tag/v0.4.0
+  # Or the prebuilt crw CLI from a current GitHub release ships it as: crw browse
 
 Register alongside crw-mcp (it uses stdio transport, self-hosted, no cloud account needed):
   claude mcp add crw-browse -- crw-browse

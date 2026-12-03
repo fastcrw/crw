@@ -76,7 +76,14 @@ cargo build -p crw-browse --release
 # Binary: target/release/crw-browse
 ```
 
-Prebuilt binaries are attached to the [v0.4.0 GitHub release](https://github.com/fastcrw/crw/releases/tag/v0.4.0) and later.
+GitHub releases do not attach a standalone `crw-browse` binary. The prebuilt `crw` CLI attached to each current [GitHub release](https://github.com/fastcrw/crw/releases/latest) ships the same server as a subcommand, so with `crw` installed you can run it without a Rust toolchain:
+
+```bash
+crw browse                                  # same MCP server, ws://localhost:9222 by default
+crw browse --ws-url ws://localhost:9222
+```
+
+Use `crw browse` anywhere this page runs `crw-browse`; the flags and `CRW_BROWSE_*` environment variables are the same.
 
 ## Start crw-browse
 
