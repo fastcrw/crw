@@ -8,6 +8,13 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.51.0](https://github.com/fastcrw/crw/compare/v0.50.1...v0.51.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** save each crawled page to a file with crw crawl --out ([8b76a32](https://github.com/fastcrw/crw/commit/8b76a321922fc8caf186d66a31a0c81e14c64dd8))
+
 ## [0.50.1](https://github.com/fastcrw/crw/compare/v0.50.0...v0.50.1) (2026-12-02)
 
 
