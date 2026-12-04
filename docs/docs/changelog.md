@@ -8,6 +8,14 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.52.0](https://github.com/fastcrw/crw/compare/v0.51.0...v0.52.0) (2026-12-04)
+
+
+### Features
+
+* **parse:** read Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files ([fcb67f8](https://github.com/fastcrw/crw/commit/fcb67f8216bf39c86001dd1fb808c7cae033fc4c))
+* **search:** honour includeDomains and excludeDomains ([b85e8fa](https://github.com/fastcrw/crw/commit/b85e8fa66675f1369cab9e719c5fd044822b6fd8))
+
 ## [0.51.0](https://github.com/fastcrw/crw/compare/v0.50.1...v0.51.0) (2026-12-03)
 
 
