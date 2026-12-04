@@ -127,3 +127,71 @@ fn deeply_nested_objects_do_not_abort() {
     // page-less document is fine, aborting the process is not.
     let _ = pdf::convert(&pdf, false, None, 5 * 1024 * 1024);
 }
+
+// ── Office documents (anydoc) ───────────────────────────────────────────────
+
+const DOCX: &[u8] = include_bytes!("fixtures/sample.docx");
+const XLSX: &[u8] = include_bytes!("fixtures/sample.xlsx");
+const PPTX: &[u8] = include_bytes!("fixtures/sample.pptx");
+const PLAIN_ZIP: &[u8] = include_bytes!("fixtures/plain.zip");
+
+#[test]
+fn docx_converts_with_heading_table_and_its_own_type() {
+    let r = pdf::convert(DOCX, true, None, 0).expect("docx converts");
+    assert!(r.markdown.contains("Quarterly Report"), "{}", r.markdown);
+    assert!(r.markdown.contains("Revenue grew"), "{}", r.markdown);
+    assert!(r.markdown.contains("Europe"), "table cells: {}", r.markdown);
+    assert!(r.plain_text.contains("Quarterly Report"));
+    assert_eq!(r.title.as_deref(), Some("Quarterly Report"));
+    assert_eq!(r.page_count, 1, "one credit per office file");
+    assert_eq!(
+        r.content_type.as_deref(),
+        Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    );
+}
+
+#[test]
+fn xlsx_and_pptx_convert() {
+    let x = pdf::convert(XLSX, false, None, 0).expect("xlsx converts");
+    assert!(x.markdown.contains("Widget"), "{}", x.markdown);
+    assert!(x.markdown.contains("19.5"), "{}", x.markdown);
+    assert_eq!(
+        x.content_type.as_deref(),
+        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    );
+    let p = pdf::convert(PPTX, false, None, 0).expect("pptx converts");
+    assert!(p.markdown.contains("Launch Plan"), "{}", p.markdown);
+    assert!(
+        p.markdown.contains("Ship the parser on Friday"),
+        "{}",
+        p.markdown
+    );
+}
+
+#[test]
+fn rtf_converts() {
+    let r = pdf::convert(br"{\rtf1\ansi Hello RTF world\par}", false, None, 0).expect("rtf");
+    assert!(r.markdown.contains("Hello RTF world"), "{}", r.markdown);
+    assert_eq!(r.content_type.as_deref(), Some("application/rtf"));
+}
+
+#[test]
+fn a_plain_zip_is_not_a_document() {
+    assert!(pdf::is_office_candidate(PLAIN_ZIP));
+    assert_eq!(
+        pdf::convert(PLAIN_ZIP, false, None, 0).unwrap_err(),
+        PdfError::NotAPdf
+    );
+}
+
+#[test]
+fn a_pdf_is_never_an_office_candidate() {
+    assert!(!pdf::is_office_candidate(SAMPLE));
+    assert_eq!(
+        pdf::convert(SAMPLE, false, None, 0).unwrap().content_type,
+        None
+    );
+    assert!(pdf::is_document_content_type(Some("application/pdf")));
+    assert!(pdf::is_document_content_type(Some(pdf::OFFICE_CANDIDATE)));
+    assert!(!pdf::is_document_content_type(Some("text/html")));
+}

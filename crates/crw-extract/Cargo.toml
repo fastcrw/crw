@@ -15,11 +15,12 @@ description = "HTML extraction and markdown conversion engine for the CRW web sc
 # Disable with `--no-default-features` for an ultra-minimal build; the PDF
 # adapter then compiles to a stub that returns `PdfError::Disabled`.
 default = ["pdf"]
-pdf = ["dep:pdf-inspector", "dep:lopdf", "dep:flate2"]
+pdf = ["dep:pdf-inspector", "dep:lopdf", "dep:flate2", "dep:anydoc"]
 
 [dependencies]
 crw-core = { workspace = true }
 pdf-inspector = { workspace = true, optional = true }
+anydoc = { workspace = true, optional = true }
 # Used ONLY for the pre-parse decompression-bomb guard: structure-parse the PDF
 # and bounded-inflate each FlateDecode stream so a malicious file is rejected
 # before pdf-inspector allocates the full (huge) decompressed payload.

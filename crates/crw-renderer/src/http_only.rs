@@ -1380,7 +1380,7 @@ impl PageFetcher for HttpFetcher {
         // down instead of adding a second classify() call to this hot path.
         if !use_proxy
             && !self.has_static_proxy
-            && result.content_type.as_deref() != Some("application/pdf")
+            && !crw_extract::pdf::is_document_content_type(result.content_type.as_deref())
             && let Some(h) = &host
             && crate::detector::looks_like_generic_bot_wall(&result.html, false)
             && !crate::detector::looks_like_cloudflare_challenge(&result.html)
@@ -1589,6 +1589,23 @@ pub(crate) fn build_http_fetch_result(
         // content type, engages instead of extracting an empty body.
         content_type = Some("application/pdf".to_string());
     }
+    // An office document (docx, xlsx, pptx, OpenDocument, EPUB, RTF, legacy
+    // .doc/.xls/.ppt) goes to the document parser the way a PDF does. Only the
+    // opening bytes are read here; the parser decides what the container
+    // really is, and a plain ZIP still ends as `UnsupportedContentType`. A ZIP
+    // or OLE signature wins over any declared type (no page or PDF starts with
+    // one, and download handlers mislabel files); RTF is plain ASCII, so it
+    // counts only when the origin did not declare HTML. Checked before the NUL
+    // test, which RTF never trips.
+    let is_office = !bytes.starts_with(b"%PDF-")
+        && crw_extract::pdf::is_office_candidate(bytes)
+        && (!bytes.starts_with(b"{\\rtf")
+            || !content_type
+                .as_deref()
+                .is_some_and(|ct| !ct.is_empty() && crate::is_html_like_content_type(Some(ct))));
+    if is_office {
+        content_type = Some(crw_extract::pdf::OFFICE_CANDIDATE.to_string());
+    }
     // Computed AFTER the relabel, so a sniffed PDF and a declared one are
     // one case from here down rather than a disjunction repeated at every use.
     let is_pdf = content_type.as_deref() == Some("application/pdf");
@@ -1607,7 +1624,7 @@ pub(crate) fn build_http_fetch_result(
     let declared_html = content_type
         .as_deref()
         .is_some_and(|ct| !ct.is_empty() && crate::is_html_like_content_type(Some(ct)));
-    let (html, raw_bytes) = if is_pdf {
+    let (html, raw_bytes) = if is_pdf || is_office {
         (String::new(), Some(bytes.to_vec()))
     } else if !declared_html && looks_binary(bytes, header_charset.as_deref()) {
         // Logged rather than silent: this is the one path that returns a
@@ -1644,6 +1661,8 @@ pub(crate) fn build_http_fetch_result(
         raw_bytes,
         rendered_with: if is_pdf {
             Some("pdf".to_string())
+        } else if is_office {
+            Some("document".to_string())
         } else {
             Some(tier_name.to_string())
         },
@@ -4671,7 +4690,8 @@ mod tests {
         let captured = CapturedLog::default();
         let _guard = captured.install();
         let target = "https://files.example/dl/doc.bin?sig=t0k3n";
-        let bytes = b"PK\x03\x04\x00\x00\x00\x00";
+        // PNG: binary and no document container (a ZIP would go to the parser).
+        let bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00";
         let res = build_http_fetch_result(
             target,
             200,

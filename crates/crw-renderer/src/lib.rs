@@ -2145,7 +2145,7 @@ impl FallbackRenderer {
                         self.antibot_result(r.status_code, &r.html).signal,
                     );
                 let accepted = answered
-                    && if r.content_type.as_deref() == Some("application/pdf") {
+                    && if crw_extract::pdf::is_document_content_type(r.content_type.as_deref()) {
                         !self.impersonation_blocked(&r)
                     } else if ladder_follows {
                         self.impersonation_accepted(&r)
@@ -2808,7 +2808,7 @@ impl FallbackRenderer {
                 // tier comes back thin: the pin had no failover to run, so say
                 // so instead of returning sparse markdown under `success:true`
                 // with no explanation.
-                if r.content_type.as_deref() != Some("application/pdf")
+                if !crw_extract::pdf::is_document_content_type(r.content_type.as_deref())
                     && !self.classify_js_attempt(&r).acceptable
                 {
                     r.warnings.push(format!(
@@ -2941,7 +2941,7 @@ impl FallbackRenderer {
                     }
                     Err(e) => return Err(e),
                 };
-                if http_result.content_type.as_deref() == Some("application/pdf") {
+                if crw_extract::pdf::is_document_content_type(http_result.content_type.as_deref()) {
                     // A PDF has no rendered DOM to capture. A screenshot request
                     // on a PDF returns the parsed document with no `screenshot`
                     // field (ponytail: honest null — PDFs genuinely can't be
@@ -3182,7 +3182,7 @@ impl FallbackRenderer {
                 };
 
                 // PDFs don't need JS rendering — return immediately.
-                if result.content_type.as_deref() == Some("application/pdf") {
+                if crw_extract::pdf::is_document_content_type(result.content_type.as_deref()) {
                     stamp_http_decision(&mut result, requested_renderer);
                     return Ok(result);
                 }

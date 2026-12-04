@@ -88,6 +88,11 @@ regex = "1"
 # 1.17.0 rejoins hyphenated line breaks and stops duplicating table rows.
 pdf-inspector = "=1.17.0"
 
+# Office documents (docx/xlsx/pptx, OpenDocument, RTF, EPUB, legacy .doc/.xls/.ppt)
+# -> markdown. MIT, no network calls, its own decompression and nesting limits.
+# Optional dep of `crw-extract`, behind the same `pdf` feature as pdf-inspector.
+anydoc = "=0.2.5"
+
 # Diffing (change-tracking / monitor). Myers diff over lines; the parse-diff
 # AST and the unified text surface are both derived from its op stream.
 similar = "3"

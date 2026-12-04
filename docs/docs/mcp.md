@@ -182,7 +182,7 @@ This yields a ~4.2 MB binary (vs ~17 MB for the default embedded build) because 
 | `crw_cancel_extract` | Idempotently cancel extract and return canonical status | `DELETE /v1/extract/:id` | All modes; embedded hides it when `[mcp] hide_extract_without_llm` is on and no `[extraction.llm]` is set |
 | `crw_enrich` | Fill blank table cells (up to 3 rows) with sourced values | `POST /v1/enrich` | Embedded mode |
 | `crw_search` | Search the web → titles, URLs, descriptions | `POST /v1/search` | Always in proxy mode; embedded only when a search backend is configured |
-| `crw_parse_file` | Parse a local PDF (base64) → markdown | `POST /firecrawl/v2/parse` (multipart) | All modes |
+| `crw_parse_file` | Parse a local document (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB; base64) → markdown | `POST /firecrawl/v2/parse` (multipart) | All modes |
 | `crw_find_data` | Find structured data sources → provider, capability, options | `GET /v1/data/find` | Proxy mode only; a self-hosted server answers `[data_sources_unavailable]` |
 | `crw_get_data` | Call one data source capability → JSON with provenance | `GET /v1/data/<provider>/<capability>` | Proxy mode only; a self-hosted server answers `[data_sources_unavailable]`. See [Data Sources](/data-sources) |
 
@@ -301,7 +301,7 @@ In **proxy mode** `crw_search` is always advertised. In **embedded mode** it is 
 
 ### crw_parse_file
 
-Parse a local PDF supplied as a base64-encoded string. No OCR — works on text-layer PDFs.
+Parse a local document supplied as a base64-encoded string: PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument (.odt, .ods, .odp), RTF or EPUB. No OCR — works on text-layer PDFs.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

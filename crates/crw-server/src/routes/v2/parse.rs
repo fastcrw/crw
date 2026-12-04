@@ -1,4 +1,5 @@
-//! `POST /v2/parse` — upload a document (PDF) and get markdown back.
+//! `POST /v2/parse` — upload a document (PDF, Word, Excel, PowerPoint,
+//! OpenDocument, RTF, EPUB) and get markdown back.
 //!
 //! Firecrawl-compatible file-parsing endpoint. Accepts `multipart/form-data`
 //! with a `file` part (the PDF bytes) and an optional `options` part (a JSON
@@ -126,11 +127,14 @@ pub async fn parse(
     let bytes = file_bytes
         .ok_or_else(|| CrwError::InvalidRequest("multipart form missing 'file' part".into()))?;
 
-    // Magic-byte sniff: pdf-inspector only does PDF, so reject anything else up
-    // front with a clear 400 rather than a downstream parse error.
-    if !looks_like_pdf(&bytes) {
+    // Magic-byte sniff: reject anything that is neither a PDF nor an office
+    // container up front with a clear 400 rather than a downstream parse error.
+    // A container that turns out not to be a document fails the parse with the
+    // same message.
+    let office = crw_extract::pdf::is_office_candidate(&bytes);
+    if !looks_like_pdf(&bytes) && !office {
         return Err(V2Error::from(CrwError::InvalidRequest(
-            "uploaded file is not a PDF (missing %PDF- header); only PDF is supported".into(),
+            UNSUPPORTED_UPLOAD.into(),
         )));
     }
 
@@ -164,7 +168,7 @@ pub async fn parse(
     }
 
     let source = PdfSource {
-        source_url: format!("upload://{}", filename.as_deref().unwrap_or("document.pdf")),
+        source_url: format!("upload://{}", filename.as_deref().unwrap_or("document")),
         status_code: 200,
         elapsed_ms: 0,
         source_filename: filename,
@@ -174,7 +178,13 @@ pub async fn parse(
     // us the file directly), unlike the URL path which soft-warns.
     let mut data = convert_pdf_bytes_strict(bytes, &req, source)
         .await
-        .map_err(|(crw_err, _pdf_err)| AppError::from(crw_err))?;
+        .map_err(|(crw_err, pdf_err)| match pdf_err {
+            // A container that is no document; a real PDF keeps its own message.
+            crw_extract::pdf::PdfError::NotAPdf if office => {
+                AppError::from(CrwError::InvalidRequest(UNSUPPORTED_UPLOAD.into()))
+            }
+            _ => AppError::from(crw_err),
+        })?;
 
     // Run LLM-backed formats (json/summary) on the extracted markdown.
     apply_llm_formats(&mut data, &req, llm_config).await?;
@@ -189,6 +199,10 @@ pub async fn parse(
         error: None,
     }))
 }
+
+/// The 400 for an upload no parser can read.
+const UNSUPPORTED_UPLOAD: &str = "unsupported file type: upload a PDF, Word (.docx, .doc), \
+     Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument, RTF or EPUB file";
 
 /// True when the buffer begins with the PDF magic header (after an optional
 /// UTF-8 BOM / leading whitespace, mirroring lopdf's own tolerance).
