@@ -2119,6 +2119,30 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn schema_ref_never_reaches_the_network_or_disk() {
+        // A caller's `$ref` must not make the server fetch a URL or read a
+        // file: jsonschema's resolve-http / resolve-file features stay off.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "type": "string" })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let llm = mock_llm("openai", "http://unused.invalid".into());
+        for target in [
+            format!("{}/s.json", server.uri()),
+            "file:///etc/hosts".into(),
+        ] {
+            let schema = json!({ "type": "object", "properties": { "a": { "$ref": target } } });
+            let err = extract_structured("md", &schema, &llm).await.unwrap_err();
+            assert!(
+                err.to_string().contains("Invalid JSON schema"),
+                "got: {err}"
+            );
+        }
+    }
+
     // ── extract_inner: empty api_key / unsupported provider (no network) ──
 
     #[tokio::test]
