@@ -833,6 +833,9 @@ impl CdpRenderer {
         host_disable: Vec<String>,
     ) -> Self {
         self.intercept_enabled = enabled;
+        if enabled {
+            crate::blocklist::warm_list();
+        }
         self.blocklist = blocklist;
         self.host_intercept_disable = host_disable.iter().map(|s| s.to_lowercase()).collect();
         self
@@ -1364,6 +1367,10 @@ struct OutboundCtx {
     /// Set when the policy refused the main frame's own document: the page
     /// navigated, or was redirected, into a blocked destination.
     refused_document: std::sync::atomic::AtomicBool,
+    /// URL of the main frame's latest document request (the requested URL
+    /// until the first one is paused, then each redirect hop). The list
+    /// blocklist decides third-party against it, for iframes too.
+    page_url: StdMutex<String>,
 }
 
 /// Host verdicts already decided during one render. See [`outbound_allowed`].
@@ -1764,15 +1771,32 @@ async fn run_intercept_pump(
         // is no destination to validate and no lookup to pay for.
         // The page's own document request (navigation or redirect hop), as
         // opposed to a subresource or an iframe: refusing it decides the render.
-        let main_document = event_session == session_id
-            && resource_type == "Document"
+        let main_frame = event_session == session_id
             && ev.params.get("frameId").and_then(|v| v.as_str())
                 == Some(ctx.main_frame_id.as_str());
+        let main_document = main_frame && resource_type == "Document";
+        // The list judges a request against the top page, so it only sees the
+        // main frame's own requests: an iframe or worker would be judged
+        // against the wrong site. An empty page URL makes the list skip.
+        let page_url = match ctx.page_url.lock() {
+            Ok(mut current) => {
+                if main_document {
+                    current.clone_from(&req_url);
+                }
+                if main_frame {
+                    current.clone()
+                } else {
+                    String::new()
+                }
+            }
+            Err(_) => String::new(),
+        };
         let blocked_by_list = blocklist
-            .and_then(|list| list.should_block(resource_type, &req_url))
+            .and_then(|list| list.should_block(resource_type, &req_url, &page_url))
             .map(|reason| match reason {
                 BlockReason::ResourceType => "resource_type",
                 BlockReason::Host => "host",
+                BlockReason::List => "list",
             });
 
         in_flight.push(
@@ -4114,6 +4138,7 @@ impl CdpRenderer {
             unresolved: std::sync::atomic::AtomicBool::new(false),
             main_frame_id: target_id.clone(),
             refused_document: std::sync::atomic::AtomicBool::new(false),
+            page_url: StdMutex::new(url.to_string()),
         };
         let outstanding: Outstanding = Arc::new(StdMutex::new(std::collections::HashSet::new()));
         let intercept_pump = run_intercept_pump(
@@ -5438,6 +5463,7 @@ mod tests {
             unresolved: std::sync::atomic::AtomicBool::new(false),
             main_frame_id: String::new(),
             refused_document: std::sync::atomic::AtomicBool::new(false),
+            page_url: std::sync::Mutex::new(String::new()),
         }
     }
 
