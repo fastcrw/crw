@@ -360,6 +360,13 @@ async fn extract_inner(
                 .into(),
         ));
     }
+    // The schema is otherwise first compiled after the model answers, so a
+    // malformed one cost a model call and came back as the provider's own
+    // generic 400 instead of the schema error. Same error, before the call.
+    if let Some(schema) = schema {
+        jsonschema::validator_for(schema)
+            .map_err(|e| CrwError::ExtractionError(format!("Invalid JSON schema: {e}")))?;
+    }
 
     let max_bytes = max_input_bytes.unwrap_or(DEFAULT_MAX_INPUT_BYTES);
     let (clipped, truncated) = truncate_md(markdown, max_bytes);
@@ -2091,6 +2098,23 @@ mod tests {
                 .unwrap_err();
         assert!(
             err.to_string().contains("LLM API key is empty"),
+            "got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_schema_is_refused_before_the_model_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let llm = mock_llm("openai", server.uri());
+        let schema = json!({ "type": "object", "properties": { "a": { "type": "foo" } } });
+        let err = extract_structured("md", &schema, &llm).await.unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid JSON schema"),
             "got: {err}"
         );
     }
