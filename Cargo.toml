@@ -86,7 +86,14 @@ regex = "1"
 # 0.1.6's 97.72%, better on 23 of 29 documents, and every page of 1412.6980 now
 # comes back at 97-100%. The raw character count drops slightly only because
 # 1.17.0 rejoins hyphenated line breaks and stops duplicating table rows.
-pdf-inspector = "=1.17.0"
+#
+# 1.27.2 measured on the same corpus (2026-12-04): weighted recall 98.19% vs
+# 1.17.0's 98.17%, better on 19 of 29 documents, and every page 1-11 of
+# 1412.6980 at 97.4% or better. Its two document drops (arXiv 2006.11239, the
+# UN SDG report) are LaTeXiT metadata and chart layout notes that poppler
+# reports as text, not lost content. Cost: 16% (per-document minimums) to 21%
+# (medians) more parse time, accepted for the cleaner output.
+pdf-inspector = "=1.27.2"
 
 # Office documents (docx/xlsx/pptx, OpenDocument, RTF, EPUB, legacy .doc/.xls/.ppt)
 # -> markdown. MIT, no network calls, its own decompression and nesting limits.
