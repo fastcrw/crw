@@ -4964,6 +4964,13 @@ pub struct SearchRequest {
     /// caps the answer-synthesis path, not the per-result summary path.
     #[serde(default, alias = "max_content_chars")]
     pub max_content_chars: Option<usize>,
+    /// Only results on these domains (or their subdomains). Hostnames, at most
+    /// 10; `https://www.example.com/docs` is read as `example.com`.
+    #[serde(default)]
+    pub include_domains: Option<Vec<String>>,
+    /// Never results on these domains (or their subdomains). Same rules.
+    #[serde(default)]
+    pub exclude_domains: Option<Vec<String>>,
     /// Entitlement to the search backend's PAID rescue tier when the free legs
     /// return nothing. NOT part of the public request body: `serde(skip)` means
     /// a caller cannot set it by sending the field, and we never serialize it

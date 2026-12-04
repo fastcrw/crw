@@ -22,6 +22,8 @@ fn params(paid_rescue: bool) -> SearxngParams {
     SearxngParams {
         q: "rust async".into(),
         paid_rescue,
+        include_domains: Vec::new(),
+        exclude_domains: Vec::new(),
         ..Default::default()
     }
 }

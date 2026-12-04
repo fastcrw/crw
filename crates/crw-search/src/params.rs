@@ -31,6 +31,12 @@ pub struct SearxngParams {
     /// plan/role it alone can see — and it defaults to false everywhere else,
     /// so self-hosters, the CLI, MCP and the research legs never spend.
     pub paid_rescue: bool,
+    /// Normalized `includeDomains` (see [`crate::domains`]). The client adds
+    /// them to the query it sends and filters rows by them, so a rewrite of
+    /// `q` on a clone of these params keeps both.
+    pub include_domains: Vec<String>,
+    /// Normalized `excludeDomains`, same handling.
+    pub exclude_domains: Vec<String>,
 }
 
 /// Map the public [`SearchRequest`] to SearXNG query parameters.
@@ -153,7 +159,25 @@ pub fn map_to_searxng_params(req: &SearchRequest, config: &SearchConfig) -> Sear
         pageno: None,
         safesearch: None,
         paid_rescue: req.paid_rescue,
+        include_domains: domain_list(req.include_domains.as_deref()),
+        exclude_domains: domain_list(req.exclude_domains.as_deref()),
     }
+}
+
+/// Normalized, de-duplicated list. Invalid entries were refused by request
+/// validation; any that reach here (an internal caller) are dropped.
+fn domain_list(raw: Option<&[String]>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in raw
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|d| crate::domains::normalize_domain(d))
+    {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -192,6 +216,8 @@ mod tests {
             answer_list_format: None,
             max_content_chars: None,
             paid_rescue: false,
+            include_domains: None,
+            exclude_domains: None,
         }
     }
 

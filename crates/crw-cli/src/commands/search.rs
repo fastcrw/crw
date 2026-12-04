@@ -164,6 +164,8 @@ pub async fn run(args: SearchArgs) {
                 safesearch: args.safesearch,
                 // Self-host/CLI never spends on a metered backend tier.
                 paid_rescue: false,
+                include_domains: Vec::new(),
+                exclude_domains: Vec::new(),
             };
             match client.fetch(&params).await {
                 Ok(response) => transform_flat(&response, args.limit),

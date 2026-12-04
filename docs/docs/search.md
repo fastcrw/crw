@@ -168,6 +168,8 @@ those four fields as siblings inside `data`. Portable clients should read
 | `tbs` | string | -- | Recency filter: `qdr:h`, `qdr:d`, `qdr:w`, `qdr:m`, `qdr:y` |
 | `sources` | string[] | -- | Result groups such as `"web"`, `"news"`, `"images"` |
 | `categories` | string[] | -- | Curated filters (`"github"`, `"research"`, `"pdf"`) **plus** any native search-backend category (`"science"`, `"it"`, `"news"`, `"files"`, …) passed straight through. Max 5 entries. See [Curated vs. passthrough categories](#curated-vs-passthrough-categories) |
+| `includeDomains` | string[] | none | Only results on these domains or their subdomains, at most 10. Hostnames; `https://www.example.com/docs` is read as `example.com`. Wildcards are refused. |
+| `excludeDomains` | string[] | none | Never results on these domains or their subdomains, at most 10. A domain may not be in both lists, but a subdomain of an included domain may be excluded (`example.com` plus `blog.example.com`). |
 | `scrapeOptions` | object | -- | Scrape each result URL after search |
 | `summarizeResults` | boolean | `false` | When `true`, each scraped result is summarized by the LLM and the digest appears in `result.summary`. Needs LLM config (per-request key or server). Fan-out is bounded by `[extraction.llm].max_concurrency`. |
 | `answer` | boolean | `false` | When `true`, after scraping the top results crw synthesizes a single answer over them. The answer + `citations` land on the response wrapper. |
