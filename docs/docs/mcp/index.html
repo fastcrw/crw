@@ -588,7 +588,7 @@ yourself are never touched, only the engine&#39;s own bookkeeping, and
 </tr>
 <tr>
 <td><code>crw_parse_file</code></td>
-<td>Parse a local PDF (base64) → markdown</td>
+<td>Parse a local document (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB; base64) → markdown</td>
 <td><code>POST /firecrawl/v2/parse</code> (multipart)</td>
 <td>All modes</td>
 </tr>
@@ -913,7 +913,7 @@ codex mcp add crw -- npx crw-mcp</code></pre>
 <p><strong>Response shape depends on mode.</strong> A self-hosted engine (embedded mode or proxying to your own <code>crw-server</code>) nests search results under <code>data.results</code>. The hosted API at <code>api.fastcrw.com</code> puts them directly in <code>data</code>. If you write your own client instead of using the official SDKs (which handle both shapes), check for <code>data.results</code> before falling back to <code>data</code>. See <a href="/response-shapes">response shapes</a>.</p>
 </blockquote>
 <h3 id="crw_parse_file">crw_parse_file</h3>
-<p>Parse a local PDF supplied as a base64-encoded string. No OCR — works on text-layer PDFs.</p>
+<p>Parse a local document supplied as a base64-encoded string: PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument (.odt, .ods, .odp), RTF or EPUB. No OCR — works on text-layer PDFs.</p>
 <table>
 <thead>
 <tr>

@@ -930,10 +930,11 @@ entries appear as each URL settles.</p>
   -d '{&quot;query&quot;: &quot;fastCRW web scraper&quot;, &quot;limit&quot;: 5}'</code></pre>
 <hr>
 <h2 id="post-firecrawlv2parse"><code>POST /firecrawl/v2/parse</code></h2>
-<p>Upload a PDF file and receive its content as markdown, plain text, or structured JSON. Accepts <code>multipart/form-data</code>.</p>
+<p>Upload a document and receive its content as markdown, plain text, or structured JSON. Accepts <code>multipart/form-data</code>.</p>
 <ul>
 <li>Maximum upload size: <strong>50 MB</strong></li>
-<li>Only PDF is supported. Non-PDF uploads receive HTTP 400.</li>
+<li>Supported: PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument (.odt, .ods, .odp), RTF and EPUB. The type is read from the file&#39;s bytes, not its name. Any other file receives HTTP 400.</li>
+<li>An office file counts as one page (one credit), whatever its length. A PDF counts its pages.</li>
 </ul>
 <h3 id="multipart-fields">Multipart fields</h3>
 <table>
