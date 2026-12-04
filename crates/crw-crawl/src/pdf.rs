@@ -1340,12 +1340,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn convert_pdf_bytes_strict_zero_page_pdf_ok() {
+    async fn convert_pdf_bytes_strict_zero_page_pdf_errors() {
+        // pdf-inspector refuses a pageless document: an empty page tree can
+        // also mean the real one sat in an object stream it could not expand,
+        // so an empty success would hide a failed parse.
         let req = ScrapeRequest::default();
-        let data = convert_pdf_bytes_strict(zero_page_pdf(), &req, test_source())
+        let (crw_err, pdf_err) = convert_pdf_bytes_strict(zero_page_pdf(), &req, test_source())
             .await
-            .expect("zero pages is a valid document, not an error");
-        assert_eq!(data.metadata.page_count, Some(0));
+            .expect_err("a pageless PDF has nothing to extract");
+        assert!(matches!(pdf_err, PdfError::Corrupt(_)), "got {pdf_err:?}");
+        assert!(matches!(crw_err, CrwError::ExtractionError(_)));
     }
 
     #[tokio::test]
