@@ -1369,7 +1369,8 @@ struct OutboundCtx {
     refused_document: std::sync::atomic::AtomicBool,
     /// URL of the main frame's latest document request (the requested URL
     /// until the first one is paused, then each redirect hop). The list
-    /// blocklist decides third-party against it, for iframes too.
+    /// blocklist decides third-party against it for main-frame requests only;
+    /// iframes and workers get an empty page URL, which makes the list skip.
     page_url: StdMutex<String>,
 }
 

@@ -212,16 +212,31 @@ pub const LIST_EXEMPT_HOSTS: &[&str] = &[
     "adobedtm.com",
     "ensighten.com",
     "tiqcdn.com",
-    // feature flags and personalization
+    // feature flags, personalization and A/B testing: their scripts deliver
+    // page content, and some hide the page until they answer
+    "abtasty.com",
+    "adobetarget.com",
+    "conductrics.com",
+    "conductrics.net",
+    "convertexperiments.com",
     "dynamicyield.com",
     "evergage.com",
+    "intellimize.co",
+    "intellimizeio.com",
     "kameleoon.com",
     "kameleoon.eu",
     "kameleoon.io",
     "monetate.net",
+    "mutinycdn.com",
+    "mutinyhq.com",
+    "mutinyhq.io",
+    "nelioabtesting.com",
+    "omniconvert.com",
+    "omtrdc.net",
     "qubitproducts.com",
     "statsig.com",
     "statsigapi.net",
+    "webtrends-optimize.com",
 ];
 
 /// Start building the EasyPrivacy engine on a background thread, once per
@@ -624,6 +639,14 @@ mod tests {
             ),
             ("Fetch", "https://api.statsig.com/v1/initialize"),
             ("Script", "https://fpjs.io/agent.js"),
+            // Personalization and A/B testing: the bundled list names these
+            // hosts, so these lines fail if the exemption stops applying.
+            (
+                "Script",
+                "https://client.mutinycdn.com/personalize/client/x.js",
+            ),
+            ("Fetch", "https://acme.tt.omtrdc.net/rest/v1/delivery"),
+            ("Script", "https://try.abtasty.com/abc.js"),
         ] {
             assert_eq!(bl.should_block(kind, url, PAGE), None, "{url}");
         }
