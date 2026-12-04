@@ -1119,6 +1119,22 @@
           },
           "scrapeOptions": {
             "$ref": "#/components/schemas/SearchScrapeOptions"
+          },
+          "includeDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "description": "Only results on these domains or their subdomains. Hostnames; `https://www.example.com/docs` is read as `example.com`."
+          },
+          "excludeDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "description": "Never results on these domains or their subdomains. A domain may not be in both lists; a subdomain of an included domain may be excluded."
           }
         }
       },

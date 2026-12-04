@@ -80,6 +80,8 @@ async fn searxng_papers(
         // is filtered through `PaperHit::from_searxng`), so a general-web
         // rescue could shrink a scholarly result set while spending money.
         paid_rescue: false,
+        include_domains: Vec::new(),
+        exclude_domains: Vec::new(),
     };
     let Ok(resp) = client.fetch(&params).await else {
         return Vec::new();
@@ -289,6 +291,8 @@ pub async fn github(
         safesearch: None,
         // Curated-engine leg; a paid general-web tier cannot honour it.
         paid_rescue: false,
+        include_domains: Vec::new(),
+        exclude_domains: Vec::new(),
     };
     let resp = client.fetch(&params).await.map_err(|e| {
         super::search::map_search_error(e, state.config.search.timeout_ms, client.base_url())

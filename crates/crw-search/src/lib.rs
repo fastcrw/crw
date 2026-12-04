@@ -12,6 +12,7 @@
 //! [`SearchRequest`]: crw_core::types::SearchRequest
 
 pub mod client;
+pub mod domains;
 pub mod params;
 pub mod rerank;
 pub mod research;

@@ -499,6 +499,18 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                     "enum": ["qdr:h", "qdr:d", "qdr:w", "qdr:m", "qdr:y"],
                     "description": "Time filter: past hour/day/week/month/year"
                 },
+                "includeDomains": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "maxItems": 10,
+                    "description": "Only results from these domains"
+                },
+                "excludeDomains": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "maxItems": 10,
+                    "description": "No results from these domains"
+                },
                 "sources": {
                     "type": "array",
                     "items": { "type": "string", "enum": ["web", "news", "images"] },
@@ -1365,7 +1377,10 @@ mod tests {
     ///
     /// Raised 3700 -> 4100 for the tenth embedded tool, `crw_enrich`
     /// (about 390 est-tok after trimming its descriptions to one line each).
-    const TOOLS_LIST_TOKEN_CEILING: usize = 4100;
+    ///
+    /// Raised 4100 -> 4200 for `includeDomains` / `excludeDomains` on
+    /// `crw_search` (about 90 est-tok, descriptions cut to four words each).
+    const TOOLS_LIST_TOKEN_CEILING: usize = 4200;
 
     #[test]
     fn tools_list_token_budget() {

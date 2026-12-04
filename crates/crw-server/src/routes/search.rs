@@ -448,8 +448,13 @@ pub async fn search_inner(
     // For `<relation> of <entity>` queries the obscure-entity long tail web
     // search can't surface, resolve the fact via Wikidata and PIN it first.
     // 3s-bounded + cached; any miss/error leaves the normal path untouched.
+    // Not with a domain filter: the pinned fact comes from Wikidata, whatever
+    // domains the caller asked for.
+    let domain_filtered = req.include_domains.as_ref().is_some_and(|d| !d.is_empty())
+        || req.exclude_domains.as_ref().is_some_and(|d| !d.is_empty());
     if state.config.search.wikidata_lookup
         && llm_path
+        && !domain_filtered
         && let Some(f) = crw_search::wikidata::lookup(&req.query).await
     {
         let md = f.to_markdown();
@@ -1261,6 +1266,50 @@ fn build_byok_search_llm_config(
     Some(cfg)
 }
 
+/// `includeDomains` / `excludeDomains`: at most 10 hostnames each, and no
+/// domain in both (a subdomain carve-out such as include `example.com`,
+/// exclude `blog.example.com` is fine).
+fn validate_domains(req: &SearchRequest) -> Result<(), CrwError> {
+    use crw_search::domains::{MAX_DOMAINS, normalize_domain};
+    let mut lists: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    for (i, (name, raw)) in [
+        ("includeDomains", &req.include_domains),
+        ("excludeDomains", &req.exclude_domains),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let raw = raw.as_deref().unwrap_or_default();
+        if raw.len() > MAX_DOMAINS {
+            return Err(CrwError::InvalidRequest(format!(
+                "{name} takes at most {MAX_DOMAINS} domains (got {})",
+                raw.len()
+            )));
+        }
+        for d in raw {
+            let n = normalize_domain(d).ok_or_else(|| {
+                let shown: String = d.chars().take(100).collect();
+                CrwError::InvalidRequest(format!(
+                    "{name}: not a domain: {shown:?} (use a hostname such as 'example.com')"
+                ))
+            })?;
+            lists[i].push(n);
+        }
+    }
+    // An include entry the exclude list already covers can never return a row.
+    // The other way round (include a site, exclude one subdomain) is a carve-out.
+    if let Some(both) = lists[0].iter().find(|d| {
+        lists[1]
+            .iter()
+            .any(|e| crw_search::domains::host_matches(d, e))
+    }) {
+        return Err(CrwError::InvalidRequest(format!(
+            "'{both}' is excluded by excludeDomains, so it can never match"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError> {
     let len = req.query.chars().count();
     if len == 0 {
@@ -1278,6 +1327,7 @@ fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError>
             "limit must be between 1 and {max_limit} (got {l})"
         )));
     }
+    validate_domains(req)?;
     if let Some(l) = req.lang.as_deref().map(str::trim)
         && !l.is_empty()
         && (l.chars().count() > MAX_LANG_CHARS || !is_valid_lang(l))
@@ -1881,6 +1931,27 @@ mod tests {
     }
 
     #[test]
+    fn validate_domain_lists() {
+        let with = |inc: &[&str], exc: &[&str]| {
+            let mut r = req("q");
+            r.include_domains = Some(inc.iter().map(|s| s.to_string()).collect());
+            r.exclude_domains = Some(exc.iter().map(|s| s.to_string()).collect());
+            validate_request(&r, 20)
+        };
+        assert!(with(&["https://www.docs.rs/tokio", "tokio.rs"], &[]).is_ok());
+        // A subdomain carve-out is valid; the same domain in both is not.
+        assert!(with(&["example.com"], &["blog.example.com"]).is_ok());
+        assert!(with(&["example.com"], &["www.example.com"]).is_err());
+        // An include entry inside an excluded domain can never match.
+        assert!(with(&["blog.example.com"], &["example.com"]).is_err());
+        assert!(with(&["*.example.com"], &[]).is_err());
+        assert!(with(&["not a domain"], &[]).is_err());
+        let eleven: Vec<String> = (0..11).map(|i| format!("d{i}.com")).collect();
+        let eleven: Vec<&str> = eleven.iter().map(String::as_str).collect();
+        assert!(with(&eleven, &[]).is_err());
+    }
+
+    #[test]
     fn block_shell_detected_but_not_real_articles() {
         assert!(is_block_shell(
             "# Wikimedia Error\nError: 403, Contabo networks are forbidden."
@@ -1924,6 +1995,8 @@ mod tests {
             answer_list_format: None,
             max_content_chars: None,
             paid_rescue: false,
+            include_domains: None,
+            exclude_domains: None,
         }
     }
 

@@ -192,6 +192,27 @@ fn drop_blocked(resp: &mut SearxngResponse, list: &Blocklist) {
     }
 }
 
+/// Remove rows outside the caller's `includeDomains` / `excludeDomains`. An
+/// engine may ignore a `site:` operator, so the operator alone is not enough.
+/// Also clears `infoboxes` and `answers`: those come from outside the row list
+/// (Wikipedia, Wikidata) and would otherwise reach the answer as sources.
+fn drop_off_domain(resp: &mut SearxngResponse, params: &SearxngParams) {
+    let (inc, exc) = (&params.include_domains, &params.exclude_domains);
+    if inc.is_empty() && exc.is_empty() {
+        return;
+    }
+    let before = resp.results.len();
+    resp.results
+        .retain(|r| crate::domains::matches(r.url.as_deref().unwrap_or(""), inc, exc));
+    resp.infoboxes.clear();
+    resp.answers.clear();
+    // A filter that empties the set is a real zero-result, not an engine fault.
+    if before > 0 && resp.results.is_empty() {
+        resp.unresponsive_engines.clear();
+        resp.degraded = false;
+    }
+}
+
 /// Thin async client for SearXNG. One instance per server; reuse across
 /// requests so the underlying `reqwest::Client` connection pool is hot.
 #[derive(Debug, Clone)]
@@ -236,7 +257,16 @@ impl SearxngClient {
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("format", "json");
-            q.append_pair("q", &params.q);
+            // Domain operators join at send time, never stored in `params.q`,
+            // so a rewritten query on cloned params still carries them. Curated
+            // engines (code, papers) do not read web operators and would search
+            // them as text, so there the row filter alone applies.
+            let ops = if params.engines.is_some() {
+                String::new()
+            } else {
+                crate::domains::operators(&params.include_domains, &params.exclude_domains)
+            };
+            q.append_pair("q", &format!("{}{ops}", params.q));
             if let Some(c) = &params.categories {
                 q.append_pair("categories", c);
             }
@@ -305,6 +335,7 @@ impl SearxngClient {
         if let Some(shared) = &self.blocklist {
             drop_blocked(&mut resp, &safety::current(shared));
         }
+        drop_off_domain(&mut resp, params);
         Ok(resp)
     }
 }
@@ -730,6 +761,8 @@ mod tests {
             pageno: Some(2),
             safesearch: Some(1),
             paid_rescue: true,
+            include_domains: Vec::new(),
+            exclude_domains: Vec::new(),
         };
         test_client(&server.uri()).fetch(&full).await.unwrap();
 
