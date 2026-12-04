@@ -487,6 +487,18 @@ those four fields as siblings inside `data`. Portable clients should read
 <td>Curated filters (<code>&quot;github&quot;</code>, <code>&quot;research&quot;</code>, <code>&quot;pdf&quot;</code>) <strong>plus</strong> any native search-backend category (<code>&quot;science&quot;</code>, <code>&quot;it&quot;</code>, <code>&quot;news&quot;</code>, <code>&quot;files&quot;</code>, …) passed straight through. Max 5 entries. See <a href="#curated-vs-passthrough-categories">Curated vs. passthrough categories</a></td>
 </tr>
 <tr>
+<td><code>includeDomains</code></td>
+<td>string[]</td>
+<td>none</td>
+<td>Only results on these domains or their subdomains, at most 10. Hostnames; <code>https://www.example.com/docs</code> is read as <code>example.com</code>. Wildcards are refused.</td>
+</tr>
+<tr>
+<td><code>excludeDomains</code></td>
+<td>string[]</td>
+<td>none</td>
+<td>Never results on these domains or their subdomains, at most 10. A domain may not be in both lists, but a subdomain of an included domain may be excluded (<code>example.com</code> plus <code>blog.example.com</code>).</td>
+</tr>
+<tr>
 <td><code>scrapeOptions</code></td>
 <td>object</td>
 <td>--</td>
