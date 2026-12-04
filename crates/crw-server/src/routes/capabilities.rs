@@ -353,7 +353,9 @@ pub async fn capabilities(State(state): State<AppState>) -> Json<Capabilities> {
                 endpoint: "/v2/parse",
                 max_bytes: max_upload_bytes,
                 types: if upload_on {
-                    vec!["application/pdf"]
+                    std::iter::once("application/pdf")
+                        .chain(crw_extract::pdf::DOCUMENT_MIMES.iter().copied())
+                        .collect()
                 } else {
                     vec![]
                 },

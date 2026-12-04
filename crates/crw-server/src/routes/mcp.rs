@@ -257,7 +257,7 @@ async fn call_tool_inner(state: &AppState, tool_name: &str, args: Value) -> Resu
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             let source = crw_crawl::pdf::PdfSource {
-                source_url: format!("upload://{}", filename.as_deref().unwrap_or("document.pdf")),
+                source_url: format!("upload://{}", filename.as_deref().unwrap_or("document")),
                 status_code: 200,
                 elapsed_ms: 0,
                 source_filename: filename,

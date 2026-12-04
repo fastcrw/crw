@@ -42,6 +42,80 @@ pub struct PdfExtract {
     pub is_scanned: bool,
     /// Human-readable warnings (scanned, encoding issues, truncation, …).
     pub warnings: Vec<String>,
+    /// MIME type of an office document converted by [`convert`]; `None` for a
+    /// PDF. Defaulted so an older sandbox worker's JSON still deserializes.
+    #[serde(default)]
+    pub content_type: Option<String>,
+}
+
+/// MIME types a conversion reports for the office formats it reads. Plain
+/// data (no parser types), so it exists with the `pdf` feature off too.
+pub const DOCUMENT_MIMES: &[&str] = &[
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/rtf",
+    "application/epub+zip",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.ms-excel",
+];
+
+/// Internal content type the HTTP tier stamps on a fetched body whose opening
+/// bytes say it may be an office document ([`is_office_candidate`]). It only
+/// routes the body to [`convert`]: a successful conversion replaces it with
+/// the real MIME type, and a failed one is an error, so it never reaches a
+/// caller.
+pub const OFFICE_CANDIDATE: &str = "application/x-crw-office-candidate";
+
+/// True for a FETCHED body the document parser takes: a PDF, or an office
+/// candidate the HTTP tier recognized by its bytes. The fetch ladder and the
+/// scrape and crawl paths gate their document branch on this instead of on
+/// PDF alone. A declared office type alone does not count: a challenge page
+/// served under a .docx type is still a page that may need a browser.
+pub fn is_document_content_type(ct: Option<&str>) -> bool {
+    ct.is_some_and(|ct| ct == "application/pdf" || ct == OFFICE_CANDIDATE)
+}
+
+/// Cheap signature check, safe on any thread: the body opens like a ZIP
+/// package, an OLE compound file or RTF, the containers every office format
+/// uses. It decompresses nothing. The real format detection reads parts of
+/// the package, so it runs inside [`convert`], under the parse limits.
+/// Always false with the `pdf` feature off, so nothing is routed to a parser
+/// that is not there.
+pub fn is_office_candidate(bytes: &[u8]) -> bool {
+    const OLE_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    cfg!(feature = "pdf")
+        && (bytes.starts_with(b"PK\x03\x04")
+            || bytes.starts_with(OLE_MAGIC)
+            || bytes.starts_with(b"{\\rtf"))
+}
+
+/// The canonical MIME type for a format anydoc detected from the file itself
+/// (never from a declared type or file name). `None` for PDF and CSV, which
+/// never reach the office branch.
+#[cfg(feature = "pdf")]
+fn document_mime(bytes: &[u8], format: anydoc::Format) -> Option<&'static str> {
+    use anydoc::Format;
+    Some(match format {
+        Format::Doc => DOCUMENT_MIMES[0],
+        Format::Docx => DOCUMENT_MIMES[1],
+        Format::Odt => DOCUMENT_MIMES[2],
+        Format::Ppt => DOCUMENT_MIMES[3],
+        Format::Pptx => DOCUMENT_MIMES[4],
+        Format::Rtf => DOCUMENT_MIMES[5],
+        Format::Epub => DOCUMENT_MIMES[6],
+        // anydoc names one format for every workbook; the container tells
+        // a legacy OLE .xls from a ZIP .xlsx.
+        Format::Excel if bytes.starts_with(b"PK") => DOCUMENT_MIMES[7],
+        Format::Excel => DOCUMENT_MIMES[10],
+        Format::Ods => DOCUMENT_MIMES[8],
+        Format::Odp => DOCUMENT_MIMES[9],
+        _ => return None,
+    })
 }
 
 /// Failure modes for PDF conversion. Insulates the rest of the codebase from
@@ -130,6 +204,13 @@ pub fn convert(
 ) -> Result<PdfExtract, PdfError> {
     use pdf_inspector::{PdfError as UpstreamError, PdfOptions, PdfType};
 
+    // Office documents go to anydoc. A PDF never opens like a ZIP, OLE file
+    // or RTF, so it never takes this branch. A container that is not an office
+    // document (a plain ZIP) reports `NotAPdf`, as it did before.
+    if is_office_candidate(bytes) {
+        return convert_office(bytes, want_plaintext);
+    }
+
     // Decompression-bomb guard FIRST: reject a file whose FlateDecode streams
     // inflate beyond the cap before pdf-inspector allocates the full payload.
     // Runs in bounded memory (a fixed read buffer), so a 5 MB → 5 GB bomb is
@@ -208,6 +289,7 @@ pub fn convert(
             title: result.title.filter(|t| !t.trim().is_empty()),
             is_scanned,
             warnings,
+            content_type: None,
         })
     };
 
@@ -215,6 +297,60 @@ pub fn convert(
         Ok(res) => res,
         Err(_) => Err(PdfError::Corrupt("panic while parsing PDF".to_string())),
     }
+}
+
+/// Office document to markdown through anydoc. Its own fixed limits stop
+/// decompression bombs and pathological nesting (`ResourceLimit`); the caller's
+/// parse semaphore, timeout and optional sandbox apply exactly as for PDFs. A
+/// document has no pages, so it counts as one (one credit per file).
+#[cfg(feature = "pdf")]
+fn convert_office(bytes: &[u8], want_plaintext: bool) -> Result<PdfExtract, PdfError> {
+    use anydoc::ConvertError;
+
+    // Detected once, so the reported type and the parser that ran agree.
+    let run = || {
+        let unsupported = || ConvertError::Unsupported(String::new());
+        let format = anydoc::Format::from_bytes(bytes).ok_or_else(unsupported)?;
+        let mime = document_mime(bytes, format).ok_or_else(unsupported)?;
+        anydoc::to_markdown_bytes(bytes, format).map(|md| (mime, md))
+    };
+    let (mime, markdown) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(Ok(done)) => done,
+        Ok(Err(ConvertError::Unsupported(_))) => return Err(PdfError::NotAPdf),
+        Ok(Err(ConvertError::Encrypted)) => return Err(PdfError::Encrypted),
+        Ok(Err(ConvertError::ResourceLimit { .. })) => return Err(PdfError::TooLarge),
+        Ok(Err(e)) => return Err(PdfError::Corrupt(e.to_string())),
+        Err(_) => {
+            return Err(PdfError::Corrupt(
+                "panic while parsing document".to_string(),
+            ));
+        }
+    };
+    let title = markdown
+        .lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let plain_text = if want_plaintext {
+        markdown_to_plain_text(&markdown)
+    } else {
+        String::new()
+    };
+    let mut warnings = Vec::new();
+    if markdown.trim().is_empty() {
+        warnings.push(
+            "document_empty: the file has no extractable text (images only, or empty)".to_string(),
+        );
+    }
+    Ok(PdfExtract {
+        markdown,
+        plain_text,
+        page_count: 1,
+        title,
+        is_scanned: false,
+        warnings,
+        content_type: Some(mime.to_string()),
+    })
 }
 
 /// Decompression-bomb guard. Structure-parses the PDF (cheap — does not eagerly

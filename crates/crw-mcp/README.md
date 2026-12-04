@@ -29,7 +29,7 @@ MCP (Model Context Protocol) server for the [CRW](https://github.com/fastcrw/crw
 | `crw_cancel_extract` | Idempotently cancel an extract job and retrieve canonical status |
 | `crw_enrich` | Embedded mode only: fill blank table cells (up to 3 rows) with sourced values |
 | `crw_search` | Search the web (needs a configured search backend; always available in proxy mode, available in embedded mode only when a search backend is configured) |
-| `crw_parse_file` | Parse a local PDF (base64) to markdown |
+| `crw_parse_file` | Parse a local document (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB; base64) to markdown |
 | `crw_find_data` | Proxy mode only: find structured data sources (papers, packages, registries) and the options each takes |
 | `crw_get_data` | Proxy mode only: call one data source capability and get its JSON with provenance. Some sources run on your machine with your own key: `crw-mcp connectors set-key <provider>`. A self-hosted server has no data sources and answers `[data_sources_unavailable]` |
 

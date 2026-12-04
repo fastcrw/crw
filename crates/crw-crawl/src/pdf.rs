@@ -382,6 +382,9 @@ pub async fn convert_pdf_bytes(
     let want_plaintext = req.formats.contains(&OutputFormat::PlainText);
     let max_pages = pdf_max_pages(req);
     let started = std::time::Instant::now();
+    // Read before the bytes move into the parse: a failed office document must
+    // not report itself as a PDF.
+    let office = crw_extract::pdf::is_office_candidate(&bytes);
 
     // Funnel through the global parse gate (concurrency cap + timeout + page cap).
     let result = run_parse(bytes, want_plaintext, max_pages).await;
@@ -396,6 +399,16 @@ pub async fn convert_pdf_bytes(
             &source,
             source.elapsed_ms + convert_ms,
         )),
+        // A ZIP, OLE file or RTF that is no office document (a plain archive)
+        // stays what it was before office parsing existed: a hard, unbilled
+        // "nothing to extract" error, not an empty success.
+        Err(PdfError::NotAPdf) if office => Err(CrwError::UnsupportedContentType(
+            "the body is an archive or binary container, not a document crw can read".into(),
+        )),
+        // Any other office failure is a hard error too. The PDF soft-fail below
+        // predates office support and keeps its shape; an office file has no
+        // metadata worth an empty, billed success.
+        Err(err) if office => Err(pdf_error_to_crw(&err)),
         Err(err) => {
             // Soft-fail: empty markdown + a warning. Upload callers map this to
             // an HTTP error themselves (they call the strict variant).
@@ -494,6 +507,11 @@ fn build_scrape_data(
         || formats.contains(&OutputFormat::Summary);
 
     let mut warnings = extract.warnings;
+    // An office document carries its sniffed MIME type; a PDF carries none.
+    let (content_type, rendered_with) = match extract.content_type {
+        Some(ct) => (ct, "document"),
+        None => ("application/pdf".to_string(), "pdf"),
+    };
 
     // Firecrawl-compat: `mode: "ocr"` forces OCR on every page. fastCRW has no
     // OCR engine, so we honor the request as far as we can (text extraction)
@@ -570,14 +588,15 @@ fn build_scrape_data(
             final_url: None,
             language: None,
             status_code: source.status_code,
-            rendered_with: Some("pdf".to_string()),
+            rendered_with: Some(rendered_with.to_string()),
             elapsed_ms,
-            page_count: Some(extract.page_count),
+            // An office document has no pages; it still counts as one credit.
+            page_count: (rendered_with == "pdf").then_some(extract.page_count),
             source_filename: source.source_filename.clone(),
             extra: Default::default(),
         },
         debug_extraction: None,
-        content_type: Some("application/pdf".to_string()),
+        content_type: Some(content_type),
         change_tracking: None,
         // PDFs are never screenshotted (binary doc path).
         screenshot: None,
@@ -957,6 +976,7 @@ mod tests {
             title: Some("Sample".to_string()),
             is_scanned: false,
             warnings: Vec::new(),
+            content_type: None,
         }
     }
 

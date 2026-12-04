@@ -384,10 +384,11 @@ curl -X POST https://api.fastcrw.com/firecrawl/v2/search \
 
 ## `POST /firecrawl/v2/parse`
 
-Upload a PDF file and receive its content as markdown, plain text, or structured JSON. Accepts `multipart/form-data`.
+Upload a document and receive its content as markdown, plain text, or structured JSON. Accepts `multipart/form-data`.
 
 - Maximum upload size: **50 MB**
-- Only PDF is supported. Non-PDF uploads receive HTTP 400.
+- Supported: PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument (.odt, .ods, .odp), RTF and EPUB. The type is read from the file's bytes, not its name. Any other file receives HTTP 400.
+- An office file counts as one page (one credit), whatever its length. A PDF counts its pages.
 
 ### Multipart fields
 

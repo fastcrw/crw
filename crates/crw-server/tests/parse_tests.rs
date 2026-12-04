@@ -77,3 +77,44 @@ async fn parse_corrupt_pdf_422() {
     let r = s.post("/v2/parse").multipart(form).await;
     r.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+const SAMPLE_DOCX: &[u8] = include_bytes!("../../crw-extract/tests/fixtures/sample.docx");
+const PLAIN_ZIP: &[u8] = include_bytes!("../../crw-extract/tests/fixtures/plain.zip");
+
+#[tokio::test]
+async fn parse_docx_upload_returns_markdown() {
+    let s = test_app();
+    let form = MultipartForm::new().add_part(
+        "file",
+        Part::bytes(SAMPLE_DOCX.to_vec()).file_name("report.docx"),
+    );
+    let r = s.post("/v2/parse").multipart(form).await;
+    r.assert_status(StatusCode::OK);
+    let body: Value = r.json();
+    assert_eq!(body["success"], true);
+    let md = body["data"]["markdown"].as_str().unwrap_or("");
+    assert!(md.contains("Quarterly Report"), "got: {md}");
+    assert_eq!(
+        body["data"]["metadata"]["contentType"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+}
+
+#[tokio::test]
+async fn parse_plain_zip_upload_is_a_400() {
+    let s = test_app();
+    let form = MultipartForm::new().add_part(
+        "file",
+        Part::bytes(PLAIN_ZIP.to_vec()).file_name("notes.zip"),
+    );
+    let r = s.post("/v2/parse").multipart(form).await;
+    r.assert_status(StatusCode::BAD_REQUEST);
+    let body: Value = r.json();
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unsupported file type"),
+        "{body}"
+    );
+}

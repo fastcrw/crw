@@ -559,8 +559,11 @@ async fn scrape_url_inner(
     // cleaning + JS-escalation paths are skipped entirely for PDFs; the shared
     // downstream stages (LLM json/summary, change-tracking) run unchanged on
     // the produced `data.markdown` / `data.content_type`.
-    let pdf_bytes = if fetch_result.content_type.as_deref() == Some("application/pdf")
-        && crate::pdf::pdf_parse_requested(req)
+    // Office documents always parse: `parsers` only switches the PDF parser,
+    // and an unparsed office container has nothing else to show.
+    let pdf_bytes = if (fetch_result.content_type.as_deref() == Some("application/pdf")
+        && crate::pdf::pdf_parse_requested(req))
+        || fetch_result.content_type.as_deref() == Some(crw_extract::pdf::OFFICE_CANDIDATE)
     {
         fetch_result.raw_bytes.take()
     } else {
@@ -699,7 +702,7 @@ async fn scrape_url_inner(
         && req.formats.contains(&OutputFormat::Markdown)
         // Never JS-render a PDF: even when parsing is disabled (`parsers: []`)
         // the document has no DOM to escalate into.
-        && fetch_result.content_type.as_deref() != Some("application/pdf");
+        && !crw_extract::pdf::is_document_content_type(fetch_result.content_type.as_deref());
 
         // Deliberately NOT `escalation_eligible`: being allowed to escalate is
         // not evidence that escalating happened. The escalation can be skipped
@@ -1315,7 +1318,11 @@ async fn scrape_url_inner(
 
     // Surface the fetched content type so change-tracking (here and on the
     // crawl path) can hash binary/non-text content rather than diff it.
-    data.content_type = fetch_result.content_type.clone();
+    // An office document keeps the type its parse found: the fetch only knew
+    // it as an internal candidate label, which must never reach a caller.
+    if fetch_result.content_type.as_deref() != Some(crw_extract::pdf::OFFICE_CANDIDATE) {
+        data.content_type = fetch_result.content_type.clone();
+    }
 
     // A partial-DOM snapshot (navigation budget elapsed) extracts to usable but
     // incomplete content. Carry the flag out so callers that bound the scrape
@@ -1945,7 +1952,9 @@ pub(crate) fn classify_block(
     requested_url: &str,
     final_url: Option<&str>,
 ) -> Option<BlockOutcome> {
-    if content_type.map(|c| c.contains("pdf")).unwrap_or(false) {
+    if content_type
+        .is_some_and(|c| c.contains("pdf") || crw_extract::pdf::is_document_content_type(Some(c)))
+    {
         return None;
     }
     // Our own egress failing proxy auth is not the target blocking us. Narrow to

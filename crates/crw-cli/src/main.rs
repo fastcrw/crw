@@ -176,6 +176,9 @@ enum Commands {
 
 #[tokio::main]
 async fn main() {
+    // A sandboxed document parse re-runs this binary as a worker (the
+    // `[document] sandbox` option under `crw serve`); it must not reach clap.
+    crw_crawl::pdf::run_sandbox_worker_if_invoked();
     let cli = Cli::parse();
 
     // Top-level `--reset` shortcut → delegate to `setup --reset`.

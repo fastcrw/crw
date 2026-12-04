@@ -371,7 +371,7 @@ pub(crate) async fn proxy_call_tool(
             let filename = args
                 .get("filename")
                 .and_then(|v| v.as_str())
-                .unwrap_or("document.pdf")
+                .unwrap_or("document")
                 .to_string();
             // Forward the remaining fields (formats/jsonSchema/parsers/…) as the
             // multipart `options` JSON.
@@ -382,7 +382,7 @@ pub(crate) async fn proxy_call_tool(
             }
             let part = reqwest::multipart::Part::bytes(bytes)
                 .file_name(filename)
-                .mime_str("application/pdf")
+                .mime_str("application/octet-stream")
                 .map_err(|e| format!("invalid part: {e}"))?;
             let form = reqwest::multipart::Form::new()
                 .part("file", part)

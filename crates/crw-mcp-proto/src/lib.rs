@@ -561,8 +561,8 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
 
     tools.push(json!({
         "name": "crw_parse_file",
-        "title": "Parse PDF",
-        "description": "Parse a local PDF (base64 in contentBase64) to markdown. No OCR: scanned PDFs return empty markdown with a warning.",
+        "title": "Parse file",
+        "description": "Parse a local file (base64 contentBase64) to markdown: PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB. No OCR.",
         // openWorldHint:false — operates on provided bytes, not the open web.
         "annotations": {
             "readOnlyHint": true,
@@ -575,7 +575,7 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
             "properties": {
                 "contentBase64": {
                     "type": "string",
-                    "description": "Base64-encoded PDF bytes"
+                    "description": "Base64 file bytes"
                 },
                 "filename": {
                     "type": "string",

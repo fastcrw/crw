@@ -511,9 +511,9 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
         // PDF branch: convert document bytes to markdown instead of running the
         // HTML pipeline (crawl auto-parses PDFs — there is no per-page parsers
         // override on CrawlRequest). Mirrors `single.rs::scrape_url_inner`.
-        let mut data = if fetch_result.content_type.as_deref() == Some("application/pdf")
-            && fetch_result.raw_bytes.is_some()
-        {
+        let is_doc =
+            crw_extract::pdf::is_document_content_type(fetch_result.content_type.as_deref());
+        let mut data = if is_doc && fetch_result.raw_bytes.is_some() {
             let bytes = fetch_result.raw_bytes.take().unwrap();
             let pdf_req = crw_core::types::ScrapeRequest {
                 formats: req.formats.clone(),
@@ -531,13 +531,13 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
                     tracing::warn!(
                         url = %LogUrl(&url),
                         error = %LogErr(&err),
-                        "Crawl: PDF conversion failed",
+                        "Crawl: document conversion failed",
                     );
                     push_failed_page(
                         failed_page(
                             &url,
                             fetch_result.status_code,
-                            format!("PDF conversion failed: {err}"),
+                            format!("document conversion failed: {err}"),
                         ),
                         id,
                         &state_tx,
@@ -609,7 +609,10 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
         // reconciler can hash binary/non-text pages instead of diffing them.
         // The actual change-tracking diff for crawl pages runs SaaS-side via
         // POST /v1/change-tracking/diff, not inline here.
-        data.content_type = fetch_result.content_type.clone();
+        // An office document keeps the type its parse found (see single.rs).
+        if fetch_result.content_type.as_deref() != Some(crw_extract::pdf::OFFICE_CANDIDATE) {
+            data.content_type = fetch_result.content_type.clone();
+        }
 
         // Same verdict a single scrape gets. Without this a crawl shipped the
         // Cloudflare wall as the page's markdown, `success: true`, billed — the

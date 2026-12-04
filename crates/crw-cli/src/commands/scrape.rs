@@ -89,7 +89,7 @@ pub struct ScrapeArgs {
 
 pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
     // Local document short-circuit: when the positional arg is an existing file
-    // on disk (not a URL), parse it directly. Only PDF is supported.
+    // on disk (not a URL), parse it directly (PDF and office documents).
     if std::path::Path::new(&args.url).is_file() {
         return run_local_file(&args).await;
     }
@@ -668,8 +668,11 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
             .unwrap_or(&bytes)
             .trim_ascii_start()
             .starts_with(b"%PDF-");
-    if !is_pdf {
-        eprintln!("error: local file parsing currently supports only PDF files (got {path})");
+    if !is_pdf && !crw_extract::pdf::is_office_candidate(&bytes) {
+        eprintln!(
+            "error: unsupported file type: {path} (local parsing reads PDF, Word, Excel, \
+             PowerPoint, OpenDocument, RTF and EPUB files)"
+        );
         return Err(CmdError::code_only(1));
     }
 
@@ -737,7 +740,7 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
     let mut data = match crw_crawl::pdf::convert_pdf_bytes(bytes, &req, source).await {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("error: PDF conversion failed: {e}");
+            eprintln!("error: document conversion failed: {e}");
             return Err(CmdError::code_only(1));
         }
     };
