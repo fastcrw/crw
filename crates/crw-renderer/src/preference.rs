@@ -301,7 +301,7 @@ impl Default for HostPreferences {
 
 static PSL: OnceLock<List> = OnceLock::new();
 
-fn psl() -> &'static List {
+pub(crate) fn psl() -> &'static List {
     PSL.get_or_init(|| {
         // Embedded snapshot ships with publicsuffix.
         include_str!("public_suffix_list.dat")

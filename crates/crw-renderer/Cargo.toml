@@ -2,7 +2,8 @@
 name = "crw-renderer"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# AGPL for the code; the bundled EasyPrivacy list (data/) is GPLv3-or-later.
+license = "AGPL-3.0 AND GPL-3.0-or-later"
 repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
@@ -11,7 +12,7 @@ description = "HTTP and CDP browser rendering engine for the CRW web scraper"
 
 [features]
 default = []
-cdp = ["tokio-tungstenite", "crw-core/cdp"]
+cdp = ["tokio-tungstenite", "crw-core/cdp", "dep:adblock", "dep:flate2"]
 auto-browser = ["dep:dirs"]
 # Opt-in Camoufox stealth renderer tier (REST, not CDP). Gates the `camoufox`
 # module and its construction in `FallbackRenderer::new`. Default off so the
@@ -58,6 +59,13 @@ encoding_rs = "0.8"
 # SHA256 of the pinned LightPanda release (lightpanda_release.rs).
 sha2 = { workspace = true }
 hex = { workspace = true }
+# EasyPrivacy matching for Chrome request interception (blocklist.rs). Without
+# `single-thread` the engine is Send + Sync and one copy serves every render.
+adblock = { version = "0.13.6", default-features = false, features = [
+    "embedded-domain-resolver",
+    "full-regex-handling",
+], optional = true }
+flate2 = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
