@@ -7,6 +7,25 @@ const KEEP_NESTED: u8 = 1;
 use scraper::{Html, Selector};
 use std::collections::HashSet;
 
+/// Marker for a region the page itself labels as its main content, and for
+/// everything inside it. Exempt from the structural tag rules and the layout
+/// class names, not from hidden markup, cookie/ad/share names or ARIA roles.
+const IN_MAIN_ROOT: u8 = 2;
+/// Regions a CMS labels as main content. CivicPlus (thousands of US city and
+/// county sites) renders its page list as `<nav class="widget">` and other
+/// blocks as `<header>` inside this container, so the chrome rules took the
+/// whole page body with them.
+const MAIN_ROOT: &str = "[data-cprole=\"mainContentContainer\" i]";
+const MAIN_ROOT_DESCENDANTS: &str = "[data-cprole=\"mainContentContainer\" i] *";
+
+fn in_main_root(el: &lol_html::html_content::Element) -> bool {
+    el.user_data().downcast_ref::<u8>() == Some(&IN_MAIN_ROOT)
+}
+
+fn keeps(el: &lol_html::html_content::Element) -> bool {
+    in_main_root(el) || el.user_data().downcast_ref::<u8>() == Some(&KEEP_NESTED)
+}
+
 /// How much boilerplate removal to apply beyond the always-unwanted tags.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CleanDepth {
@@ -173,8 +192,30 @@ fn clean_html_impl(
     }
 
     if matches!(depth, CleanDepth::Structural | CleanDepth::Full) {
+        // Registered first so every rule below can see the marker.
+        handlers.push(element!(MAIN_ROOT, |el| {
+            el.set_user_data(IN_MAIN_ROOT);
+            Ok(())
+        }));
+        handlers.push(element!(MAIN_ROOT_DESCENDANTS, |el| {
+            // CivicPlus keeps widget settings in `<div class="hidden">9</div>`
+            // blocks its stylesheet hides; read as text they are stray digits.
+            // ponytail: a Tailwind `hidden md:block` panel would go too; no
+            // CivicPlus theme ships Tailwind, revisit if one does.
+            let hidden = el
+                .get_attribute("class")
+                .is_some_and(|c| c.split_ascii_whitespace().any(|t| t == "hidden"));
+            if hidden {
+                el.remove();
+            } else {
+                el.set_user_data(IN_MAIN_ROOT);
+            }
+            Ok(())
+        }));
         handlers.push(element!("nav", |el| {
-            el.remove();
+            if !keeps(el) {
+                el.remove();
+            }
             Ok(())
         }));
 
@@ -193,30 +234,34 @@ fn clean_html_impl(
         handlers.push(element!(
             "main header, main aside, main footer, article header, article aside, article footer",
             |el| {
-                el.set_user_data(KEEP_NESTED);
+                if !in_main_root(el) {
+                    el.set_user_data(KEEP_NESTED);
+                }
                 Ok(())
             }
         ));
         handlers.push(element!("header", |el| {
-            if el.user_data().downcast_ref::<u8>() != Some(&KEEP_NESTED) {
+            if !keeps(el) {
                 el.remove();
             }
             Ok(())
         }));
         handlers.push(element!("footer", |el| {
-            if el.user_data().downcast_ref::<u8>() != Some(&KEEP_NESTED) {
+            if !keeps(el) {
                 el.remove();
             }
             Ok(())
         }));
         handlers.push(element!("aside", |el| {
-            if el.user_data().downcast_ref::<u8>() != Some(&KEEP_NESTED) {
+            if !keeps(el) {
                 el.remove();
             }
             Ok(())
         }));
         handlers.push(element!("menu", |el| {
-            el.remove();
+            if !keeps(el) {
+                el.remove();
+            }
             Ok(())
         }));
         // Dropdown <select> elements are never publishable content.
@@ -240,6 +285,9 @@ fn clean_html_impl(
             if matches!(tag_name, "html" | "head" | "body" | "main") {
                 return Ok(());
             }
+            // Inside a labelled main content region, layout names describe
+            // widgets, not page furniture.
+            let in_root = in_main_root(el);
 
             let class = el.get_attribute("class").unwrap_or_default().to_lowercase();
             let id = el.get_attribute("id").unwrap_or_default().to_lowercase();
@@ -412,7 +460,7 @@ fn clean_html_impl(
             let is_noise = NOISE_PATTERNS.iter().any(|p| combined.contains(p)) || {
                 let tokens_iter = class.split_whitespace().chain(std::iter::once(id.as_str()));
                 tokens_iter.into_iter().any(|tok| {
-                    NOISE_LAYOUT_TOKENS.iter().any(|p| tok.starts_with(p))
+                    (!in_root && NOISE_LAYOUT_TOKENS.iter().any(|p| tok.starts_with(p)))
                         || NOISE_EXACT_TOKENS.contains(&tok)
                         || NOISE_PREFIXES.iter().any(|pre| tok.starts_with(pre))
                 })
@@ -640,6 +688,65 @@ mod tests {
         assert!(!result.contains("Menu"));
         assert!(!result.contains("Foot"));
         assert!(result.contains("Content"));
+    }
+
+    #[test]
+    fn civicplus_main_content_root_keeps_its_widgets() {
+        // CivicPlus renders page content as widgets, the page list as a
+        // `<nav class="widget">`, inside the region it marks as main content.
+        let html = r#"<body>
+            <nav id="mainNav"><a href="/">Residents</a></nav>
+            <header class="site-header"><p>City logo bar</p></header>
+            <div data-cpRole="mainContentContainer" id="moduleContent" class="sidebar-layout">
+              <h1>Government</h1>
+              <nav class="widget dynamicSubpage widgetPages">
+                <div class="widgetTitle"><a href="/55/City-Council">City Council</a></div>
+                <a href="/60/Boards-Commissions">Boards and Commissions</a>
+              </nav>
+              <header class="widgetHeader"><h2>Departments</h2></header>
+              <div class="navigation-list"><a href="/120/Finance">Finance</a></div>
+              <div class="hidden widgetTypeID">9</div>
+              <div class="loading" style="display:none">Loading</div>
+              <select><option>Pick a page</option></select>
+              <div class="cookie-notice">We use cookies</div>
+              <div role="navigation">Share this page</div>
+            </div>
+            <footer><p>Site footer</p></footer>
+        </body>"#;
+        let result = clean_html(html, true, &[], &[]).unwrap();
+        for kept in [
+            "City Council",
+            "Boards and Commissions",
+            "Departments",
+            "Finance",
+        ] {
+            assert!(result.contains(kept), "{kept} missing: {result}");
+        }
+        for gone in [
+            "Residents",
+            "City logo bar",
+            "Site footer",
+            "Loading",
+            "Pick a page",
+            ">9<",
+            "We use cookies",
+            "Share this page",
+        ] {
+            assert!(!result.contains(gone), "{gone} leaked: {result}");
+        }
+    }
+
+    #[test]
+    fn main_root_value_matches_any_case_and_absent_root_changes_nothing() {
+        let html = r#"<body><div data-cprole=maincontentcontainer><nav>Kept list</nav></div>
+            <nav>Site menu</nav></body>"#;
+        let result = clean_html(html, true, &[], &[]).unwrap();
+        assert!(result.contains("Kept list"), "got: {result}");
+        assert!(!result.contains("Site menu"), "got: {result}");
+
+        let html = r#"<body><div data-cprole="breadCrumbs"><nav>Home trail</nav></div></body>"#;
+        let result = clean_html(html, true, &[], &[]).unwrap();
+        assert!(!result.contains("Home trail"), "got: {result}");
     }
 
     #[test]
