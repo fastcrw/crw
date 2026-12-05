@@ -2075,6 +2075,25 @@ pub(crate) fn classify_block(
             reason: "wikimedia datacenter-ip block".to_string(),
         });
     }
+    // federalregister.gov and ecfr.gov answer automated clients with an HTTP-200
+    // "Request Access" page: a sentence saying the request was flagged as
+    // automated, then a reCAPTCHA. Its prose extracts to ~600 bytes, over the
+    // guard below, so the classifier never ran and the CAPTCHA shipped as
+    // content. Same trap as the Wikimedia shell above. Require the widget and a
+    // short page too (the wall is ~1,100 chars of markdown), so an article that
+    // quotes the sentence above a CAPTCHA-protected comment form stays content.
+    // ponytail: verdict only. Not added to antibot::classify, which would send
+    // every request for these hosts up the ladder to paid residential egress
+    // that a CAPTCHA does not clear.
+    if html.contains("flagged as potentially automated")
+        && html.contains("g-recaptcha")
+        && markdown.is_none_or(|m| m.trim().len() < 2_000)
+    {
+        return Some(BlockOutcome {
+            vendor: "generic_block".to_string(),
+            reason: "captcha wall (flagged as potentially automated)".to_string(),
+        });
+    }
     // Reddit's own block page ("You've been blocked by network security...") is
     // itself ~115 bytes of prose — over the markdown-substantial guard below —
     // so antibot::classify (which already recognizes this exact phrase via its
@@ -2894,6 +2913,91 @@ mod tests {
         )
         .expect("DataDome block must be flagged");
         assert_eq!(b.vendor, "datadome");
+    }
+
+    #[test]
+    fn classify_block_automated_traffic_captcha_over_markdown_guard() {
+        // federalregister.gov / ecfr.gov answer automated clients with this
+        // HTTP-200 CAPTCHA page; its prose clears the markdown guard, so it
+        // shipped as success:true (live capture, 2026-12-05).
+        let html = r#"<!DOCTYPE html><html><head><title>Federal Register :: Request Access</title></head><body>
+<h1>Request Access</h1>
+<p>Due to aggressive automated scraping of FederalRegister.gov and eCFR.gov, programmatic access to these sites is
+limited to access to our extensive developer APIs.</p>
+<p>
+  Your request has been flagged as potentially automated. If you are human user
+  receiving this message, please complete the CAPTCHA (bot test) below and
+  click "Request Access".
+</p>
+<form action="/unblock" method="post" class="unblock-form">
+  <script src="https://www.recaptcha.net/recaptcha/api.js" async defer ></script>
+<div data-sitekey="6LfpbQcUAAAAAMw_vbtM1IRqq7Dvf-AftcZHp_OK" class="g-recaptcha "></div>
+  <button type="submit" disabled>Request Access</button>
+</form>
+<p><em>An official website of the United States government.</em></p>
+</body></html>"#;
+        let md = "# Request Access\n\nDue to aggressive automated scraping of FederalRegister.gov and eCFR.gov, \
+            programmatic access to these sites is limited to access to our extensive developer APIs.\n\n\
+            Your request has been flagged as potentially automated. If you are human user receiving this \
+            message, please complete the CAPTCHA (bot test) below and click \"Request Access\".";
+        assert!(
+            md.len() >= THRESH,
+            "fixture must exceed the guard to be meaningful"
+        );
+        let b = classify_block(
+            200,
+            Some("text/html"),
+            html,
+            Some(md),
+            false,
+            THRESH,
+            "https://www.ecfr.gov/current/title-21",
+            None,
+        )
+        .expect("the CAPTCHA wall must be flagged even with substantial markdown");
+        assert_eq!(b.vendor, "generic_block");
+    }
+
+    #[test]
+    fn classify_block_quoted_automated_sentence_without_captcha_is_content() {
+        let html = "<html><body><p>The page told users their request has been flagged as \
+            potentially automated. Readers were confused.</p></body></html>";
+        let md = "The page told users their request has been flagged as potentially automated. \
+            Readers were confused, and several wrote in to ask what it meant.";
+        assert!(
+            classify_block(
+                200,
+                Some("text/html"),
+                html,
+                Some(md),
+                false,
+                THRESH,
+                "https://example.com/",
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn classify_block_long_article_quoting_the_wall_above_a_captcha_form_is_content() {
+        let html = r#"<html><body><p>Their request has been flagged as potentially automated, the
+            agency said.</p><form><div class="g-recaptcha"></div></form></body></html>"#;
+        let md =
+            "Their request has been flagged as potentially automated, the agency said. ".repeat(40);
+        assert!(
+            classify_block(
+                200,
+                Some("text/html"),
+                html,
+                Some(&md),
+                false,
+                THRESH,
+                "https://example.com/",
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
