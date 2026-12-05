@@ -8,6 +8,22 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.53.0](https://github.com/fastcrw/crw/compare/v0.52.0...v0.53.0) (2026-12-04)
+
+
+### Features
+
+* **renderer:** block third-party trackers with the EasyPrivacy list ([eaa56d3](https://github.com/fastcrw/crw/commit/eaa56d32fbd4949d85845f6b401aeef170ba386c))
+
+
+### Bug Fixes
+
+* **extract:** never resolve a caller schema's $ref over the network or disk ([46c251a](https://github.com/fastcrw/crw/commit/46c251a2fc05c12f1c3a69abc6adb90d0c999809))
+* **extract:** refuse an invalid jsonSchema before the model call ([992ee04](https://github.com/fastcrw/crw/commit/992ee04327619fb1f4fa0fab49cf301ba27550b0))
+* **extract:** upgrade pdf-inspector 1.17.0 to 1.27.2 ([194db13](https://github.com/fastcrw/crw/commit/194db13317899515f244c85024d90b006ddb997a))
+* **renderer:** block monitoring, consent and overlay vendor hosts ([683568c](https://github.com/fastcrw/crw/commit/683568cc6505d7a3cdd234e4b7870fe362b3743f))
+* **renderer:** leave personalization and A/B testing hosts to the page ([3ed981d](https://github.com/fastcrw/crw/commit/3ed981df845f39507ebcaf8a14c861fac3632d90))
+
 ## [0.52.0](https://github.com/fastcrw/crw/compare/v0.51.0...v0.52.0) (2026-12-04)
 
 
