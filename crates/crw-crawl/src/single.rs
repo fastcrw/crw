@@ -2077,11 +2077,13 @@ pub(crate) fn classify_block(
     }
     // federalregister.gov and ecfr.gov answer automated clients with an HTTP-200
     // "Request Access" page: a sentence saying the request was flagged as
-    // automated, then a reCAPTCHA. Its prose extracts to ~600 bytes, over the
-    // guard below, so the classifier never ran and the CAPTCHA shipped as
+    // automated, then a reCAPTCHA. Its prose extracts to ~1,100 chars of
+    // markdown, over the guard below, so the classifier never ran and the CAPTCHA shipped as
     // content. Same trap as the Wikimedia shell above. Require the widget and a
     // short page too (the wall is ~1,100 chars of markdown), so an article that
     // quotes the sentence above a CAPTCHA-protected comment form stays content.
+    // ponytail: a short page that quotes the sentence and also carries a
+    // reCAPTCHA form would be blocked; widen the check if one ever shows up.
     // ponytail: verdict only. Not added to antibot::classify, which would send
     // every request for these hosts up the ladder to paid residential egress
     // that a CAPTCHA does not clear.
