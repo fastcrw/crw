@@ -581,6 +581,9 @@ async fn scrape_url_inner(
     // the fetch that actually produced the body.
     let mut escalated_renderer: Option<(Option<String>, Option<crw_core::types::RenderDecision>)> =
         None;
+    // Content type of the body `data` was extracted from. An accepted escalation
+    // replaces it below; `fetch_result.content_type` keeps the discarded tier's.
+    let mut body_content_type = fetch_result.content_type.clone();
     let mut data = if let Some(bytes) = pdf_bytes {
         let source = crate::pdf::PdfSource {
             source_url: fetch_result.url.clone(),
@@ -927,6 +930,7 @@ async fn scrape_url_inner(
                                 js_fetch.rendered_with.clone(),
                                 js_fetch.render_decision.clone(),
                             ));
+                            body_content_type = js_fetch.content_type.clone();
                             data = js_data;
                             // The escalation re-rendered via CDP, so a screenshot (if
                             // requested) lives on `js_fetch`, not the original low-tier
@@ -1028,6 +1032,31 @@ async fn scrape_url_inner(
         (None, carried) => carried,
     };
     data.unclearable_wall = fetch_result.block.is_some();
+
+    // Absolute link and image URLs in the markdown, now that every verdict that
+    // measures it has run. The chunks were cut from the relative markdown, so
+    // they are rebuilt from the rewritten one rather than patched piecemeal.
+    // Resolved against the URL `metadata.url` reports, so the links agree with
+    // it on a live scrape and on a cache replay alike.
+    let body_url = fetch_result
+        .final_url
+        .as_deref()
+        .unwrap_or(&fetch_result.url);
+    // The same HTML-or-not call extract made on the body it was given.
+    let body_is_html = crw_core::is_html_like_content_type(body_content_type.as_deref());
+    if absolutize_body_links(&mut data, &fetch_result.html, body_url, body_is_html)
+        && let Some(strategy) = req.chunk_strategy.as_ref()
+    {
+        data.chunks = data.markdown.as_deref().and_then(|md| {
+            crw_extract::chunk_markdown(
+                md,
+                strategy,
+                req.query.as_deref(),
+                req.filter_mode.as_ref(),
+                req.top_k,
+            )
+        });
+    }
 
     // ---- browser actions: verdict ----
     //
@@ -1927,6 +1956,38 @@ fn looks_like_parked_domain(markdown: &str, requested_url: &str, final_url: Opti
             hosts.iter().any(|h| h == token)
         })
     })
+}
+
+/// Rewrite relative link and image URLs in `data.markdown` to absolute ones
+/// (crw#836). `true` when the markdown changed.
+///
+/// Call it after every verdict that measures markdown, and it stays out of the
+/// way of the ones that still will: it skips a body that did not come through
+/// htmd (`body_is_html` false: text/plain, raw markdown, PDF, office), a status
+/// of 400 or more (`ScrapeData::http_error` measures the markdown there, on
+/// every surface, after this runs), and a blocked page.
+///
+/// ponytail: runs inline on the async task. Measured (release, p50): 0.35 ms on a
+/// 116 KB docs page, 67 ms on a 2 MB page with `<base href>` and 20k links.
+/// Move it to `spawn_blocking` if pages like the latter become common.
+pub(crate) fn absolutize_body_links(
+    data: &mut ScrapeData,
+    html: &str,
+    page_url: &str,
+    body_is_html: bool,
+) -> bool {
+    if !body_is_html || data.metadata.status_code >= 400 || data.block.is_some() {
+        return false;
+    }
+    let Some(markdown) = data
+        .markdown
+        .as_deref()
+        .and_then(|md| crw_extract::absolutize_markdown_links(md, html, page_url))
+    else {
+        return false;
+    };
+    data.markdown = Some(markdown);
+    true
 }
 
 /// Classify whether a fetched page is an anti-bot block/challenge shell. Runs
