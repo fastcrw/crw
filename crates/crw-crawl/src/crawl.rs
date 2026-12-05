@@ -657,6 +657,18 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
             blocked += 1;
         }
 
+        // Absolute link and image URLs, after the verdicts above (see
+        // `single::absolutize_body_links`). A crawl has no chunking.
+        crate::single::absolutize_body_links(
+            &mut data,
+            &fetch_result.html,
+            fetch_result
+                .final_url
+                .as_deref()
+                .unwrap_or(&fetch_result.url),
+            crw_core::is_html_like_content_type(fetch_result.content_type.as_deref()),
+        );
+
         // Never send a refused page to the model. A wall dodges this by accident
         // (`clear_body()` nulled the markdown); an origin error page keeps its
         // body on purpose, so without the check a crawl with a `jsonSchema` over

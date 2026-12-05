@@ -536,7 +536,7 @@ fn select_text(doc: &Html, selector: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn select_attr(doc: &Html, selector: &str, attr: &str) -> Option<String> {
+pub(crate) fn select_attr(doc: &Html, selector: &str, attr: &str) -> Option<String> {
     Selector::parse(selector)
         .ok()
         .and_then(|sel| doc.select(&sel).next())

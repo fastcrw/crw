@@ -23,6 +23,8 @@ pub mod dom_util;
 pub mod filter;
 pub mod judge;
 pub mod markdown;
+mod md_links;
+pub use md_links::absolutize_markdown_links;
 pub mod pdf;
 pub mod plaintext;
 pub mod quality;
@@ -1014,50 +1016,10 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
             None
         };
 
-    // Step 6: Chunk the markdown if a strategy is provided.
-    let chunks = if let Some(strategy) = chunk_strategy
-        && let Some(ref markdown_text) = md
-        && !markdown_text.trim().is_empty()
-    {
-        let raw_chunks = chunking::chunk_text(markdown_text, strategy);
-
-        // Step 7: Filter chunks by relevance if query + filter_mode are set.
-        let chunk_results = if let (Some(q), Some(mode)) = (query, filter_mode)
-            && !q.trim().is_empty()
-            && !raw_chunks.is_empty()
-        {
-            filter::filter_chunks_scored(&raw_chunks, q, mode, top_k.unwrap_or(5))
-                .into_iter()
-                .map(|sc| ChunkResult {
-                    content: sc.content,
-                    score: Some(sc.score),
-                    index: sc.index,
-                })
-                .collect::<Vec<_>>()
-        } else {
-            let mut results: Vec<_> = raw_chunks
-                .into_iter()
-                .enumerate()
-                .map(|(i, c)| ChunkResult {
-                    content: c,
-                    score: None,
-                    index: i,
-                })
-                .collect();
-            if let Some(k) = top_k {
-                results.truncate(k);
-            }
-            results
-        };
-
-        if chunk_results.is_empty() {
-            None
-        } else {
-            Some(chunk_results)
-        }
-    } else {
-        None
-    };
+    // Steps 6-7: chunk the markdown and filter the chunks by relevance.
+    let chunks = chunk_strategy
+        .zip(md.as_deref())
+        .and_then(|(strategy, md)| chunk_markdown(md, strategy, query, filter_mode, top_k));
 
     Ok(ScrapeData {
         markdown: md,
@@ -1328,6 +1290,55 @@ fn walk_json_strings(value: &serde_json::Value, on_string: &mut dyn FnMut(&str))
         }
         _ => {}
     }
+}
+
+/// Split `markdown` into chunks with `strategy`, then keep the `top_k` most
+/// relevant to `query` when `filter_mode` is set (otherwise the first `top_k`).
+/// `None` when the markdown is blank or nothing survives.
+///
+/// Shared by [`extract`] and by the scrape pipeline, which rebuilds the chunks
+/// after it rewrites the markdown (`absolutize_markdown_links`).
+pub fn chunk_markdown(
+    markdown: &str,
+    strategy: &ChunkStrategy,
+    query: Option<&str>,
+    filter_mode: Option<&FilterMode>,
+    top_k: Option<usize>,
+) -> Option<Vec<ChunkResult>> {
+    if markdown.trim().is_empty() {
+        return None;
+    }
+    let raw_chunks = chunking::chunk_text(markdown, strategy);
+
+    let chunk_results = if let (Some(q), Some(mode)) = (query, filter_mode)
+        && !q.trim().is_empty()
+        && !raw_chunks.is_empty()
+    {
+        filter::filter_chunks_scored(&raw_chunks, q, mode, top_k.unwrap_or(5))
+            .into_iter()
+            .map(|sc| ChunkResult {
+                content: sc.content,
+                score: Some(sc.score),
+                index: sc.index,
+            })
+            .collect::<Vec<_>>()
+    } else {
+        let mut results: Vec<_> = raw_chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| ChunkResult {
+                content: c,
+                score: None,
+                index: i,
+            })
+            .collect();
+        if let Some(k) = top_k {
+            results.truncate(k);
+        }
+        results
+    };
+
+    (!chunk_results.is_empty()).then_some(chunk_results)
 }
 
 #[cfg(test)]
