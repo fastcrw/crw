@@ -30,6 +30,7 @@ export type {
   ScrapeMetadata,
   ScrapedImage,
   RenderDecision,
+  RenderAttempt,
   Chunk,
   BlockOutcome,
   LlmUsage,

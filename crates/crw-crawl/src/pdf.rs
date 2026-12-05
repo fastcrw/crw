@@ -567,6 +567,7 @@ fn build_scrape_data(
         warning: None,
         warnings,
         render_decision: None,
+        render_attempts: Vec::new(),
         // Per-page billing: 1 credit per page, floor 1. The SaaS settles
         // against this; opencore just reports it.
         credit_cost: extract.page_count.max(1) as u32,

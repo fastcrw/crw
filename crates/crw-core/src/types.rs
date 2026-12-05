@@ -820,6 +820,12 @@ pub struct ScrapeData {
     /// Surfaced for debug + UI; `None` for legacy paths.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render_decision: Option<RenderDecision>,
+    /// Every renderer tier this scrape tried, in order, with what each one
+    /// produced and why, and the one whose body was returned marked `served`.
+    /// Filled only on the native `/v1/scrape` route (the route opens the
+    /// recorder); empty, and so omitted, everywhere else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub render_attempts: Vec<RenderAttempt>,
     /// Credit cost attributed to this page (0 = not yet priced).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub credit_cost: u32,
@@ -1437,6 +1443,7 @@ mod tests {
             warning: Some("blocked".into()),
             warnings: vec!["blocked".into()],
             render_decision: None,
+            render_attempts: Vec::new(),
             credit_cost: 0,
             basis: None,
             basis_warnings: Vec::new(),
@@ -1758,6 +1765,7 @@ mod tests {
             warning: Some("blocked".into()),
             warnings: vec!["blocked".into()],
             render_decision: None,
+            render_attempts: Vec::new(),
             credit_cost: 0,
             basis: None,
             basis_warnings: Vec::new(),
@@ -2170,6 +2178,7 @@ mod tests {
             warning: None,
             warnings: Vec::new(),
             render_decision: None,
+            render_attempts: Vec::new(),
             credit_cost: 0,
             metadata: min_metadata("https://example.com"),
             debug_extraction: None,
@@ -5193,6 +5202,58 @@ pub enum RenderDecision {
         chain: Vec<RendererKind>,
         reason: FailoverErrorKind,
     },
+}
+
+/// One renderer attempt of a scrape. See [`ScrapeData::render_attempts`].
+///
+/// Every string is drawn from a bounded vocabulary (tier names, camelCase
+/// reason identifiers, browser navigation error codes), never free text, so the
+/// record carries no URL, host or page content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderAttempt {
+    /// `http`, `impersonated-http`, or a [`RendererKind::as_str`] JS tier.
+    pub tier: String,
+    /// What this attempt itself produced.
+    pub result: AttemptResult,
+    /// Why: a [`FailoverErrorKind::as_str`] for `rejected`, the error class for
+    /// `error`, the skip cause for `skipped`, `hedgeLost` for a hedge loser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Browser navigation error code (`SslConnectError`, `ERR_CONNECTION_REFUSED`)
+    /// on an `error` attempt, when the renderer reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_len: Option<usize>,
+    pub ms: u64,
+    /// 1 = the first fetch, 2 = the single-page JS escalation round.
+    pub round: u8,
+    /// Set on exactly the attempt whose body was returned. A served attempt
+    /// whose `result` is not `accepted` was shipped although no tier passed the
+    /// accept gate (a wall, or a thin tail).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub served: bool,
+}
+
+/// Outcome of one [`RenderAttempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AttemptResult {
+    /// Passed the accept gate.
+    Accepted,
+    /// Answered, but the body failed the gate (thin, placeholder, blocked).
+    Rejected,
+    /// The tier errored.
+    Error,
+    /// Not run (breaker, budget, promotion, wall, capacity).
+    Skipped,
+    /// Started but dropped before it finished (the losing hedge leg).
+    Cancelled,
+    /// The content-type probe a forced-JS fetch runs before the JS ladder.
+    Probe,
 }
 
 /// Closed taxonomy of failure reasons that drive failover and host learning.

@@ -127,17 +127,24 @@ pub async fn scrape(
     let default_stealth =
         state.config.crawler.stealth.enabled && state.config.crawler.stealth.inject_headers;
     let deadline = scrape_deadline(&state.config, &req, Some(&headers));
-    let data = scrape_url(
-        &req,
-        &state.renderer,
-        llm_config,
-        &state.config.extraction,
-        user_agent,
-        default_stealth,
-        state.config.renderer.render_js_default,
-        deadline,
-    )
-    .await?;
+    // Only this route records the renderer attempt chain (`renderAttempts`):
+    // batch, crawl, enrich, search and MCP call `scrape_url` outside this
+    // scope and record nothing.
+    let data = crw_renderer::attempts::REQUEST_RENDER_ATTEMPTS
+        .scope(
+            crw_renderer::attempts::AttemptRecorder::new(),
+            scrape_url(
+                &req,
+                &state.renderer,
+                llm_config,
+                &state.config.extraction,
+                user_agent,
+                default_stealth,
+                state.config.renderer.render_js_default,
+                deadline,
+            ),
+        )
+        .await?;
 
     // The origin answered with an error status and what came back is its error
     // page, so this is `success:false` however the caller framed the request.

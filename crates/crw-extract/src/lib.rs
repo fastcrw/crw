@@ -1038,6 +1038,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         warning: orphan_chunk_warning,
         warnings,
         render_decision,
+        render_attempts: Vec::new(),
         credit_cost,
         // Basis rides the structured-extraction path (single.rs), not this
         // extractor; it is stamped there when the request asks for it.
