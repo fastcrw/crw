@@ -46,6 +46,7 @@ pub fn snapshot_live_conns() -> (usize, usize, usize) {
 }
 
 use crw_core::error::{CrwError, CrwResult};
+use crw_core::log_url::LogErr;
 use dashmap::DashMap;
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -124,7 +125,7 @@ pub(crate) fn cdp_ws_request(ws_url: &str) -> CrwResult<WsRequest> {
     let mut req = ws_url.into_client_request().map_err(|e| {
         // Same sanitization as the connect error below: the URL may be
         // config- or header-influenceable, so only a category reaches the caller.
-        tracing::warn!(error = %e, "CDP request build failed");
+        tracing::warn!(error = %LogErr(&e), "CDP request build failed");
         CrwError::RendererError(format!("CDP connect failed: {}", classify_ws_error(&e)))
     })?;
     if let Some(host) = localhost_host_header(req.uri()) {
@@ -196,7 +197,7 @@ impl CdpConnection {
                 // log the raw error for operators and surface only a
                 // sanitized class name to the caller. This keeps prod
                 // error responses free of WebSocket URLs and embedded paths.
-                tracing::warn!(error = %e, "CDP connect failed");
+                tracing::warn!(error = %LogErr(&e), "CDP connect failed");
                 CrwError::RendererError(format!("CDP connect failed: {}", classify_ws_error(&e)))
             })?;
         let (write, read) = ws.split();

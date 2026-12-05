@@ -82,10 +82,10 @@ async fn run_server() {
         config.renderer.cloak_after_egress
     );
     if let Some(lp) = &config.renderer.lightpanda {
-        tracing::info!("Lightpanda CDP: {}", lp.ws_url);
+        tracing::info!("Lightpanda CDP: {}", crw_core::log_url::LogUrl(&lp.ws_url));
     }
     if let Some(ch) = &config.renderer.chrome {
-        tracing::info!("Chrome CDP: {}", ch.ws_url);
+        tracing::info!("Chrome CDP: {}", crw_core::log_url::LogUrl(&ch.ws_url));
     }
     if std::env::var("CRW_CDP_URL").is_ok() {
         tracing::warn!(

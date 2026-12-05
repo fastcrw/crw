@@ -42,7 +42,10 @@ pub async fn run(args: BrowseArgs) -> anyhow::Result<()> {
         screenshot_dir: args.screenshot_dir,
     };
 
-    tracing::info!(ws_url = %config.ws_url, "starting crw browse");
+    tracing::info!(
+        ws_url = %crw_core::log_url::LogUrl(&config.ws_url),
+        "starting crw browse"
+    );
 
     use rmcp::ServiceExt;
     let service = crw_browse::server::CrwBrowse::new(config)

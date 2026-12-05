@@ -46,7 +46,7 @@ A `SessionRegistry` holds named `BrowserSession` objects keyed by UUID, with 4-c
 
 ## Prerequisites: start a CDP browser first
 
-`crw-browse` does **not** launch a browser. You must start one yourself and point `crw-browse` at its CDP endpoint.
+`crw-browse` does **not** launch a browser. You must start one yourself, on the same machine or a remote one, and point `crw-browse` at its CDP endpoint.
 
 ```bash
 # Chrome/Chromium — macOS
@@ -104,9 +104,9 @@ crw-browse \
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `CRW_BROWSE_WS_URL` | `ws://localhost:9222` | CDP WebSocket endpoint for interactive tools |
+| `CRW_BROWSE_WS_URL` | `ws://localhost:9222` | CDP WebSocket endpoint for interactive tools. Accepts any browser-level CDP WebSocket endpoint, local or remote, `ws://` or `wss://` |
 | `CRW_BROWSE_PAGE_TIMEOUT_MS` | `30000` | Per-page load timeout (ms) |
-| `CRW_BROWSE_CHROME_WS_URL` | unset | Chrome-only fallback for `screenshot`; when unset `crw-browse` reuses `CRW_BROWSE_WS_URL` |
+| `CRW_BROWSE_CHROME_WS_URL` | unset | Chrome-only fallback for `screenshot`; when unset `crw-browse` reuses `CRW_BROWSE_WS_URL`. Accepts the same local or remote, `ws://` or `wss://` endpoints |
 | `CRW_BROWSE_SCREENSHOT_DIR` | unset | Directory for screenshot disk output; inline base64 when unset |
 | `RUST_LOG` | unset | Tracing filter, e.g. `crw_browse=debug` |
 
@@ -124,6 +124,19 @@ Three common setups:
 | Lightpanda only (no screenshots) | `ws://lightpanda:9222` | _(unset)_ | Lightest; `screenshot` returns `NOT_IMPLEMENTED` |
 
 Both flags may point at the **same** Chrome instance — there is no harm in doing so.
+
+### Remote or hosted browser
+
+Only Chrome has to run elsewhere. `crw-browse` (the MCP process) always runs where your MCP client starts it, on your machine, and connects out to the browser over its CDP WebSocket. The browser must already be running when `crw-browse` connects; `crw-browse` never starts or stops it.
+
+Point `CRW_BROWSE_WS_URL` at the browser-level endpoint your host gives you:
+
+```bash
+export CRW_BROWSE_WS_URL='wss://browser.example.com/devtools/browser/<id>?token=<token>'
+crw browse
+```
+
+A hosted endpoint usually carries its credential in the URL. Keep that URL in an environment variable, not in a checked-in MCP config file such as `.mcp.json`, and not in shared logs. `crw-browse` prints only the scheme, host and port of the endpoint in its own log lines, never the credentials, path or query.
 
 ## Wire into your MCP client
 
@@ -259,7 +272,7 @@ Expected:
 ## Current limitations
 
 - **Single default session per process.** If two MCP clients connect to the same `crw-browse` process, they share browser state. Multi-session isolation (via `session.new` / `session.close`) is on the roadmap.
-- **No cloud option.** `crw-browse` is self-hosted only — you manage the browser process.
+- **No managed browser.** `crw-browse` does not start, stop or host a browser. Point it at one that is already running, on the same machine or a remote one; see [Remote or hosted browser](#remote-or-hosted-browser).
 - **Screenshots require Chrome.** Lightpanda returns a stub from `Page.captureScreenshot`; `crw-browse` routes screenshot calls to a separate Chrome connection (`--chrome-ws-url`) when configured.
 
 ## See also

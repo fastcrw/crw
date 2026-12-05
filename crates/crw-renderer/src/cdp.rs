@@ -894,7 +894,7 @@ async fn resolve_ws_url_with_cache(
             .to_string()
             + "/json/version";
 
-        tracing::info!("Discovering browser WS URL from {http_url}");
+        tracing::info!(url = %LogUrl(&http_url), "Discovering browser WS URL");
 
         let mut discover = reqwest::Client::new().get(&http_url);
         if let Some(host) = host.as_ref().and_then(|h| h.to_str().ok()) {
@@ -928,7 +928,7 @@ async fn resolve_ws_url_with_cache(
             })?;
 
         let rewritten = rewrite_ws_host(ws_url, configured);
-        tracing::info!(ws_url = %rewritten, "Discovered browser WS URL");
+        tracing::info!(ws_url = %LogUrl(&rewritten), "Discovered browser WS URL");
         rewritten
     };
 
