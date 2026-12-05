@@ -649,7 +649,10 @@ async fn try_lightpanda_native() -> Option<(ManagedBrowser, String)> {
     // LightPanda doesn't print a WS URL to stderr like Chrome does.
     // Poll /json/version until it's ready (up to 5 seconds).
     let ws_url = poll_cdp_endpoint(port, 5).await?; // guard drops on None
-    tracing::info!("LightPanda CDP endpoint: {ws_url}");
+    tracing::info!(
+        "LightPanda CDP endpoint: {}",
+        crw_core::log_url::LogUrl(&ws_url)
+    );
 
     Some((guard, ws_url))
 }
@@ -717,7 +720,10 @@ async fn try_lightpanda_docker() -> Option<(ManagedBrowser, String)> {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let ws_url = format!("ws://127.0.0.1:{port}/");
-    tracing::info!("LightPanda Docker CDP endpoint: {ws_url}");
+    tracing::info!(
+        "LightPanda Docker CDP endpoint: {}",
+        crw_core::log_url::LogUrl(&ws_url)
+    );
 
     Some((
         ManagedBrowser {
@@ -897,7 +903,10 @@ async fn launch_chrome(bin: &str, profile: Option<PathBuf>) -> Option<(ManagedBr
     };
 
     let ws_url = read_ws_url_from_stderr(stderr).await?; // guard drops on None
-    tracing::info!("Chrome CDP endpoint: {ws_url}");
+    tracing::info!(
+        "Chrome CDP endpoint: {}",
+        crw_core::log_url::LogUrl(&ws_url)
+    );
     Some((guard, ws_url))
 }
 

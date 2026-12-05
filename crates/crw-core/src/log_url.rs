@@ -343,6 +343,15 @@ mod tests {
         assert!(render("ws://h.example:9222/devtools").starts_with("ws://h.example:9222 (u:"));
     }
 
+    /// A hosted CDP endpoint carries its credential in the URL; the browse and
+    /// renderer startup lines print it through `LogUrl`.
+    #[test]
+    fn cdp_endpoint_credentials_never_reach_the_log_value() {
+        let out = render("wss://u:pw@browser.example:9443/devtools/browser/b-1d2e?token=t0k3n");
+        assert!(out.starts_with("wss://browser.example:9443 (u:"), "{out}");
+        assert_none_of(&out, &["u:pw", "devtools", "b-1d2e", "token", "t0k3n"]);
+    }
+
     #[test]
     fn opaque_schemes_never_print_their_body() {
         for (raw, prefix) in [

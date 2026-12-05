@@ -430,7 +430,7 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
   → Chrome / Lightpanda</code></pre>
 <p>A <code>SessionRegistry</code> holds named <code>BrowserSession</code> objects keyed by UUID, with 4-char base62 <code>short_id</code> tokens returned to the agent. Session state is automatically swept after an idle TTL.</p>
 <h2 id="prerequisites-start-a-cdp-browser-first">Prerequisites: start a CDP browser first</h2>
-<p><code>crw-browse</code> does <strong>not</strong> launch a browser. You must start one yourself and point <code>crw-browse</code> at its CDP endpoint.</p>
+<p><code>crw-browse</code> does <strong>not</strong> launch a browser. You must start one yourself, on the same machine or a remote one, and point <code>crw-browse</code> at its CDP endpoint.</p>
 <pre data-lang="bash"><code class="language-bash"># Chrome/Chromium — macOS
 /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome \
   --remote-debugging-port=9222 \
@@ -479,7 +479,7 @@ crw-browse \
 <tbody><tr>
 <td><code>CRW_BROWSE_WS_URL</code></td>
 <td><code>ws://localhost:9222</code></td>
-<td>CDP WebSocket endpoint for interactive tools</td>
+<td>CDP WebSocket endpoint for interactive tools. Accepts any browser-level CDP WebSocket endpoint, local or remote, <code>ws://</code> or <code>wss://</code></td>
 </tr>
 <tr>
 <td><code>CRW_BROWSE_PAGE_TIMEOUT_MS</code></td>
@@ -489,7 +489,7 @@ crw-browse \
 <tr>
 <td><code>CRW_BROWSE_CHROME_WS_URL</code></td>
 <td>unset</td>
-<td>Chrome-only fallback for <code>screenshot</code>; when unset <code>crw-browse</code> reuses <code>CRW_BROWSE_WS_URL</code></td>
+<td>Chrome-only fallback for <code>screenshot</code>; when unset <code>crw-browse</code> reuses <code>CRW_BROWSE_WS_URL</code>. Accepts the same local or remote, <code>ws://</code> or <code>wss://</code> endpoints</td>
 </tr>
 <tr>
 <td><code>CRW_BROWSE_SCREENSHOT_DIR</code></td>
@@ -537,6 +537,12 @@ crw-browse \
 </tr>
 </tbody></table>
 <p>Both flags may point at the <strong>same</strong> Chrome instance — there is no harm in doing so.</p>
+<h3 id="remote-or-hosted-browser">Remote or hosted browser</h3>
+<p>Only Chrome has to run elsewhere. <code>crw-browse</code> (the MCP process) always runs where your MCP client starts it, on your machine, and connects out to the browser over its CDP WebSocket. The browser must already be running when <code>crw-browse</code> connects; <code>crw-browse</code> never starts or stops it.</p>
+<p>Point <code>CRW_BROWSE_WS_URL</code> at the browser-level endpoint your host gives you:</p>
+<pre data-lang="bash"><code class="language-bash">export CRW_BROWSE_WS_URL='wss://browser.example.com/devtools/browser/&lt;id&gt;?token=&lt;token&gt;'
+crw browse</code></pre>
+<p>A hosted endpoint usually carries its credential in the URL. Keep that URL in an environment variable, not in a checked-in MCP config file such as <code>.mcp.json</code>, and not in shared logs. <code>crw-browse</code> prints only the scheme, host and port of the endpoint in its own log lines, never the credentials, path or query.</p>
 <h2 id="wire-into-your-mcp-client">Wire into your MCP client</h2>
 <p><code>crw-browse</code> uses stdio transport, same as <code>crw-mcp</code>. The JSON config is the same shape:</p>
 <h3 id="claude-code">Claude Code</h3>
@@ -686,7 +692,7 @@ crw-browse \
 <h2 id="current-limitations">Current limitations</h2>
 <ul>
 <li><strong>Single default session per process.</strong> If two MCP clients connect to the same <code>crw-browse</code> process, they share browser state. Multi-session isolation (via <code>session.new</code> / <code>session.close</code>) is on the roadmap.</li>
-<li><strong>No cloud option.</strong> <code>crw-browse</code> is self-hosted only — you manage the browser process.</li>
+<li><strong>No managed browser.</strong> <code>crw-browse</code> does not start, stop or host a browser. Point it at one that is already running, on the same machine or a remote one; see <a href="#remote-or-hosted-browser">Remote or hosted browser</a>.</li>
 <li><strong>Screenshots require Chrome.</strong> Lightpanda returns a stub from <code>Page.captureScreenshot</code>; <code>crw-browse</code> routes screenshot calls to a separate Chrome connection (<code>--chrome-ws-url</code>) when configured.</li>
 </ul>
 <h2 id="see-also">See also</h2>

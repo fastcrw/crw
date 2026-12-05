@@ -49,7 +49,10 @@ async fn main() -> Result<()> {
         screenshot_dir: cli.screenshot_dir,
     };
 
-    tracing::info!(ws_url = %config.ws_url, "starting crw-browse");
+    tracing::info!(
+        ws_url = %crw_core::log_url::LogUrl(&config.ws_url),
+        "starting crw-browse"
+    );
 
     let service = CrwBrowse::new(config)
         .serve(stdio())
