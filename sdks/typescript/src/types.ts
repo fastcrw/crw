@@ -232,6 +232,20 @@ export interface RenderDecision {
   [key: string]: unknown;
 }
 
+/** One renderer tier the scrape tried, in order. Present on `POST /v1/scrape` only. */
+export interface RenderAttempt {
+  tier: string;
+  result: "accepted" | "rejected" | "error" | "skipped" | "cancelled" | "probe";
+  reason?: string;
+  code?: string;
+  status?: number;
+  textLen?: number;
+  ms: number;
+  round: number;
+  /** `true` on the attempt whose body produced the response. */
+  served?: boolean;
+}
+
 /**
  * Page metadata. `title`/`description` are always present as keys (may be
  * `null`); every other field appears only when the engine could resolve it.
@@ -290,6 +304,7 @@ export interface ScrapeDocument {
   warning?: string;
   warnings?: string[];
   renderDecision?: RenderDecision;
+  renderAttempts?: RenderAttempt[];
   creditCost?: number;
   /** Present when `formats` includes `changeTracking`. */
   changeTracking?: ChangeTrackingResult;

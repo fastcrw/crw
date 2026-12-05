@@ -42,6 +42,7 @@ pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(feature = "cdp")]
 pub mod actions;
+pub mod attempts;
 pub mod blocklist;
 pub mod breaker;
 #[cfg(feature = "auto-browser")]
@@ -81,7 +82,7 @@ use crw_core::error::{CrwError, CrwResult};
 use crw_core::log_url::{LogErr, LogUrl};
 use crw_core::metrics::metrics;
 use crw_core::types::{
-    FailoverErrorKind, FetchResult, RenderDecision, RendererKind, resolve_render_js,
+    AttemptResult, FailoverErrorKind, FetchResult, RenderDecision, RendererKind, resolve_render_js,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -469,6 +470,27 @@ struct JsAttemptClass {
     acceptable: bool,
 }
 
+impl JsAttemptClass {
+    /// Why an attempt failed the accept gate, in the failover taxonomy. The
+    /// same precedence the serial loop's soft-failure arm applies.
+    fn rejection(&self) -> FailoverErrorKind {
+        match self.failed_render {
+            Some(detector::FailedRenderReason::NextJsClientError)
+            | Some(detector::FailedRenderReason::ReactMinifiedError) => {
+                FailoverErrorKind::NextJsClientError
+            }
+            Some(detector::FailedRenderReason::EmptyNextRoot) => FailoverErrorKind::EmptyNextRoot,
+            None if self.vendor_block.is_some() => FailoverErrorKind::VendorBlock,
+            None if self.is_status_blocked => FailoverErrorKind::StatusBlocked,
+            None if self.is_placeholder || self.is_bot_wall => {
+                FailoverErrorKind::PlaceholderContent
+            }
+            None if self.antibot_blocked => FailoverErrorKind::AntibotBlock,
+            None => FailoverErrorKind::PlaceholderContent,
+        }
+    }
+}
+
 /// A fingerprint-vendor wall that chrome_proxy's default Chrome fingerprint
 /// cannot clear (it needs the camoufox/cloak stealth tier): a Cloudflare managed
 /// challenge, DataDome, PerimeterX, Kasada, Akamai, or Imperva. Firing the slow
@@ -629,13 +651,9 @@ fn hedge_error_repeats(e: &CrwError) -> bool {
         "ERR_ABORTED",
         "ERR_HTTP2_PROTOCOL_ERROR",
     ];
-    let CrwError::RendererError(m) = e else {
+    let Some(code) = attempts::navigation_error_code(e) else {
         return false;
     };
-    let Some(code) = m.strip_prefix("Navigation failed: ") else {
-        return false;
-    };
-    let code = code.trim().trim_start_matches("net::");
     code.starts_with("ERR_CERT_") || REPEATS.contains(&code)
 }
 
@@ -920,6 +938,34 @@ fn is_unrenderable_body_error(e: &CrwError) -> bool {
 /// the next one would ask for the same destination, usually with weaker guards
 /// (Camoufox has none of its own). Nothing else in the renderer returns
 /// `InvalidRequest`.
+/// Record an HTTP-client fetch: `Ok` as `result` (with `reason` when the body
+/// failed a gate), `Err` as an error.
+fn att_fetch(
+    tier: &str,
+    fetched: &CrwResult<FetchResult>,
+    result: AttemptResult,
+    reason: Option<&str>,
+    started: std::time::Instant,
+) {
+    match fetched {
+        Ok(r) => attempts::record(
+            tier,
+            result,
+            reason,
+            Some(r.status_code),
+            att_text_len(&r.html),
+            started,
+        ),
+        Err(e) => attempts::record_error(tier, e, started),
+    }
+}
+
+/// Visible text length for an attempt record; computed only when a recorder is
+/// open, so the scrape paths that record nothing pay nothing.
+fn att_text_len(html: &str) -> Option<usize> {
+    attempts::active().then(|| html_body_text_len(html))
+}
+
 fn is_policy_refusal(e: &CrwError) -> bool {
     matches!(e, CrwError::InvalidRequest(_))
 }
@@ -2089,6 +2135,7 @@ impl FallbackRenderer {
         // a `renderJs: false` request, which runs no ladder either.
         let remaining = deadline.remaining();
         if remaining < MIN_TIER_BUDGET {
+            attempts::record_skip(RendererKind::ImpersonatedHttp.as_str(), "budget");
             return Ok(None);
         }
         let deadline = if self.js_renderers.is_empty() || !ladder_follows {
@@ -2096,6 +2143,7 @@ impl FallbackRenderer {
         } else {
             let share = remaining / 2;
             if share < MIN_TIER_BUDGET {
+                attempts::record_skip(RendererKind::ImpersonatedHttp.as_str(), "budget");
                 return Ok(None);
             }
             crw_core::Deadline::now_plus(share)
@@ -2122,7 +2170,12 @@ impl FallbackRenderer {
                 return Ok(None);
             }
         };
-        match fetcher.fetch(url, headers, None, deadline).await {
+        let att_t0 = std::time::Instant::now();
+        let hop = fetcher.fetch(url, headers, None, deadline).await;
+        if let Err(e) = &hop {
+            attempts::record_error(kind.as_str(), e, att_t0);
+        }
+        match hop {
             Ok(mut r) => {
                 // With nothing after the hop, any answer that is not a wall
                 // beats the wall plain HTTP got, a JavaScript shell included:
@@ -2152,6 +2205,18 @@ impl FallbackRenderer {
                     } else {
                         !self.impersonation_blocked(&r)
                     };
+                attempts::record(
+                    kind.as_str(),
+                    if accepted {
+                        AttemptResult::Accepted
+                    } else {
+                        AttemptResult::Rejected
+                    },
+                    (!accepted).then_some("blocked"),
+                    Some(r.status_code),
+                    att_text_len(&r.html),
+                    att_t0,
+                );
                 if accepted {
                     tracing::info!(
                         url = %LogUrl(&url),
@@ -2617,15 +2682,29 @@ impl FallbackRenderer {
                     let reserve = std::time::Duration::from_millis(
                         crw_core::config::CLOAK_FIRST_LADDER_RESERVE_MS,
                     );
-                    let permit = if deadline.remaining() >= floor + reserve
-                        && !self.breakers.host_for(&host, kind).await.is_open()
-                    {
+                    let budget_ok = deadline.remaining() >= floor + reserve;
+                    let breaker_open =
+                        budget_ok && self.breakers.host_for(&host, kind).await.is_open();
+                    let permit = if budget_ok && !breaker_open {
                         self.cloak_sem.clone().try_acquire_owned().ok()
                     } else {
                         None
                     };
+                    if permit.is_none() {
+                        attempts::record_skip(
+                            kind.as_str(),
+                            if !budget_ok {
+                                "budget"
+                            } else if breaker_open {
+                                "breakerOpen"
+                            } else {
+                                "noPermit"
+                            },
+                        );
+                    }
                     if let Some(_permit) = permit {
                         attempted = true;
+                        let att_t0 = std::time::Instant::now();
                         let cloak_deadline = crw_core::Deadline::now_plus(
                             deadline.remaining().saturating_sub(reserve),
                         );
@@ -2653,6 +2732,18 @@ impl FallbackRenderer {
                                 // that passes `arm_ok` but is thin still falls
                                 // through to chrome (RED-2).
                                 let ship_ok = arm_ok && !detector::looks_like_thin_html(&r.html);
+                                attempts::record(
+                                    kind.as_str(),
+                                    if ship_ok {
+                                        AttemptResult::Accepted
+                                    } else {
+                                        AttemptResult::Rejected
+                                    },
+                                    (!ship_ok).then_some("armRejected"),
+                                    Some(r.status_code),
+                                    att_text_len(&r.html),
+                                    att_t0,
+                                );
                                 if !host.is_empty() {
                                     // A tier that returned an HTTP response we
                                     // could inspect is not broken; the judgement
@@ -2707,6 +2798,7 @@ impl FallbackRenderer {
                                 // thin -> fall through to the ladder.
                             }
                             Err(_e) => {
+                                attempts::record_error(kind.as_str(), &_e, att_t0);
                                 if !host.is_empty() && !is_cloak_budget_cut(&_e) {
                                     // A body the sidecar returned and we rejected
                                     // is a page verdict, not a dead tier.
@@ -2777,9 +2869,11 @@ impl FallbackRenderer {
                         return Err(e);
                     }
                 };
+                let att_t0 = std::time::Instant::now();
                 let r = match fetcher.fetch(url, headers, wait_for_ms, deadline).await {
                     Ok(r) => r,
                     Err(e) => {
+                        attempts::record_error(kind.as_str(), &e, att_t0);
                         metrics()
                             .render_route_decision_total
                             .with_label_values(&[kind.as_str(), "error"])
@@ -2787,7 +2881,29 @@ impl FallbackRenderer {
                         return Err(e);
                     }
                 };
-                if self.impersonation_blocked(&r) {
+                let pin_blocked = self.impersonation_blocked(&r);
+                let pin_thin = !pin_blocked
+                    && !crw_extract::pdf::is_document_content_type(r.content_type.as_deref())
+                    && !self.classify_js_attempt(&r).acceptable;
+                attempts::record(
+                    kind.as_str(),
+                    if pin_blocked || pin_thin {
+                        AttemptResult::Rejected
+                    } else {
+                        AttemptResult::Accepted
+                    },
+                    if pin_blocked {
+                        Some("blocked")
+                    } else if pin_thin {
+                        Some(FailoverErrorKind::PlaceholderContent.as_str())
+                    } else {
+                        None
+                    },
+                    Some(r.status_code),
+                    att_text_len(&r.html),
+                    att_t0,
+                );
+                if pin_blocked {
                     tracing::warn!(
                         url = %LogUrl(&url),
                         status_code = r.status_code,
@@ -2808,9 +2924,7 @@ impl FallbackRenderer {
                 // tier comes back thin: the pin had no failover to run, so say
                 // so instead of returning sparse markdown under `success:true`
                 // with no explanation.
-                if !crw_extract::pdf::is_document_content_type(r.content_type.as_deref())
-                    && !self.classify_js_attempt(&r).acceptable
-                {
+                if pin_thin {
                     r.warnings.push(format!(
                         "Pinned renderer '{}' returned little or no content. It executes no \
                          JavaScript, so a client-rendered page will look empty here. Retry with \
@@ -2853,10 +2967,26 @@ impl FallbackRenderer {
                 // with a challenge to reqwest and without one to the
                 // impersonating client. A hard renderer pin asked for one
                 // tier, as the other arms read it, and gets no hop.
+                let att_t0 = std::time::Instant::now();
                 let fetched = self
                     .http_fetcher_for_request()?
                     .fetch(url, headers, None, deadline)
                     .await;
+                #[cfg(feature = "impersonated")]
+                let walled = matches!(&fetched, Ok(r) if plain_http_was_walled(r));
+                #[cfg(not(feature = "impersonated"))]
+                let walled = false;
+                att_fetch(
+                    "http",
+                    &fetched,
+                    if walled {
+                        AttemptResult::Rejected
+                    } else {
+                        AttemptResult::Accepted
+                    },
+                    walled.then_some("blocked"),
+                    att_t0,
+                );
                 #[cfg(feature = "impersonated")]
                 if !is_hard_pinned && self.impersonated.is_some() {
                     let trigger = match &fetched {
@@ -2890,11 +3020,13 @@ impl FallbackRenderer {
                 // — and every screenshot request, which :1242 forces down this
                 // arm — never reached the browser on an origin that rejects
                 // reqwest's TLS fingerprint.
-                let mut http_result = match self
+                let att_t0 = std::time::Instant::now();
+                let probe = self
                     .http_fetcher_for_request()?
                     .fetch(url, headers, None, deadline)
-                    .await
-                {
+                    .await;
+                att_fetch("http", &probe, AttemptResult::Probe, None, att_t0);
+                let mut http_result = match probe {
                     Ok(r) => r,
                     // `is_unrenderable_body_error` is excluded on purpose: the
                     // body is not a web page at all (a .docx ZIP, an image) or is
@@ -3089,10 +3221,14 @@ impl FallbackRenderer {
                 // sites that reject reqwest's TLS/UA fingerprint succeed via a
                 // real Chromium navigation. Bench analysis: 10/147 false
                 // "unreachable" + 5/147 "http_502" map to this branch.
+                let att_t0 = std::time::Instant::now();
                 let fetched = self
                     .http_fetcher_for_request()?
                     .fetch(url, headers, None, deadline)
                     .await;
+                if let Err(e) = &fetched {
+                    attempts::record_error("http", e, att_t0);
+                }
                 // Chrome-impersonation hop on a TRANSPORT failure
                 // (fingerprint-shaped TLS rejection: the origin talks to
                 // browsers, not to reqwest), BEFORE the JS escalation below.
@@ -3183,6 +3319,14 @@ impl FallbackRenderer {
 
                 // PDFs don't need JS rendering — return immediately.
                 if crw_extract::pdf::is_document_content_type(result.content_type.as_deref()) {
+                    attempts::record(
+                        "http",
+                        AttemptResult::Accepted,
+                        None,
+                        Some(result.status_code),
+                        None,
+                        att_t0,
+                    );
                     stamp_http_decision(&mut result, requested_renderer);
                     return Ok(result);
                 }
@@ -3249,6 +3393,33 @@ impl FallbackRenderer {
                     && !matches!(result.status_code, 204..=206)
                     && is_html_like_content_type(result.content_type.as_deref())
                     && result.html.trim().is_empty();
+                // The HTTP verdict, named by the first escalation trigger that
+                // fired (the order the log lines below report them in).
+                let http_escalation = if is_auth_blocked {
+                    Some("authBlocked")
+                } else if is_blocked {
+                    Some("blocked")
+                } else if needs_js {
+                    Some("needsJs")
+                } else if is_thin_content {
+                    Some("thinContent")
+                } else if is_empty_2xx {
+                    Some("emptyBody")
+                } else {
+                    None
+                };
+                attempts::record(
+                    "http",
+                    if http_escalation.is_some() {
+                        AttemptResult::Rejected
+                    } else {
+                        AttemptResult::Accepted
+                    },
+                    http_escalation,
+                    Some(result.status_code),
+                    att_text_len(&result.html),
+                    att_t0,
+                );
 
                 // Chrome-impersonation hop (feature-gated): between the plain
                 // HTTP tier and the browser ladder, on WALL-shaped triggers
@@ -3488,6 +3659,29 @@ impl FallbackRenderer {
     /// signals, NO side-effects. Shared by the serial escalation loop and the
     /// conditional hedge so both apply the identical accept criteria (the red
     /// line: hedge must be provably ≡ serial on success/recall).
+    /// Record a JS-tier body: accepted, or rejected with its failover reason.
+    /// `lost` = it passed the gate but another hedge leg was served.
+    /// Classifies only when a recorder is open.
+    fn att_js_body(&self, tier: &str, r: &FetchResult, lost: bool, ms: u64) {
+        if !attempts::active() {
+            return;
+        }
+        let c = self.classify_js_attempt(r);
+        let (result, reason) = if c.acceptable {
+            (AttemptResult::Accepted, lost.then_some("hedgeLost"))
+        } else {
+            (AttemptResult::Rejected, Some(c.rejection().as_str()))
+        };
+        attempts::record_ms(
+            tier,
+            result,
+            reason,
+            Some(r.status_code),
+            Some(c.text_len),
+            ms,
+        );
+    }
+
     fn classify_js_attempt(&self, result: &FetchResult) -> JsAttemptClass {
         let text_len = html_body_text_len(&result.html);
         let is_placeholder = detector::looks_like_loading_placeholder(&result.html);
@@ -3684,11 +3878,15 @@ impl FallbackRenderer {
         let (mut lp_done, mut ch_done) = (false, false);
         let mut lp_res: Option<CrwResult<FetchResult>> = None;
         let mut ch_res: Option<CrwResult<FetchResult>> = None;
+        // Each leg is timed to its own completion; both start on the first poll.
+        let hedge_t0 = std::time::Instant::now();
+        let (mut lp_ms, mut ch_ms) = (0u64, 0u64);
         while !(lp_done && ch_done) {
             tokio::select! {
                 biased;
                 r = &mut lp_fut, if !lp_done => {
                     lp_done = true;
+                    lp_ms = hedge_t0.elapsed().as_millis() as u64;
                     let accept = matches!(&r, Ok(res) if self.classify_js_attempt(res).acceptable);
                     lp_res = Some(r);
                     // Rule A: lightpanda authoritative — accept now, drop chrome.
@@ -3698,6 +3896,7 @@ impl FallbackRenderer {
                 }
                 r = &mut chrome_fut, if !ch_done => {
                     ch_done = true;
+                    ch_ms = hedge_t0.elapsed().as_millis() as u64;
                     let ch_accept = matches!(&r, Ok(res) if self.classify_js_attempt(res).acceptable);
                     ch_res = Some(r);
                     // chrome may finish first; only accept it early once lightpanda
@@ -3712,6 +3911,35 @@ impl FallbackRenderer {
             }
         }
         // The still-pending future (if any) drops at scope end → PoolGuard reaper.
+
+        // One attempt per leg. A leg still pending was dropped because the other
+        // was accepted; a leg that passed the gate but was not served lost to
+        // lightpanda under Rule A. `BothErrored` legs are recorded here and the
+        // serial loop's replay of them is not recorded again.
+        if attempts::active() {
+            let lp_won =
+                matches!(&lp_res, Some(Ok(res)) if self.classify_js_attempt(res).acceptable);
+            for (kind, res, ms) in [
+                (RendererKind::Lightpanda, &lp_res, lp_ms),
+                (RendererKind::Chrome, &ch_res, ch_ms),
+            ] {
+                match res {
+                    None => attempts::record_ms(
+                        kind.as_str(),
+                        AttemptResult::Cancelled,
+                        Some("hedgeLost"),
+                        None,
+                        None,
+                        hedge_t0.elapsed().as_millis() as u64,
+                    ),
+                    Some(Ok(r)) => {
+                        let lost = kind == RendererKind::Chrome && lp_won;
+                        self.att_js_body(kind.as_str(), r, lost, ms);
+                    }
+                    Some(Err(e)) => attempts::record_error_ms(kind.as_str(), e, ms),
+                }
+            }
+        }
 
         // A leg the SSRF policy refused decides the request: the destination is
         // refused whichever tier asked for it, so the other leg's page is not used.
@@ -4044,6 +4272,11 @@ impl FallbackRenderer {
                 _ => 2,
             });
             tracing::debug!(host = %host, "host promoted to chrome by preference learner");
+            // LightPanda loses its first-try slot (it may still run after
+            // chrome, and then records its own attempt).
+            if renderers.iter().any(|r| r.name() == "lightpanda") {
+                attempts::record_skip(RendererKind::Lightpanda.as_str(), "promoted");
+            }
         }
         if renderers.is_empty() {
             let available = self.js_renderer_names();
@@ -4121,6 +4354,7 @@ impl FallbackRenderer {
                 .remaining()
                 .saturating_sub(RESIDENTIAL_FIRST_RESERVE)
                 .min(Duration::from_millis(RESIDENTIAL_FIRST_MAX_MS));
+            let att_t0 = std::time::Instant::now();
             let attempt = REQUEST_NAV_BUDGET
                 .scope(
                     Some(budget),
@@ -4140,6 +4374,14 @@ impl FallbackRenderer {
                 .await;
             match attempt {
                 Ok(mut r) if self.classify_js_attempt(&r).acceptable => {
+                    attempts::record(
+                        kind.as_str(),
+                        AttemptResult::Accepted,
+                        None,
+                        Some(r.status_code),
+                        att_text_len(&r.html),
+                        att_t0,
+                    );
                     self.record_hedge_success(&host, kind, &r, &mut None).await;
                     self.exit_strikes.note_win(&host).await;
                     r.credit_cost = credit_for(kind);
@@ -4172,6 +4414,14 @@ impl FallbackRenderer {
                     } else {
                         "badUrl"
                     };
+                    attempts::record(
+                        kind.as_str(),
+                        AttemptResult::Rejected,
+                        Some(outcome),
+                        Some(r.status_code),
+                        att_text_len(&r.html),
+                        att_t0,
+                    );
                     let mut strikes = 0;
                     let mut held = false;
                     if outcome != "badUrl" {
@@ -4186,6 +4436,7 @@ impl FallbackRenderer {
                     residential_fallback = Some(r);
                 }
                 Err(e) => {
+                    attempts::record_error(kind.as_str(), &e, att_t0);
                     // Only the exit's own failures (a timeout, a dead tunnel)
                     // drop the host. A DNS, abort or refused-connection error
                     // belongs to the URL, and holding would switch recovery off
@@ -4290,6 +4541,7 @@ impl FallbackRenderer {
                 && chain.iter().any(|k| *k != RendererKind::Lightpanda)
             {
                 tracing::info!(host = %host, "earlier tier hit a vendor anti-bot wall, skipping lightpanda");
+                attempts::record_skip(renderer.name(), "vendorWall");
                 metrics()
                     .render_route_decision_total
                     .with_label_values(&["lightpanda", "wallSkipped"])
@@ -4316,6 +4568,7 @@ impl FallbackRenderer {
                     remaining_ms = remaining.as_millis() as u64,
                     "budget below minimum tier budget, skipping renderer"
                 );
+                attempts::record_skip(renderer.name(), "budget");
                 if let Some(k) = kind {
                     // Deliberately NOT `breaker_skipped`: that vec means "the circuit
                     // breaker rejected this tier" and gates the leak-through arm.
@@ -4355,6 +4608,7 @@ impl FallbackRenderer {
                         host = %host,
                         "circuit breaker open, skipping renderer"
                     );
+                    attempts::record_skip(renderer.name(), "breakerOpen");
                     metrics()
                         .render_route_decision_total
                         .with_label_values(&[k.as_str(), "breakerSkipped"])
@@ -4377,6 +4631,7 @@ impl FallbackRenderer {
                     remaining_ms = remaining.as_millis() as u64,
                     "budget drained while acquiring breaker permit, skipping renderer"
                 );
+                attempts::record_skip(renderer.name(), "budget");
                 if let Some(k) = kind {
                     metrics()
                         .render_route_decision_total
@@ -4510,6 +4765,14 @@ impl FallbackRenderer {
                         && (is_missing_page(result.status_code, antibot.signal)
                             || (!is_status_blocked && !antibot_blocked))
                     {
+                        attempts::record(
+                            renderer.name(),
+                            AttemptResult::Accepted,
+                            None,
+                            Some(result.status_code),
+                            Some(text_len),
+                            attempt_start,
+                        );
                         // Capture the promotion state BEFORE record_success
                         // clears the latch — otherwise AutoPromoted decisions
                         // race against the success path and downgrade to AutoDefault.
@@ -4587,6 +4850,14 @@ impl FallbackRenderer {
                         None if antibot_blocked => FailoverErrorKind::AntibotBlock,
                         None => FailoverErrorKind::PlaceholderContent,
                     };
+                    attempts::record(
+                        renderer.name(),
+                        AttemptResult::Rejected,
+                        Some(err_kind.as_str()),
+                        Some(result.status_code),
+                        Some(text_len),
+                        attempt_start,
+                    );
                     last_failover_reason = Some(err_kind.clone());
                     if let Some(k) = trackable {
                         // Thin/placeholder/failed render → classify against
@@ -4814,14 +5085,17 @@ impl FallbackRenderer {
                 // The SSRF policy refused the destination (main-frame block or landing
                 // check): no later tier may retry it, and it is no tier's fault.
                 Err(e) if is_policy_refusal(&e) => {
+                    attempts::record_error(renderer.name(), &e, attempt_start);
                     if let Some(g) = probe_guard.take() {
                         g.disarm();
                     }
                     return Err(e);
                 }
                 Err(e) => {
-                    // A replayed hedge leg was already logged as `hedge leg failed`.
+                    // A replayed hedge leg was already logged as `hedge leg failed`,
+                    // and already recorded as an attempt by the hedge.
                     if !was_replayed {
+                        attempts::record_error(renderer.name(), &e, attempt_start);
                         tracing::warn!(
                             renderer = renderer.name(),
                             "JS renderer failed: {e}",
@@ -4924,6 +5198,7 @@ impl FallbackRenderer {
                     let tier_budget = self.tier_timeouts.get(&k).copied().unwrap_or(remaining);
                     AttemptContext::capture(remaining, tier_budget)
                 };
+                let att_t0 = std::time::Instant::now();
                 let res = renderer.fetch(url, headers, wait_for_ms, deadline).await;
                 match res {
                     Ok(mut result) => {
@@ -4970,6 +5245,18 @@ impl FallbackRenderer {
                             // that carries the real page — which is accepted on
                             // purpose (see `crw_crawl::single`).
                             && !cls.unrecoverable_wall;
+                        attempts::record(
+                            renderer.name(),
+                            if content_ok {
+                                AttemptResult::Accepted
+                            } else {
+                                AttemptResult::Rejected
+                            },
+                            (!content_ok).then(|| cls.rejection().as_str()),
+                            Some(result.status_code),
+                            Some(text_len),
+                            att_t0,
+                        );
                         // Same rule as the serial loop: a wall is not this tier's
                         // fault. Without it the leak arm — which runs precisely
                         // when breakers are already stressed — keeps advancing the
@@ -5014,6 +5301,7 @@ impl FallbackRenderer {
                         break;
                     }
                     Err(e) => {
+                        attempts::record_error(renderer.name(), &e, att_t0);
                         let was_timeout = matches!(e, CrwError::Timeout(_));
                         // No response body to inspect → a genuine tier signal.
                         let outcome =
@@ -5175,6 +5463,7 @@ impl FallbackRenderer {
                     remaining_ms = deadline.remaining().as_millis() as u64,
                     "chrome_proxy arm skipped: caller deadline",
                 );
+                attempts::record_skip(kind.as_str(), "budget");
             }
             let arm_wanted = arm_wanted && arm_has_time;
             let arm_permit = if arm_wanted {
@@ -5191,6 +5480,7 @@ impl FallbackRenderer {
                     .render_route_decision_total
                     .with_label_values(&[kind.as_str(), "armShed"])
                     .inc();
+                attempts::record_skip(kind.as_str(), "shed");
             }
             if let Some(_permit) = arm_permit {
                 chain.push(kind);
@@ -5262,6 +5552,22 @@ impl FallbackRenderer {
                         // interactive solve.
                         let r_cf_challenge = detector::looks_like_cloudflare_challenge(&r.html);
                         let r_ok = !r_cf_challenge && Self::residential_body_ok(&r);
+                        attempts::record(
+                            kind.as_str(),
+                            if r_ok {
+                                AttemptResult::Accepted
+                            } else {
+                                AttemptResult::Rejected
+                            },
+                            (!r_ok).then_some(if r_cf_challenge {
+                                FailoverErrorKind::CloudflareChallenge.as_str()
+                            } else {
+                                "armRejected"
+                            }),
+                            Some(r.status_code),
+                            att_text_len(&r.html),
+                            arm_started,
+                        );
                         // A body the caller's deadline cut off before it settled
                         // (`arm_clamped` and the nav budget fired): a rendered
                         // wall is still a verdict, a half-loaded page is not.
@@ -5415,6 +5721,7 @@ impl FallbackRenderer {
                         }
                     }
                     Err(e) => {
+                        attempts::record_error(kind.as_str(), &e, arm_started);
                         tracing::info!(
                             host = %host,
                             budget_ms = arm_budget.as_millis() as u64,
@@ -5514,8 +5821,19 @@ impl FallbackRenderer {
             // breaker check are unchanged either way (mirrors `arm_wanted` in
             // the chrome_proxy arm above, breaker-open excluded from "wanted"
             // so it isn't double-counted against `armShed`).
-            let wanted = (self.cloak_recover_on_cf || deadline_ok)
-                && !self.breakers.host_for(&host, kind).await.is_open();
+            let budget_ok = self.cloak_recover_on_cf || deadline_ok;
+            let breaker_open = budget_ok && self.breakers.host_for(&host, kind).await.is_open();
+            let wanted = budget_ok && !breaker_open;
+            if !wanted {
+                attempts::record_skip(
+                    kind.as_str(),
+                    if breaker_open {
+                        "breakerOpen"
+                    } else {
+                        "budget"
+                    },
+                );
+            }
             let permit = if wanted {
                 self.cloak_sem.clone().try_acquire_owned().ok()
             } else {
@@ -5529,6 +5847,7 @@ impl FallbackRenderer {
                     .render_route_decision_total
                     .with_label_values(&[kind.as_str(), "armShed"])
                     .inc();
+                attempts::record_skip(kind.as_str(), "shed");
             }
             if let Some(_permit) = permit {
                 chain.push(kind);
@@ -5577,6 +5896,7 @@ impl FallbackRenderer {
                     ])
                     .inc();
                 let entry = self.pick_proxy_for_url(url);
+                let att_t0 = std::time::Instant::now();
                 let attempt = REQUEST_PROXY
                     .scope(entry, arm.fetch(url, headers, wait_for_ms, arm_deadline))
                     .await;
@@ -5591,6 +5911,18 @@ impl FallbackRenderer {
                             // cannot clear would otherwise ship as content.
                             && !detector::looks_like_generic_bot_wall(&r.html, r.truncated)
                             && detector::looks_like_vendor_block(&r.html).is_none();
+                        attempts::record(
+                            kind.as_str(),
+                            if r_ok {
+                                AttemptResult::Accepted
+                            } else {
+                                AttemptResult::Rejected
+                            },
+                            (!r_ok).then_some("armRejected"),
+                            Some(r.status_code),
+                            att_text_len(&r.html),
+                            att_t0,
+                        );
                         if !host.is_empty() {
                             // Same split as the other content verdicts: success
                             // globally, the page judgement host-only. This arm had
@@ -5645,6 +5977,7 @@ impl FallbackRenderer {
                         }
                     }
                     Err(e) => {
+                        attempts::record_error(kind.as_str(), &e, att_t0);
                         if !host.is_empty() && !is_cloak_budget_cut(&e) {
                             // Same split as the cloak-first arm: a body the tier
                             // returned and we rejected is the page's verdict, an
@@ -14316,6 +14649,297 @@ mod tests {
         let health = r.check_health().await;
         assert_eq!(health.len(), 1);
         assert_eq!(health.get("http"), Some(&true));
+    }
+
+    // ---- renderAttempts: the per-scrape attempt record ----
+
+    use crw_core::types::RenderAttempt;
+
+    /// Run the JS ladder inside a recorder scope, then decide `served` the way
+    /// `scrape_url` does. The `Err` case returns the unfinished snapshot.
+    async fn js_attempts(r: &FallbackRenderer) -> (CrwResult<FetchResult>, Vec<RenderAttempt>) {
+        let rec = attempts::AttemptRecorder::new();
+        let out = attempts::REQUEST_RENDER_ATTEMPTS
+            .scope(
+                rec.clone(),
+                r.fetch_with_js(
+                    "https://example.com",
+                    &HashMap::new(),
+                    None,
+                    None,
+                    false,
+                    true,
+                    crw_core::Deadline::from_request_ms(30_000),
+                ),
+            )
+            .await;
+        let list = match &out {
+            Ok(res) => rec.finish(res.rendered_with.as_deref()),
+            Err(_) => rec.snapshot(),
+        };
+        (out, list)
+    }
+
+    fn summary(list: &[RenderAttempt]) -> Vec<(String, AttemptResult, Option<String>, bool)> {
+        list.iter()
+            .map(|a| (a.tier.clone(), a.result, a.reason.clone(), a.served))
+            .collect()
+    }
+
+    fn mock(name: &'static str, behavior: MockBehavior) -> Arc<dyn PageFetcher> {
+        Arc::new(MockFetcher { name, behavior })
+    }
+
+    // The existing classifier flags this near-empty body as `antibot_blocked`
+    // (not `is_placeholder`), so both the serial loop and the hedge reject it
+    // as `antibotBlock`. The recorded reason is that verdict, unchanged.
+    const THIN: &str = "<html><body><p>Loading</p></body></html>";
+
+    #[tokio::test]
+    async fn attempts_lightpanda_thin_then_chrome_serves() {
+        let r = make_renderer_with_mocks(vec![
+            mock("lightpanda", MockBehavior::Ok(THIN.into())),
+            mock("chrome", MockBehavior::Ok(rich_html("CH-"))),
+        ]);
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.unwrap().html.contains("CH-"));
+        assert_eq!(
+            summary(&list),
+            vec![
+                (
+                    "lightpanda".into(),
+                    AttemptResult::Rejected,
+                    Some("antibotBlock".into()),
+                    false
+                ),
+                ("chrome".into(), AttemptResult::Accepted, None, true),
+            ]
+        );
+        assert_eq!(list[0].status, Some(200));
+        assert!(list[0].text_len.is_some());
+        assert!(list.iter().all(|a| a.round == 1));
+    }
+
+    #[tokio::test]
+    async fn attempts_lightpanda_error_carries_its_navigation_code() {
+        let r = make_renderer_with_mocks(vec![
+            mock(
+                "lightpanda",
+                MockBehavior::Err("Navigation failed: SslConnectError".into()),
+            ),
+            mock("chrome", MockBehavior::Ok(rich_html("CH-"))),
+        ]);
+        let (_, list) = js_attempts(&r).await;
+        assert_eq!(list[0].tier, "lightpanda");
+        assert_eq!(list[0].result, AttemptResult::Error);
+        assert_eq!(list[0].reason.as_deref(), Some("rendererError"));
+        assert_eq!(list[0].code.as_deref(), Some("SslConnectError"));
+        assert!(list[1].served && list[1].tier == "chrome");
+    }
+
+    #[tokio::test]
+    async fn attempts_hedge_lightpanda_wins_and_chrome_is_recorded_as_lost() {
+        let mut r = make_renderer_with_mocks(vec![
+            mock("lightpanda", MockBehavior::Ok(rich_html("LP-"))),
+            mock("chrome", MockBehavior::Ok(rich_html("CH-"))),
+        ]);
+        r.chrome_hedge = true;
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.unwrap().html.contains("LP-"));
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(
+            (list[0].tier.as_str(), list[0].result, list[0].served),
+            ("lightpanda", AttemptResult::Accepted, true)
+        );
+        assert_eq!(list[1].tier, "chrome");
+        assert_eq!(list[1].reason.as_deref(), Some("hedgeLost"));
+        assert!(matches!(
+            list[1].result,
+            AttemptResult::Cancelled | AttemptResult::Accepted
+        ));
+        assert!(!list[1].served);
+    }
+
+    #[tokio::test]
+    async fn attempts_hedge_chrome_serves_only_after_a_real_lightpanda_failure() {
+        let mut r = make_renderer_with_mocks(vec![
+            mock("lightpanda", MockBehavior::Ok(THIN.into())),
+            mock("chrome", MockBehavior::Ok(rich_html("CH-"))),
+        ]);
+        r.chrome_hedge = true;
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.unwrap().html.contains("CH-"));
+        assert_eq!(
+            summary(&list),
+            vec![
+                (
+                    "lightpanda".into(),
+                    AttemptResult::Rejected,
+                    Some("antibotBlock".into()),
+                    false
+                ),
+                ("chrome".into(), AttemptResult::Accepted, None, true),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn attempts_hedge_errors_are_recorded_once_not_again_on_replay() {
+        let mut r = make_renderer_with_mocks(vec![
+            mock(
+                "lightpanda",
+                MockBehavior::Err("Navigation failed: net::ERR_CONNECTION_REFUSED".into()),
+            ),
+            mock(
+                "chrome",
+                MockBehavior::Err("Navigation failed: net::ERR_CONNECTION_REFUSED".into()),
+            ),
+        ]);
+        r.chrome_hedge = true;
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.is_err());
+        let errors: Vec<_> = list
+            .iter()
+            .filter(|a| a.result == AttemptResult::Error)
+            .map(|a| a.tier.as_str())
+            .collect();
+        assert_eq!(errors, vec!["lightpanda", "chrome"], "{list:?}");
+        assert!(
+            list.iter()
+                .all(|a| a.code.as_deref() != Some("ERR_CONNECTION_REFUSED")
+                    || a.reason.as_deref() == Some("rendererError"))
+        );
+    }
+
+    #[tokio::test]
+    async fn attempts_promoted_host_records_lightpanda_as_skipped() {
+        let r = make_renderer_with_mocks(vec![
+            mock("lightpanda", MockBehavior::Ok(rich_html("LP-"))),
+            mock("chrome", MockBehavior::Ok(rich_html("CH-"))),
+        ]);
+        for _ in 0..3 {
+            r.preferences
+                .record_failure("example.com", &FailoverErrorKind::NextJsClientError)
+                .await;
+        }
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.unwrap().html.contains("CH-"));
+        assert_eq!(
+            summary(&list),
+            vec![
+                (
+                    "lightpanda".into(),
+                    AttemptResult::Skipped,
+                    Some("promoted".into()),
+                    false
+                ),
+                ("chrome".into(), AttemptResult::Accepted, None, true),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn attempts_all_tiers_failing_still_fill_the_recorder() {
+        let r = make_renderer_with_mocks(vec![
+            mock("lightpanda", MockBehavior::Timeout),
+            mock(
+                "chrome",
+                MockBehavior::Err("Empty HTML from CDP renderer".into()),
+            ),
+        ]);
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.is_err());
+        assert_eq!(
+            summary(&list),
+            vec![
+                (
+                    "lightpanda".into(),
+                    AttemptResult::Error,
+                    Some("timeout".into()),
+                    false
+                ),
+                (
+                    "chrome".into(),
+                    AttemptResult::Error,
+                    Some("rendererError".into()),
+                    false
+                ),
+            ]
+        );
+        assert!(list.iter().all(|a| a.code.is_none()));
+    }
+
+    #[tokio::test]
+    async fn attempts_thin_tail_serves_a_rejected_attempt() {
+        let r = make_renderer_with_mocks(vec![
+            mock("lightpanda", MockBehavior::Ok(THIN.into())),
+            mock(
+                "chrome",
+                MockBehavior::Ok(format!("{THIN}<!-- {} -->", "y".repeat(50))),
+            ),
+        ]);
+        let (out, list) = js_attempts(&r).await;
+        let served: Vec<_> = list.iter().filter(|a| a.served).collect();
+        assert_eq!(served.len(), 1, "{list:?}");
+        assert_eq!(
+            Some(served[0].tier.as_str()),
+            out.unwrap().rendered_with.as_deref()
+        );
+        assert_eq!(served[0].result, AttemptResult::Rejected);
+    }
+
+    #[tokio::test]
+    async fn attempts_breaker_open_lightpanda_is_recorded_as_skipped() {
+        let mut r = make_renderer_with_mocks(vec![
+            mock(
+                "lightpanda",
+                MockBehavior::Err("would fire if reached".into()),
+            ),
+            mock("chrome", MockBehavior::Ok(rich_html("CH-"))),
+        ]);
+        // Same setup as `breaker_skipped_renderer_falls_through_to_next`.
+        r.breakers = Arc::new(BreakerRegistry::new(BreakerConfig {
+            base_cooldown: Duration::from_secs(300),
+            max_cooldown: Duration::from_secs(300),
+            ..BreakerConfig::default()
+        }));
+        for _ in 0..80 {
+            r.breakers
+                .record_result("example.com", RendererKind::Lightpanda, false)
+                .await;
+        }
+        let (out, list) = js_attempts(&r).await;
+        assert!(out.unwrap().html.contains("CH-"));
+        assert_eq!(
+            summary(&list),
+            vec![
+                (
+                    "lightpanda".into(),
+                    AttemptResult::Skipped,
+                    Some("breakerOpen".into()),
+                    false
+                ),
+                ("chrome".into(), AttemptResult::Accepted, None, true),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn attempts_record_nothing_without_a_scope() {
+        let r = make_renderer_with_mocks(vec![mock("chrome", MockBehavior::Ok(rich_html("CH-")))]);
+        assert!(!attempts::active());
+        let out = r
+            .fetch_with_js(
+                "https://example.com",
+                &HashMap::new(),
+                None,
+                None,
+                false,
+                true,
+                crw_core::Deadline::from_request_ms(30_000),
+            )
+            .await;
+        assert!(out.is_ok());
     }
 }
 

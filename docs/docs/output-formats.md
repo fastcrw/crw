@@ -213,6 +213,7 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `warnings` | `string[]` | Per-feature non-fatal notices (truncation, summary failure, etc.) — always an array |
 | `warning` | `string / null` | Target returned error status, render degraded, etc. An anti-bot wall is not reported here: it sets `success: false` with `errorCode: "anti_bot"` |
 | `renderDecision` | `object / null` | Renderer routing decision (kind, chosen renderer, failover chain). Present when routing metadata is available. |
+| `renderAttempts` | `RenderAttempt[]` | Every renderer tier the scrape tried, in order, with its outcome and reason. See [Render attempts](#renderattempts-array). Only on `POST /v1/scrape`; omitted when no tier was recorded. |
 | `creditCost` | `number` | Renderer credit cost for this request (omitted when 0). Every engine renderer currently costs 1 credit per successful page. LLM feature costs are tracked separately by the SaaS billing layer and are not included in this field. |
 | `metadata` | `object` | Always |
 
@@ -231,6 +232,22 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `statusCode` | `number` | Target HTTP status code |
 | `renderedWith` | `string / null` | One of `"http"`, `"impersonated-http"`, `"lightpanda"`, `"chrome"`, `"chrome_proxy"`, `"playwright"`, `"pdf"`, `"http_only_fallback"` |
 | `elapsedMs` | `number` | Total processing time in ms |
+
+### `renderAttempts` array
+
+One entry per renderer attempt, in the order they happened. Use it to see which tier served the page and why the tiers before it did not.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `tier` | `string` | `http`, `impersonated-http`, `lightpanda`, `chrome`, `chrome_proxy`, `cloak`, ... |
+| `result` | `string` | `accepted`, `rejected` (a body came back but failed the quality gate), `error` (no usable response), `skipped` (not tried: breaker open, budget spent, host promoted past it), `cancelled` (lost a concurrent race), `probe` (an HTTP pre-fetch used for sizing, not a candidate) |
+| `reason` | `string / null` | Short camelCase reason, e.g. `thinContent`, `placeholderContent`, `cloudflareChallenge`, `timeout`, `rendererError`, `breakerOpen`, `hedgeLost` |
+| `code` | `string / null` | Browser navigation error code when there was one, e.g. `ERR_CONNECTION_RESET` |
+| `status` | `number / null` | HTTP status the tier saw |
+| `textLen` | `number / null` | Length of the HTML the tier returned |
+| `ms` | `number` | Time spent in this attempt |
+| `round` | `number` | `1` for the first pass, `2` for the post-extraction JS escalation |
+| `served` | `boolean` | `true` on the one attempt whose body produced the response. Omitted when false |
 
 ### `llmUsage` object
 

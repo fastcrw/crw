@@ -173,12 +173,42 @@ pub async fn scrape_url(
     // offsets can be tied to an exact source revision. Computed here (not in
     // crw-extract) because crw-diff is a crw-crawl dep and MUST NOT be a
     // crw-extract one (the diff engine stays free of the extractor).
-    result.map(|mut data| {
-        if let Some(md) = data.markdown.as_deref() {
-            data.source_hash = Some(crw_diff::snapshot::hash_markdown(md));
+    let recorder = crw_renderer::attempts::REQUEST_RENDER_ATTEMPTS
+        .try_with(Arc::clone)
+        .ok();
+    match result {
+        Ok(mut data) => {
+            if let Some(md) = data.markdown.as_deref() {
+                data.source_hash = Some(crw_diff::snapshot::hash_markdown(md));
+            }
+            // The served attempt is decided here, once, from the tier that
+            // produced the returned body (see `crw_renderer::attempts`).
+            if let Some(rec) = recorder {
+                data.render_attempts = rec.finish(data.metadata.rendered_with.as_deref());
+            }
+            Ok(data)
         }
-        data
-    })
+        Err(e) => {
+            // Nothing is returned, so the chain would otherwise vanish. One
+            // host-attributed line keeps the all-tiers-failed case visible.
+            if let Some(rec) = recorder {
+                let attempts = rec.snapshot();
+                if !attempts.is_empty() {
+                    let host = url::Url::parse(&req.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                        .unwrap_or_default();
+                    tracing::info!(
+                        target: "render_attempts",
+                        host = %host,
+                        attempts = %serde_json::to_string(&attempts).unwrap_or_default(),
+                        "scrape failed after render attempts",
+                    );
+                }
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Reject the faults in a scrape template that no fetch can repair, before any
@@ -444,9 +474,22 @@ async fn scrape_url_inner(
                         )?,
                         None => HttpFetcher::new(&effective_ua, None, inject_stealth),
                     };
-                    temp_http
+                    let att_t0 = std::time::Instant::now();
+                    let fetched = temp_http
                         .fetch(&req.url, &req.headers, req.wait_for, deadline)
-                        .await?
+                        .await;
+                    match &fetched {
+                        Ok(r) => crw_renderer::attempts::record(
+                            "http",
+                            crw_core::types::AttemptResult::Accepted,
+                            None,
+                            Some(r.status_code),
+                            None,
+                            att_t0,
+                        ),
+                        Err(e) => crw_renderer::attempts::record_error("http", e, att_t0),
+                    }
+                    fetched?
                 } else {
                     // JS rendering needed (or auto-detect): use the shared renderer which
                     // has CDP backends configured. Inject stealth headers via custom headers
@@ -791,6 +834,8 @@ async fn scrape_url_inner(
                 pool = ?renderer.auto_ladder_names(),
                 "skipping JS escalation: no tier above lightpanda in this pool",
             );
+            crw_renderer::attempts::set_round(2);
+            crw_renderer::attempts::record_skip("chrome", "noTierAbove");
             // Say so on the response as well. The thin body ships as a
             // success, and without this line nothing tells the operator that
             // the deployment has no browser tier to render the page with.
@@ -814,6 +859,8 @@ async fn scrape_url_inner(
                 min_ms = crw_renderer::MIN_TIER_BUDGET.as_millis() as u64,
                 "skipping JS escalation: not enough deadline left to attempt it",
             );
+            crw_renderer::attempts::set_round(2);
+            crw_renderer::attempts::record_skip(escalation_target.unwrap_or("chrome"), "budget");
         }
         if should_escalate {
             let quality_score_before = md_quality.as_ref().map(|q| q.score);
@@ -828,6 +875,8 @@ async fn scrape_url_inner(
                 escalate_for_quality,
                 "empty markdown after fetch, escalating to JS renderer",
             );
+            // Every attempt from here on belongs to the escalation round.
+            crw_renderer::attempts::set_round(2);
             // Carries the opt-in bit: a request that opted into the metered
             // tier keeps it when its thin first answer escalates into a wall.
             let escalation = renderer
@@ -920,6 +969,7 @@ async fn scrape_url_inner(
                                 .is_some_and(markdown_is_json_dump),
                         });
                         if accept {
+                            crw_renderer::attempts::set_served_round(2);
                             // Remember which tier really produced the body, so
                             // the entry assembled after the swap below can say
                             // so. Without it a replay reports the discarded
@@ -963,7 +1013,10 @@ async fn scrape_url_inner(
                                 quality_score_after = js_score,
                                 "JS escalation recovered content",
                             );
-                        } else if !http_was_thin || selector_outside_main {
+                        } else {
+                            crw_renderer::attempts::reject_accepted_in_round(2, "notBetter");
+                        }
+                        if !accept && (!http_was_thin || selector_outside_main) {
                             // Logged even when the JS body is under its floor:
                             // that rejection used to be silent, which hid every
                             // short-but-better browser render.
@@ -977,9 +1030,14 @@ async fn scrape_url_inner(
                                 "JS retry returned worse-quality markdown ({before_score} -> {js_score}), keeping HTTP",
                             );
                         }
+                    } else {
+                        crw_renderer::attempts::reject_accepted_in_round(2, "extractFailed");
                     }
                 }
                 Err(e) => {
+                    // A wall the escalation ran into, or a failed ladder: no
+                    // round-2 body was used.
+                    crw_renderer::attempts::reject_accepted_in_round(2, "blocked");
                     tracing::warn!(
                         url = %LogUrl(&req.url),
                         "JS escalation after empty markdown failed: {e}",

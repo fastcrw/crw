@@ -199,6 +199,7 @@ fn scrape_data_skip_serializing_none() {
         warning: None,
         warnings: Vec::new(),
         render_decision: None,
+        render_attempts: Vec::new(),
         credit_cost: 0,
         basis: None,
         basis_warnings: Vec::new(),
@@ -238,6 +239,47 @@ fn scrape_data_skip_serializing_none() {
     assert!(json.get("plainText").is_none());
     assert!(json.get("links").is_none());
     assert!(json.get("json").is_none());
+    // An unrecorded scrape (batch, crawl, search, MCP) carries no chain.
+    assert!(json.get("renderAttempts").is_none());
+}
+
+#[test]
+fn render_attempt_wire_shape_and_roundtrip() {
+    let lp = RenderAttempt {
+        tier: "lightpanda".into(),
+        result: AttemptResult::Error,
+        reason: Some("rendererError".into()),
+        code: Some("SslConnectError".into()),
+        status: None,
+        text_len: None,
+        ms: 2210,
+        round: 1,
+        served: false,
+    };
+    let v = serde_json::to_value(&lp).unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "tier": "lightpanda",
+            "result": "error",
+            "reason": "rendererError",
+            "code": "SslConnectError",
+            "ms": 2210,
+            "round": 1
+        }),
+        "None fields and served=false stay off the wire"
+    );
+    let back: RenderAttempt = serde_json::from_value(v).unwrap();
+    assert_eq!(back, lp);
+
+    let served: RenderAttempt = serde_json::from_value(json!({
+        "tier": "chrome", "result": "accepted", "status": 200,
+        "textLen": 4821, "ms": 3105, "round": 1, "served": true
+    }))
+    .unwrap();
+    assert!(served.served);
+    assert_eq!(served.text_len, Some(4821));
+    assert_eq!(served.result, AttemptResult::Accepted);
 }
 
 #[test]
@@ -323,6 +365,7 @@ fn scrape_data_serializes_debug_extraction_as_camel_case() {
         warning: None,
         warnings: Vec::new(),
         render_decision: None,
+        render_attempts: Vec::new(),
         credit_cost: 0,
         basis: None,
         basis_warnings: Vec::new(),

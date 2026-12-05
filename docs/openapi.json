@@ -1793,6 +1793,48 @@
                   }
                 }
               },
+              "renderAttempts": {
+                "type": "array",
+                "description": "Native /v1/scrape only. Every renderer tier this scrape tried, in order: what each produced and why. Exactly one entry is marked `served`: the one whose body was returned.",
+                "items": {
+                  "type": "object",
+                  "required": ["tier", "result", "ms", "round"],
+                  "properties": {
+                    "tier": {
+                      "type": "string",
+                      "description": "`http`, `impersonated-http`, `lightpanda`, `chrome`, `chrome_proxy`, `cloak` or `camoufox`."
+                    },
+                    "result": {
+                      "type": "string",
+                      "enum": ["accepted", "rejected", "error", "skipped", "cancelled", "probe"]
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "Why the attempt was rejected, errored or skipped, as a camelCase identifier (e.g. `placeholderContent`, `statusBlocked`, `timeout`, `breakerOpen`)."
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "Browser navigation error code on an `error` attempt (e.g. `ERR_CONNECTION_REFUSED`)."
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "textLen": {
+                      "type": "integer"
+                    },
+                    "ms": {
+                      "type": "integer"
+                    },
+                    "round": {
+                      "type": "integer",
+                      "description": "1 for the first fetch, 2 for the JS escalation round."
+                    },
+                    "served": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
               "creditCost": {
                 "type": "number"
               },

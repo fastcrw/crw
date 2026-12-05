@@ -615,6 +615,7 @@ mod tests {
             warning: None,
             warnings: vec![],
             render_decision: None,
+            render_attempts: Vec::new(),
             credit_cost: 1,
             basis: None,
             basis_warnings: Vec::new(),
