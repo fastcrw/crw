@@ -598,8 +598,15 @@ fn remove_by_selectors(html: &str, selectors: &[String]) -> String {
     // Pre-allocate output based on input size.
     let root = doc.root_element();
     let mut out = String::with_capacity(html.len());
-    collect_excluding(&root, &skip_ptrs, &mut out);
+    collect_excluding(root, &skip_ptrs, &mut out);
     out
+}
+
+/// One step of [`collect_excluding`]'s walk.
+enum Step<'a> {
+    Enter(scraper::ElementRef<'a>),
+    Text(&'a str),
+    Leave(&'a str),
 }
 
 fn is_excluded(
@@ -610,60 +617,75 @@ fn is_excluded(
     skip_ptrs.contains(&ptr)
 }
 
-fn collect_excluding(
-    element: &scraper::ElementRef,
+/// Serialize `root`, skipping excluded subtrees. Walks with an explicit stack:
+/// the page sets the depth, and a recursive walk can overflow the thread
+/// stack, which aborts the process.
+fn collect_excluding<'a>(
+    root: scraper::ElementRef<'a>,
     skip_ptrs: &HashSet<*const scraper::node::Element>,
     out: &mut String,
 ) {
-    if is_excluded(element, skip_ptrs) {
-        return;
-    }
-
-    let el = element.value();
-    out.push('<');
-    out.push_str(&el.name.local);
-    for (name, value) in el.attrs() {
-        out.push(' ');
-        out.push_str(name);
-        out.push_str("=\"");
-        out.push_str(&value.replace('"', "&quot;"));
-        out.push('"');
-    }
-    out.push('>');
-
-    for child in element.children() {
-        match child.value() {
-            scraper::node::Node::Text(text) => {
+    let mut stack = vec![Step::Enter(root)];
+    while let Some(step) = stack.pop() {
+        let element = match step {
+            Step::Text(text) => {
                 out.push_str(text);
+                continue;
             }
-            scraper::node::Node::Element(_) => {
-                if let Some(child_el) = scraper::ElementRef::wrap(child) {
-                    collect_excluding(&child_el, skip_ptrs, out);
-                }
+            Step::Leave(name) => {
+                out.push_str("</");
+                out.push_str(name);
+                out.push('>');
+                continue;
             }
-            _ => {}
+            Step::Enter(element) => element,
+        };
+        if is_excluded(&element, skip_ptrs) {
+            continue;
         }
-    }
 
-    let self_closing = matches!(
-        &*el.name.local,
-        "br" | "hr"
-            | "img"
-            | "input"
-            | "meta"
-            | "link"
-            | "area"
-            | "base"
-            | "col"
-            | "embed"
-            | "source"
-            | "track"
-            | "wbr"
-    );
-    if !self_closing {
-        out.push_str("</");
+        let el = element.value();
+        out.push('<');
         out.push_str(&el.name.local);
+        for (name, value) in el.attrs() {
+            out.push(' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            out.push_str(&value.replace('"', "&quot;"));
+            out.push('"');
+        }
         out.push('>');
+
+        let self_closing = matches!(
+            &*el.name.local,
+            "br" | "hr"
+                | "img"
+                | "input"
+                | "meta"
+                | "link"
+                | "area"
+                | "base"
+                | "col"
+                | "embed"
+                | "source"
+                | "track"
+                | "wbr"
+        );
+        if !self_closing {
+            stack.push(Step::Leave(&el.name.local));
+        }
+        // Pushed in reverse so they pop in document order, before `Leave`.
+        for child in element.children().rev() {
+            match child.value() {
+                scraper::node::Node::Text(text) => stack.push(Step::Text(text)),
+                scraper::node::Node::Element(_) => {
+                    if let Some(child_el) = scraper::ElementRef::wrap(child) {
+                        stack.push(Step::Enter(child_el));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1342,7 +1364,7 @@ mod tests {
 
     #[test]
     fn deeply_nested_divs_with_exclude_tags_selector_does_not_overflow() {
-        // Exercises the recursive `collect_excluding` path at depth.
+        // Exercises the `collect_excluding` walk at depth.
         let depth = 300;
         let mut html = String::from(r#"<body><div id="keep">"#);
         for _ in 0..depth {

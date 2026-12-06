@@ -440,6 +440,15 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         normalize_tables,
     } = opts;
 
+    // A NUL is never text, and Postgres `text` / `jsonb` refuse it, so one in
+    // any output field makes a caller fail to store the page. Dropped here,
+    // before every parse, cleaning pass and raw-body fallback, never after:
+    // `<scr\0ipt>` is not a script to the cleaner, and removing the NUL from
+    // its output would make one. `rawHtml` stays the body as fetched.
+    let fetched_html = raw_html;
+    let without_nul = raw_html.contains('\0').then(|| raw_html.replace('\0', ""));
+    let raw_html = without_nul.as_deref().unwrap_or(raw_html);
+
     // Per-host fallback selector — used only when the caller didn't pass an
     // explicit css_selector / xpath. User input always wins over host defaults.
     // Track whether the *caller* opted into a narrow extraction; downstream
@@ -978,7 +987,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
     };
 
     let raw = if formats.contains(&OutputFormat::RawHtml) {
-        Some(raw_html.to_string())
+        Some(fetched_html.to_string())
     } else {
         None
     };
@@ -1383,6 +1392,129 @@ mod private_tests {
                 .as_deref()
                 .is_some_and(|md| md.contains("See [¶](#para12) 12 for details."))
         );
+    }
+
+    /// The whole pipeline in a 2 MiB thread (a tokio worker's stack), every
+    /// text format requested. Any recursive walk over the DOM overflows here
+    /// and aborts the test binary.
+    fn extract_in_worker_stack(
+        html: String,
+        content_type: &'static str,
+        only_main_content: bool,
+        exclude: &[&str],
+    ) -> ScrapeData {
+        let exclude: Vec<String> = exclude.iter().map(|s| s.to_string()).collect();
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let formats = [
+                    OutputFormat::Markdown,
+                    OutputFormat::Html,
+                    OutputFormat::Links,
+                    OutputFormat::PlainText,
+                    OutputFormat::RawHtml,
+                ];
+                extract(ExtractOptions {
+                    raw_html: &html,
+                    content_type: Some(content_type),
+                    source_url: "https://example.com/",
+                    status_code: 200,
+                    rendered_with: None,
+                    elapsed_ms: 0,
+                    render_decision: None,
+                    credit_cost: 0,
+                    warnings: Vec::new(),
+                    formats: &formats,
+                    only_main_content,
+                    include_tags: &[],
+                    exclude_tags: &exclude,
+                    css_selector: None,
+                    xpath: None,
+                    chunk_strategy: None,
+                    query: None,
+                    filter_mode: None,
+                    top_k: None,
+                    domain_selectors: None,
+                    captured_responses: &[],
+                    llm_fallback: None,
+                    debug: false,
+                    debug_sink: None,
+                    normalize_tables: false,
+                })
+                .unwrap()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn deeply_nested_divs_survive_the_whole_pipeline() {
+        let depth = 2_000;
+        let html = format!(
+            "<html><body><p>top text</p>{}<p>inner text</p><span>dropped</span>{}\
+             <p>bottom text</p></body></html>",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        for (only_main_content, exclude) in [(true, &[][..]), (false, &["span"][..])] {
+            let md = extract_in_worker_stack(html.clone(), "text/html", only_main_content, exclude)
+                .markdown
+                .unwrap_or_default();
+            assert!(md.contains("inner text"), "{only_main_content}: {md:.300}");
+            if !exclude.is_empty() {
+                assert!(!md.contains("dropped"), "{md:.300}");
+            }
+        }
+    }
+
+    #[test]
+    fn xml_served_as_html_survives_the_whole_pipeline() {
+        let mut html = String::from("<html><body><p>start of filing</p>");
+        for i in 0..8_000 {
+            html.push_str(&format!("<fact id=\"f{i}\"/>value {i} "));
+        }
+        html.push_str("<p>end of filing</p></body></html>");
+        let md = extract_in_worker_stack(html, "text/html", true, &[])
+            .markdown
+            .unwrap_or_default();
+        assert!(md.contains("value 7999"), "{md:.300}");
+    }
+
+    #[test]
+    fn nul_characters_reach_no_output_but_raw_html() {
+        let html = "<html><body><main><h1>Price\0list</h1>\
+                    <p class=\"a\0b\">alpha\0beta</p><pre>gamma\0delta</pre></main></body></html>";
+        for only_main_content in [false, true] {
+            let data = extract_in_worker_stack(html.into(), "text/html", only_main_content, &[]);
+            for (name, field) in [
+                ("markdown", &data.markdown),
+                ("html", &data.html),
+                ("plainText", &data.plain_text),
+            ] {
+                let text = field.as_deref().unwrap_or_default();
+                assert!(!text.contains('\0'), "{only_main_content} {name}: {text:?}");
+            }
+            assert!(data.markdown.unwrap_or_default().contains("alphabeta"));
+            assert!(data.raw_html.unwrap_or_default().contains('\0'));
+        }
+        let data = extract_in_worker_stack("plain\0text body".into(), "text/plain", true, &[]);
+        assert!(!data.markdown.unwrap_or_default().contains('\0'));
+        assert!(!data.html.unwrap_or_default().contains('\0'));
+    }
+
+    #[test]
+    fn a_nul_inside_a_tag_name_never_makes_a_script() {
+        let html = "<html><body><p>kept text</p><scr\0ipt>alert(1)</scr\0ipt></body></html>";
+        for only_main_content in [false, true] {
+            let data = extract_in_worker_stack(html.into(), "text/html", only_main_content, &[]);
+            let out = data.html.unwrap_or_default();
+            assert!(!out.contains("<script"), "{only_main_content}: {out:?}");
+            assert!(!out.contains("alert(1)"), "{only_main_content}: {out:?}");
+            let md = data.markdown.unwrap_or_default();
+            assert!(md.contains("kept text"), "{only_main_content}: {md:?}");
+            assert!(!md.contains("alert(1)"), "{only_main_content}: {md:?}");
+        }
     }
 
     #[test]

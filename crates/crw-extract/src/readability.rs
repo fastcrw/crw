@@ -377,20 +377,23 @@ pub fn extract_main_content_with_provenance(html: &str) -> ReadabilityOutcome {
     }
 }
 
+/// First listing container in document order under `el`. Walks with an
+/// explicit stack: the page sets the depth, and a recursive walk overflowed
+/// the thread stack (aborting the process) on XML served as HTML.
 fn find_listing_descendant<'a>(el: scraper::ElementRef<'a>) -> Option<scraper::ElementRef<'a>> {
     use crate::dom_util::{ElementChildren, has_paragraph_island, is_listing_container};
-    // If any ancestor along the path has a paragraph island, the listing
-    // is incidental (article with embedded card row) — leave it alone.
-    if has_paragraph_island(el, LISTING_FALLBACK_MIN_CHARS) {
-        return None;
-    }
-    if is_listing_container(el) {
-        return Some(el);
-    }
-    for child in el.element_children() {
-        if let Some(found) = find_listing_descendant(child) {
-            return Some(found);
+    let mut stack = vec![el];
+    while let Some(el) = stack.pop() {
+        // If any ancestor along the path has a paragraph island, the listing
+        // is incidental (article with embedded card row): skip that subtree.
+        if has_paragraph_island(el, LISTING_FALLBACK_MIN_CHARS) {
+            continue;
         }
+        if is_listing_container(el) {
+            return Some(el);
+        }
+        let children: Vec<_> = el.element_children().collect();
+        stack.extend(children.into_iter().rev());
     }
     None
 }
