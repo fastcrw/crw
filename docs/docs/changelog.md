@@ -8,6 +8,16 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.53.1](https://github.com/fastcrw/crw/compare/v0.53.0...v0.53.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **browse:** keep CDP endpoint credentials out of log lines ([c415b20](https://github.com/fastcrw/crw/commit/c415b20fb5d8628691dce866248385276a0d4d30))
+* **crawl:** report the automated-traffic CAPTCHA page as a block ([076a933](https://github.com/fastcrw/crw/commit/076a9331114a2943a66e6011602dce8e8331c22c))
+* **extract:** keep CivicPlus page content under onlyMainContent ([21e978b](https://github.com/fastcrw/crw/commit/21e978bfdc31d8e65abc1899b1ba23e775a22cd3))
+* **extract:** resolve relative link and image URLs in markdown ([6ce4891](https://github.com/fastcrw/crw/commit/6ce4891f1c10d84a2e8f33caa54ffb9a976121be))
+
 ## [0.53.0](https://github.com/fastcrw/crw/compare/v0.52.0...v0.53.0) (2026-12-04)
 
 
