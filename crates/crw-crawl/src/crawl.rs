@@ -1318,7 +1318,11 @@ pub async fn discover_urls(opts: DiscoverOptions<'_>) -> CrwResult<DiscoverResul
                     if result.block.is_some() {
                         return None;
                     }
-                    Some((url, result.html))
+                    // Resolve the page's links against where it was served from, like
+                    // a crawl does. The frontier holds normalized URLs without the
+                    // trailing slash, so `/docs` is fetched and redirects to `/docs/`,
+                    // and `child.html` on that page means `/docs/child.html`.
+                    Some((result.final_url.unwrap_or(url), result.html))
                 }
             }))
             .buffer_unordered(max_concurrency.max(1));
