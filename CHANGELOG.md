@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.54.0](https://github.com/fastcrw/crw/compare/v0.53.1...v0.54.0) (2026-12-06)
+
+
+### Features
+
+* **scrape:** record the renderer attempt chain on /v1/scrape ([bbb7114](https://github.com/fastcrw/crw/commit/bbb7114125bdea49bd131713b9b1956647f2d3af))
+
 ## [0.53.1](https://github.com/fastcrw/crw/compare/v0.53.0...v0.53.1) (2026-12-05)
 
 
