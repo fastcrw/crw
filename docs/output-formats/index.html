@@ -666,6 +666,11 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td>Renderer routing decision (kind, chosen renderer, failover chain). Present when routing metadata is available.</td>
 </tr>
 <tr>
+<td><code>renderAttempts</code></td>
+<td><code>RenderAttempt[]</code></td>
+<td>Every renderer tier the scrape tried, in order, with its outcome and reason. See <a href="#renderattempts-array">Render attempts</a>. Only on <code>POST /v1/scrape</code>; omitted when no tier was recorded.</td>
+</tr>
+<tr>
 <td><code>creditCost</code></td>
 <td><code>number</code></td>
 <td>Renderer credit cost for this request (omitted when 0). Every engine renderer currently costs 1 credit per successful page. LLM feature costs are tracked separately by the SaaS billing layer and are not included in this field.</td>
@@ -739,6 +744,62 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>elapsedMs</code></td>
 <td><code>number</code></td>
 <td>Total processing time in ms</td>
+</tr>
+</tbody></table>
+<h3 id="renderattempts-array"><code>renderAttempts</code> array</h3>
+<p>One entry per renderer attempt, in the order they happened. Use it to see which tier served the page and why the tiers before it did not.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>tier</code></td>
+<td><code>string</code></td>
+<td><code>http</code>, <code>impersonated-http</code>, <code>lightpanda</code>, <code>chrome</code>, <code>chrome_proxy</code>, <code>cloak</code>, ...</td>
+</tr>
+<tr>
+<td><code>result</code></td>
+<td><code>string</code></td>
+<td><code>accepted</code>, <code>rejected</code> (a body came back but failed the quality gate), <code>error</code> (no usable response), <code>skipped</code> (not tried: breaker open, budget spent, host promoted past it), <code>cancelled</code> (lost a concurrent race), <code>probe</code> (an HTTP pre-fetch used for sizing, not a candidate)</td>
+</tr>
+<tr>
+<td><code>reason</code></td>
+<td><code>string / null</code></td>
+<td>Short camelCase reason, e.g. <code>thinContent</code>, <code>placeholderContent</code>, <code>cloudflareChallenge</code>, <code>timeout</code>, <code>rendererError</code>, <code>breakerOpen</code>, <code>hedgeLost</code></td>
+</tr>
+<tr>
+<td><code>code</code></td>
+<td><code>string / null</code></td>
+<td>Browser navigation error code when there was one, e.g. <code>ERR_CONNECTION_RESET</code></td>
+</tr>
+<tr>
+<td><code>status</code></td>
+<td><code>number / null</code></td>
+<td>HTTP status the tier saw</td>
+</tr>
+<tr>
+<td><code>textLen</code></td>
+<td><code>number / null</code></td>
+<td>Length of the HTML the tier returned</td>
+</tr>
+<tr>
+<td><code>ms</code></td>
+<td><code>number</code></td>
+<td>Time spent in this attempt</td>
+</tr>
+<tr>
+<td><code>round</code></td>
+<td><code>number</code></td>
+<td><code>1</code> for the first pass, <code>2</code> for the post-extraction JS escalation</td>
+</tr>
+<tr>
+<td><code>served</code></td>
+<td><code>boolean</code></td>
+<td><code>true</code> on the one attempt whose body produced the response. Omitted when false</td>
 </tr>
 </tbody></table>
 <h3 id="llmusage-object"><code>llmUsage</code> object</h3>
