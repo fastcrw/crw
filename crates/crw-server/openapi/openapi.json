@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CRW REST API",
-    "version": "0.53.1",
+    "version": "0.54.0",
     "description": "Firecrawl-compatible web scraping, crawling, mapping, search, and extraction API. Hosted at https://api.fastcrw.com; self-host with `docker run -p 3000:3000 ghcr.io/fastcrw/crw:latest`.",
     "license": {
       "name": "AGPL-3.0",
@@ -1798,7 +1798,12 @@
                 "description": "Native /v1/scrape only. Every renderer tier this scrape tried, in order: what each produced and why. Exactly one entry is marked `served`: the one whose body was returned.",
                 "items": {
                   "type": "object",
-                  "required": ["tier", "result", "ms", "round"],
+                  "required": [
+                    "tier",
+                    "result",
+                    "ms",
+                    "round"
+                  ],
                   "properties": {
                     "tier": {
                       "type": "string",
@@ -1806,7 +1811,14 @@
                     },
                     "result": {
                       "type": "string",
-                      "enum": ["accepted", "rejected", "error", "skipped", "cancelled", "probe"]
+                      "enum": [
+                        "accepted",
+                        "rejected",
+                        "error",
+                        "skipped",
+                        "cancelled",
+                        "probe"
+                      ]
                     },
                     "reason": {
                       "type": "string",
