@@ -387,7 +387,13 @@ pub fn html_to_markdown_with(html: &str, normalize: bool) -> String {
     } else {
         &CONVERTER
     };
-    let md = converter.convert(&html).unwrap_or_default();
+    let md = match converter.html_to_tree(&html) {
+        Ok(tree) => {
+            flatten_deep_nesting(&tree);
+            converter.tree_to_markdown(&tree)
+        }
+        Err(_) => String::new(),
+    };
     let md = strip_anchor_artifacts(&md);
     let md = strip_data_uris(&md);
     if normalize {
@@ -395,6 +401,60 @@ pub fn html_to_markdown_with(html: &str, normalize: bool) -> String {
     } else {
         convert_indented_code_to_fenced(&md)
     }
+}
+
+/// Deepest element level handed to htmd. Chromium's HTML parser caps the DOM
+/// at the same depth, so a page rendered through Chrome already has this shape.
+const MAX_ELEMENT_DEPTH: usize = 512;
+
+/// Move every element nested below [`MAX_ELEMENT_DEPTH`] up to that level as a
+/// following sibling, in document order.
+///
+/// htmd walks the tree recursively. A page nested a few thousand levels deep
+/// overflows the thread stack, and a stack overflow aborts the process, every
+/// request in flight with it. XML served as HTML gets there easily: the parser
+/// ignores the slash on an unknown `<x/>`, so each one opens an element that
+/// never closes. Trees within the cap are left untouched. Past the cap the
+/// formatting degrades (a moved `<li>` sits outside its list, a moved `<span>`
+/// outside its link), the way a browser renders such a page; the text and
+/// its order are kept.
+fn flatten_deep_nesting(document: &Rc<Node>) {
+    let mut stack = vec![(Rc::clone(document), 0usize)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth + 1 == MAX_ELEMENT_DEPTH {
+            hoist_grandchildren(&node);
+            continue;
+        }
+        for child in node.children.borrow().iter() {
+            if matches!(child.data, NodeData::Element { .. }) {
+                stack.push((Rc::clone(child), depth + 1));
+            }
+        }
+    }
+}
+
+/// Rebuild `parent`'s children so none of them has an element child. A child
+/// keeps its leading text; from its first element child on, the rest moves up
+/// right after it (and is flattened the same way), so text order never
+/// changes. Each node moves at most once: O(n).
+fn hoist_grandchildren(parent: &Rc<Node>) {
+    let old = std::mem::take(&mut *parent.children.borrow_mut());
+    let mut pending: Vec<Rc<Node>> = old.into_iter().rev().collect();
+    let mut kept = Vec::with_capacity(pending.len());
+    while let Some(child) = pending.pop() {
+        {
+            let mut grand = child.children.borrow_mut();
+            let first_element = grand
+                .iter()
+                .position(|g| matches!(g.data, NodeData::Element { .. }));
+            if let Some(i) = first_element {
+                pending.extend(grand.split_off(i).into_iter().rev());
+            }
+        }
+        child.parent.set(Some(Rc::downgrade(parent)));
+        kept.push(child);
+    }
+    *parent.children.borrow_mut() = kept;
 }
 
 /// One markdown link or image.
@@ -759,6 +819,160 @@ fn strip_anchor_artifacts(md: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Preorder `(depth, label)` of every node, iterative so it works on the
+    /// deep fixtures too.
+    fn shape(document: &Rc<Node>) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        let mut stack = vec![(Rc::clone(document), 0usize)];
+        while let Some((node, depth)) = stack.pop() {
+            let label = match &node.data {
+                NodeData::Element { name, .. } => name.local.to_string(),
+                NodeData::Text { contents } => format!("#{}", contents.borrow()),
+                _ => String::new(),
+            };
+            out.push((depth, label));
+            for child in node.children.borrow().iter().rev() {
+                stack.push((Rc::clone(child), depth + 1));
+            }
+        }
+        out
+    }
+
+    fn nested_divs(depth: usize) -> String {
+        format!(
+            "<html><body><p>top text</p>{}<p>inner text</p>{}<p>bottom text</p></body></html>",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn deep_nesting_converts_without_overflowing_the_stack() {
+        let md = html_to_markdown(&nested_divs(5_000));
+        for text in ["top text", "inner text", "bottom text"] {
+            assert!(md.contains(text), "{text} missing: {md:?}");
+        }
+    }
+
+    #[test]
+    fn xml_served_as_html_keeps_every_value_in_order() {
+        let mut html = String::from("<html><body><p>start of filing</p>");
+        for i in 0..30_000 {
+            html.push_str(&format!("<fact id=\"f{i}\"/>value {i} "));
+        }
+        html.push_str("<p>end of filing</p></body></html>");
+        let md = html_to_markdown(&html);
+        // Every value, each exactly once, in document order.
+        fn take<'a>(rest: &mut &'a str, s: &str) {
+            let r: &'a str = rest;
+            let at = r
+                .find(s)
+                .unwrap_or_else(|| panic!("{s:?} missing or out of order"));
+            *rest = &r[at + s.len()..];
+        }
+        let mut rest = md.as_str();
+        take(&mut rest, "start of filing");
+        for i in 0..30_000 {
+            take(&mut rest, &format!("value {i}"));
+            // The next character ends the number: `value 2999` is not `value 29990`.
+            assert!(
+                !rest.starts_with(|c: char| c.is_ascii_digit()),
+                "value {i} is a prefix of {rest:.20}"
+            );
+        }
+        take(&mut rest, "end of filing");
+        assert_eq!(md.matches("value ").count(), 30_000);
+    }
+
+    /// Elements with their own htmd handler spend more stack per level than a
+    /// `div`. At the cap each must still fit a 2 MiB thread, the size of a
+    /// tokio worker and blocking thread.
+    #[test]
+    fn handler_elements_at_the_cap_fit_a_worker_stack() {
+        let cases = [
+            ("<blockquote>", "</blockquote>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<ol><li>", "</li></ol>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+            ("<b>", "</b>"),
+            // A bare `<a>` closes the open one; a table cell lets them nest.
+            ("<a href=\"/x\"><table><tr><td>", "</td></tr></table></a>"),
+            ("<pre><code>", "</code></pre>"),
+        ];
+        for (open, close) in cases {
+            let html = format!(
+                "<html><body>{}<p>inner text</p>{}</body></html>",
+                open.repeat(2_000),
+                close.repeat(2_000)
+            );
+            let md = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || html_to_markdown(&html))
+                .unwrap()
+                .join()
+                .unwrap();
+            assert!(md.contains("inner text"), "{open}: {md:.200}");
+        }
+    }
+
+    #[test]
+    fn flatten_keeps_text_after_a_child_element_in_order() {
+        let html = format!(
+            "<html><body>{}<div>x<div>y</div>z<div>w</div>v</div>{}</body></html>",
+            "<div>".repeat(MAX_ELEMENT_DEPTH),
+            "</div>".repeat(MAX_ELEMENT_DEPTH)
+        );
+        let tree = CONVERTER.html_to_tree(&html).unwrap();
+        flatten_deep_nesting(&tree);
+        let texts: Vec<String> = shape(&tree)
+            .into_iter()
+            .filter(|(_, l)| l.starts_with('#'))
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(texts, ["#x", "#y", "#z", "#w", "#v"]);
+        let md = html_to_markdown(&html);
+        let order: Vec<usize> = ["x", "y", "z", "w", "v"]
+            .iter()
+            .map(|t| md.find(t).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{md:?}");
+    }
+
+    #[test]
+    fn flatten_caps_depth_and_keeps_text_order() {
+        let tree = CONVERTER.html_to_tree(&nested_divs(2_000)).unwrap();
+        let texts = |s: &[(usize, String)]| -> Vec<String> {
+            s.iter()
+                .filter(|(_, l)| l.starts_with('#'))
+                .map(|(_, l)| l.clone())
+                .collect()
+        };
+        let before = shape(&tree);
+        flatten_deep_nesting(&tree);
+        let after = shape(&tree);
+        let deepest_element = after
+            .iter()
+            .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+            .map(|(d, _)| *d)
+            .max();
+        assert_eq!(deepest_element, Some(MAX_ELEMENT_DEPTH));
+        assert_eq!(texts(&before), texts(&after));
+        assert_eq!(before.len(), after.len());
+    }
+
+    #[test]
+    fn flatten_leaves_trees_within_the_cap_untouched() {
+        let html = format!(
+            "<html><body><ul><li>one <b>two</b> three</li></ul>{}<p>x</p>{}</body></html>",
+            "<div>".repeat(MAX_ELEMENT_DEPTH - 3),
+            "</div>".repeat(MAX_ELEMENT_DEPTH - 3)
+        );
+        let tree = CONVERTER.html_to_tree(&html).unwrap();
+        let before = shape(&tree);
+        flatten_deep_nesting(&tree);
+        assert_eq!(before, shape(&tree));
+    }
 
     #[test]
     fn converts_basic_html() {
