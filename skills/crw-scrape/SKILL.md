@@ -62,6 +62,7 @@ curl -X POST "$CRW_API_URL/v1/scrape" -H "Authorization: Bearer $CRW_API_KEY" \
 | Pick renderer | — | `renderer: "auto\|lightpanda\|chrome\|chrome_proxy\|playwright"` (`auto` is default) |
 | Save to file | `-o FILE` | (write the response yourself) |
 | Structured JSON | `--extract '<schema>'` | `extract: {schema: {...}}` — see [crw-extract](../crw-extract/SKILL.md) |
+| AI summary | `--summary` | `formats:["summary"]` — needs a server LLM |
 | Use a proxy | `--proxy URL` `--stealth` | `proxy`, `proxyRotation`, `stealth` |
 
 ## Tips
