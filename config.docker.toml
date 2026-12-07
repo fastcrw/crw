@@ -44,7 +44,11 @@ http_timeout_ms = 4000
 # escalation loss from skipping marginal LP renders is dominated by chrome
 # winning more often inside its budget. Bench analysis (May 2026):
 # 12/30 failures were `Timeout after Xms` where LP burned the whole deadline.
-lightpanda_timeout_ms = 2500
+# Raised to 4000 once a LightPanda body that loses the quality escalation
+# retries on the tier above (crw-crawl `scrape_url`): at 2500 most accepted LP
+# renders were partial snapshots cut at the budget, and a timed-out LP render
+# costs a full Chrome render after it.
+lightpanda_timeout_ms = 4000
 chrome_timeout_ms = 30000
 
 # Phase 2: chrome request interception. Pump blocks images/media/fonts/
