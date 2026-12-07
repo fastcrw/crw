@@ -86,6 +86,16 @@ pub async fn check_caller_llm_endpoint(base_url: &str) -> CrwResult<()> {
     }
 }
 
+/// Whether a JS render shows at least 1.2x the page text of the first fetch.
+/// Below that the render added nothing a browser would, so a LightPanda body
+/// turned down as not better is not worth a Chrome render either: where
+/// LightPanda's text matched the first fetch, Chrome's did too.
+fn rendered_text_grew(first_html: &str, rendered_html: &str) -> bool {
+    let first = crw_renderer::html_body_text_len(first_html);
+    let rendered = crw_renderer::html_body_text_len(rendered_html);
+    rendered * 5 >= first * 6
+}
+
 /// Scrape a single URL: fetch → extract → (optional) LLM structured extraction.
 ///
 /// - `user_agent`: base user-agent string from global config.
@@ -1027,10 +1037,14 @@ async fn scrape_url_inner(
                                 // that body, so nothing above it ever rendered the page.
                                 // Give the tier above one chance before shipping the
                                 // body that warranted this escalation. Not for a caller
-                                // pin, which means that tier and no other.
+                                // pin, which means that tier and no other. Only when
+                                // LightPanda's render shows more text than the first
+                                // fetch: the same text means the page does not depend
+                                // on JavaScript, and Chrome has nothing to add.
                                 if round == 2
                                     && escalation_target.is_none()
                                     && js_fetch.rendered_with.as_deref() == Some("lightpanda")
+                                    && rendered_text_grew(&fetch_result.html, &js_fetch.html)
                                 {
                                     retry_past_lightpanda = renderer.lightpanda_escalation_target();
                                 }
@@ -2550,6 +2564,16 @@ pub fn build_byok_llm_config(
 mod tests {
     use super::*;
     use crw_core::config::{RendererConfig, StealthConfig};
+
+    #[test]
+    fn rendered_text_grew_needs_a_fifth_more_page_text() {
+        let page =
+            |words: usize| format!("<html><body><p>{}</p></body></html>", "word ".repeat(words));
+        assert!(!rendered_text_grew(&page(100), &page(100)));
+        assert!(!rendered_text_grew(&page(100), &page(110)));
+        assert!(rendered_text_grew(&page(100), &page(120)));
+        assert!(rendered_text_grew(&page(0), &page(10)));
+    }
 
     const THRESH: usize = 100;
 

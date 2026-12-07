@@ -71,6 +71,20 @@ fn renderer_with_chrome(
     chrome_status: u16,
     chrome_html: String,
 ) -> Arc<FallbackRenderer> {
+    renderer_with(
+        hedge,
+        LIGHTPANDA_BODY.to_string(),
+        chrome_status,
+        chrome_html,
+    )
+}
+
+fn renderer_with(
+    hedge: bool,
+    lightpanda_html: String,
+    chrome_status: u16,
+    chrome_html: String,
+) -> Arc<FallbackRenderer> {
     unsafe {
         std::env::set_var("CRW_ALLOW_LOOPBACK_FOR_TESTS", "1");
     }
@@ -93,7 +107,7 @@ fn renderer_with_chrome(
         FallbackRenderer::new(&cfg, "crw-test", None, &StealthConfig::default())
             .expect("renderer builds")
             .with_js_tiers(vec![
-                tier("lightpanda", 200, LIGHTPANDA_BODY.to_string()),
+                tier("lightpanda", 200, lightpanda_html),
                 tier("chrome", chrome_status, chrome_html),
             ]),
     )
@@ -231,4 +245,28 @@ async fn a_walled_chrome_retry_keeps_the_first_body_and_adds_no_warning() {
         "{:?}",
         data.warning
     );
+}
+
+/// When LightPanda renders the same text the first fetch already had, the page
+/// does not depend on JavaScript and Chrome has nothing to add: the first body
+/// ships without a round 3 render.
+#[tokio::test]
+async fn a_lightpanda_render_that_adds_no_text_is_not_retried_with_chrome() {
+    let server = origin().await;
+    let data = scrape(
+        &renderer_with(false, thin_origin(), 200, chrome_body()),
+        &request(format!("{}/", server.uri())),
+    )
+    .await;
+    assert!(
+        lightpanda_rejected_not_better(&data),
+        "{:?}",
+        attempts(&data)
+    );
+    assert!(
+        !attempts(&data).iter().any(|a| a.round == 3),
+        "no round 3: {:?}",
+        attempts(&data)
+    );
+    assert_eq!(data.metadata.rendered_with.as_deref(), Some("http"));
 }
