@@ -761,6 +761,7 @@ fn indented_table_line_flags(lines: &[&str]) -> Vec<bool> {
 }
 
 fn flush_code_block(result: &mut String, code_lines: &mut Vec<&str>, continues_list: bool) {
+    let had_trailing_blank = code_lines.last() == Some(&"");
     while code_lines.last() == Some(&"") {
         code_lines.pop();
     }
@@ -775,6 +776,11 @@ fn flush_code_block(result: &mut String, code_lines: &mut Vec<&str>, continues_l
     if continues_list && code_lines.iter().any(|l| LIST_ITEM_RE.is_match(l)) {
         for line in code_lines.iter() {
             result.push_str(line);
+            result.push('\n');
+        }
+        // Keep the blank line that ended the list, or the next paragraph
+        // becomes a lazy continuation of the last nested item.
+        if had_trailing_blank {
             result.push('\n');
         }
         code_lines.clear();
@@ -1052,6 +1058,17 @@ mod tests {
         assert!(!md.contains("```"), "nested list got fenced: {md}");
         assert!(md.contains("About"), "list content lost: {md}");
         assert!(md.contains("*   [Awards]"), "list markers lost: {md}");
+    }
+
+    #[test]
+    fn paragraph_after_nested_list_stays_separate() {
+        let html = "<ul><li>Install dependencies<ul><li>Python 3.12</li><li>Node 22</li></ul></li></ul>\
+                    <p>Then run the installer.</p>";
+        let md = html_to_markdown(html);
+        assert!(
+            md.contains("    *   Node 22\n\nThen run the installer."),
+            "paragraph glued to the nested list: {md}"
+        );
     }
 
     #[test]
