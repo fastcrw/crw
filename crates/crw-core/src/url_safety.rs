@@ -497,9 +497,15 @@ struct ThreadSlot(&'static std::sync::atomic::AtomicUsize);
 impl ThreadSlot {
     fn take(live: &'static std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
         use std::sync::atomic::Ordering::SeqCst;
-        live.fetch_update(SeqCst, SeqCst, |n| (n < max).then_some(n + 1))
-            .ok()
-            .map(|_| Self(live))
+        // Count only a reservation that succeeds.
+        let mut n = live.load(SeqCst);
+        while n < max {
+            match live.compare_exchange_weak(n, n + 1, SeqCst, SeqCst) {
+                Ok(_) => return Some(Self(live)),
+                Err(now) => n = now,
+            }
+        }
+        None
     }
 }
 
