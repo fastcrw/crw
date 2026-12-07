@@ -137,6 +137,13 @@ fn clean_html_impl(
             el.remove();
             Ok(())
         }),
+        // htmd treats <link> as a block element, so one inside a paragraph
+        // (MediaWiki emits one per TemplateStyles template) splits the
+        // sentence in two. It never carries visible content.
+        element!("link", |el| {
+            el.remove();
+            Ok(())
+        }),
         element!("iframe", |el| {
             el.remove();
             Ok(())

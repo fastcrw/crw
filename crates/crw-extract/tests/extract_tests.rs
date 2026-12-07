@@ -1110,3 +1110,42 @@ fn domain_default_selector_is_not_widened_into_chrome() {
     assert!(!md.contains("Site Name"), "got: {md:?}");
     assert_eq!(no_match_warning_count(&data), 0, "{:?}", data.warnings);
 }
+
+#[test]
+fn inline_link_tag_does_not_split_paragraph() {
+    let html = r#"<html><body><main><article><h1>Heading</h1><p>The standard was published in 2005, with <link rel="mw-deduplicated-inline-style" href="mw-data:TemplateStyles:r1"><a href="/wiki/RFC">RFC</a> 4180, defining CSV as a type.</p></article></main></body></html>"#;
+    let data = crw_extract::extract(ExtractOptions {
+        raw_html: html,
+        content_type: None,
+        source_url: "https://example.com",
+        status_code: 200,
+        rendered_with: None,
+        elapsed_ms: 100,
+        render_decision: None,
+        credit_cost: 0,
+        warnings: Vec::new(),
+        formats: &[OutputFormat::Markdown],
+        only_main_content: true,
+        include_tags: &[],
+        exclude_tags: &[],
+        css_selector: None,
+        xpath: None,
+        chunk_strategy: None,
+        query: None,
+        filter_mode: None,
+        top_k: None,
+        domain_selectors: None,
+        captured_responses: &[],
+        llm_fallback: None,
+        debug: false,
+        debug_sink: None,
+        normalize_tables: false,
+    })
+    .unwrap();
+
+    let md = data.markdown.unwrap();
+    assert!(
+        md.contains("published in 2005, with [RFC](/wiki/RFC) 4180, defining"),
+        "{md}"
+    );
+}
