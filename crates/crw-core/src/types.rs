@@ -5229,7 +5229,8 @@ pub struct RenderAttempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_len: Option<usize>,
     pub ms: u64,
-    /// 1 = the first fetch, 2 = the single-page JS escalation round.
+    /// 1 = the first fetch, 2 = the single-page JS escalation round, 3 = the
+    /// tier above LightPanda when round 2 rejected a LightPanda body.
     pub round: u8,
     /// Set on exactly the attempt whose body was returned. A served attempt
     /// whose `result` is not `accepted` was shipped although no tier passed the

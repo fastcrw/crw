@@ -877,182 +877,224 @@ async fn scrape_url_inner(
             );
             // Every attempt from here on belongs to the escalation round.
             crw_renderer::attempts::set_round(2);
-            // Carries the opt-in bit: a request that opted into the metered
-            // tier keeps it when its thin first answer escalates into a wall.
-            let escalation = renderer
-                .fetch_hinted(
-                    &req.url,
-                    &req.headers,
-                    Some(true),
-                    req.wait_for,
-                    escalation_target,
-                    false,
-                    req.cloak_allowed.unwrap_or(false),
-                    deadline,
-                )
-                .await
-                .map_err(|e| e.to_string())
-                // A render the ladder condemned as a wall is not a page to
-                // accept. It used to arrive as an error, which the `Err` arm
-                // below answers by keeping the original body and its own
-                // verdict, so it goes there.
-                .and_then(|js| match js.block {
-                    Some(wall) => Err(wall.reason),
-                    None => Ok(js),
-                });
-            match escalation {
-                Ok(mut js_fetch) => {
-                    // Accept JS result even if status >= 400, as long as it produced
-                    // real content. Anti-bot/UA-detection sites frequently return a
-                    // 4xx code while still serving the actual page body — the status
-                    // is a soft signal, not a content gate.
-                    let js_status = js_fetch.status_code;
-                    let js_warning = derive_target_warning(&js_fetch);
-                    if let Ok(js_data) =
-                        crate::extract_pool::extract_offloaded(build_owned_extract_input(
-                            &js_fetch,
-                            req,
-                            extraction_cfg,
-                            debug_enabled,
-                            debug_sink.clone(),
-                        ))
-                        .await
-                    {
-                        let js_md_len = js_data
-                            .markdown
-                            .as_deref()
-                            .map(|s| s.trim().len())
-                            .unwrap_or(0);
-                        let js_md_quality = js_data
-                            .markdown
-                            .as_deref()
-                            .map(crw_extract::quality::analyze_md_only);
-                        let js_score = js_md_quality.as_ref().map(|q| q.score).unwrap_or(0.0);
-                        let before_score = md_quality.as_ref().map(|q| q.score).unwrap_or(0.0);
-                        let http_was_thin = md_is_byte_thin;
-                        let js_floor = if js_fetch.rendered_with.as_deref() == Some("lightpanda") {
-                            extraction_cfg.lightpanda_retry_threshold_bytes
-                        } else {
-                            extraction_cfg.http_retry_threshold_bytes
-                        };
-                        let accept = accept_js_retry(JsRetry {
-                            prior_renderer,
-                            prior_outside_main: selector_outside_main,
-                            js_outside_main: js_data
-                                .warnings
-                                .iter()
-                                .any(|w| w == crw_extract::SELECTOR_OUTSIDE_MAIN_CONTENT),
-                            prior_was_thin: http_was_thin,
-                            prior_floor: retry_threshold,
-                            prior_is_json_dump: md_is_json_dump,
-                            prior_text_score: if md_is_json_dump {
-                                data.markdown
-                                    .as_deref()
-                                    .map(|md| {
-                                        crw_extract::quality::analyze_md_only(
-                                            &markdown_without_json_lines(md),
-                                        )
-                                        .score
-                                    })
-                                    .unwrap_or(0.0)
-                            } else {
-                                before_score
-                            },
-                            before_score,
-                            js_status,
-                            js_md_len,
-                            js_floor,
-                            js_score,
-                            js_is_json_dump: js_data
+            let mut round: u8 = 2;
+            let mut target = escalation_target;
+            loop {
+                let mut retry_past_lightpanda: Option<&str> = None;
+                // Carries the opt-in bit: a request that opted into the metered
+                // tier keeps it when its thin first answer escalates into a wall.
+                let escalation = renderer
+                    .fetch_hinted(
+                        &req.url,
+                        &req.headers,
+                        Some(true),
+                        req.wait_for,
+                        target,
+                        false,
+                        req.cloak_allowed.unwrap_or(false),
+                        deadline,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+                    // A render the ladder condemned as a wall is not a page to
+                    // accept. It used to arrive as an error, which the `Err` arm
+                    // below answers by keeping the original body and its own
+                    // verdict, so it goes there.
+                    .and_then(|js| match js.block {
+                        Some(wall) => Err(wall.reason),
+                        None => Ok(js),
+                    });
+                match escalation {
+                    Ok(mut js_fetch) => {
+                        // Accept JS result even if status >= 400, as long as it produced
+                        // real content. Anti-bot/UA-detection sites frequently return a
+                        // 4xx code while still serving the actual page body — the status
+                        // is a soft signal, not a content gate.
+                        let js_status = js_fetch.status_code;
+                        let js_warning = derive_target_warning(&js_fetch);
+                        if let Ok(js_data) =
+                            crate::extract_pool::extract_offloaded(build_owned_extract_input(
+                                &js_fetch,
+                                req,
+                                extraction_cfg,
+                                debug_enabled,
+                                debug_sink.clone(),
+                            ))
+                            .await
+                        {
+                            let js_md_len = js_data
                                 .markdown
                                 .as_deref()
-                                .is_some_and(markdown_is_json_dump),
-                        });
-                        if accept {
-                            crw_renderer::attempts::set_served_round(2);
-                            // Remember which tier really produced the body, so
-                            // the entry assembled after the swap below can say
-                            // so. Without it a replay reports the discarded
-                            // tier, `used_low_tier` turns true, and every hit
-                            // re-runs this escalation: the exact cost the cache
-                            // exists to remove.
-                            escalated_renderer = Some((
-                                js_fetch.rendered_with.clone(),
-                                js_fetch.render_decision.clone(),
-                            ));
-                            body_content_type = js_fetch.content_type.clone();
-                            data = js_data;
-                            // The escalation re-rendered via CDP, so a screenshot (if
-                            // requested) lives on `js_fetch`, not the original low-tier
-                            // `fetch_result`. Carry it over so it isn't dropped.
-                            fetch_result.screenshot = js_fetch.screenshot.take();
-                            // Same for what the actions did: the swapped-in body is
-                            // the one they ran on.
-                            fetch_result.actions = js_fetch.actions.take();
-                            // Same for the body: `classify_block` below reads
-                            // `fetch_result.html`, and leaving the DISCARDED tier's
-                            // shell there means a challenge we just solved still
-                            // carries `_cf_chl_opt` into CF_STRONG_MARKERS — which
-                            // runs ahead of the markdown guard and would clear the
-                            // page this escalation just recovered.
-                            // `content_type` is deliberately NOT swapped: every
-                            // browser tier hardcodes it to `None`, and it is read
-                            // later for `data.content_type`.
-                            fetch_result.html = std::mem::take(&mut js_fetch.html);
-                            // Replace the original "Target returned 4xx" with the JS
-                            // fetch's warning (which is None for a clean 2xx render),
-                            // so a successful escalation doesn't leak the original
-                            // soft-block status into the response top-level warning.
-                            effective_warning = js_warning;
-                            tracing::info!(
-                                url = %LogUrl(&req.url),
-                                from_status = fetch_result.status_code,
-                                to_status = js_status,
-                                md_len = js_md_len,
-                                quality_score_before = before_score,
-                                quality_score_after = js_score,
-                                "JS escalation recovered content",
-                            );
-                        } else {
-                            crw_renderer::attempts::reject_accepted_in_round(2, "notBetter");
-                        }
-                        if !accept && (!http_was_thin || selector_outside_main) {
-                            // Logged even when the JS body is under its floor:
-                            // that rejection used to be silent, which hid every
-                            // short-but-better browser render.
-                            tracing::info!(
-                                url = %LogUrl(&req.url),
-                                before = before_score,
-                                after = js_score,
-                                md_bytes,
+                                .map(|s| s.trim().len())
+                                .unwrap_or(0);
+                            let js_md_quality = js_data
+                                .markdown
+                                .as_deref()
+                                .map(crw_extract::quality::analyze_md_only);
+                            let js_score = js_md_quality.as_ref().map(|q| q.score).unwrap_or(0.0);
+                            let before_score = md_quality.as_ref().map(|q| q.score).unwrap_or(0.0);
+                            let http_was_thin = md_is_byte_thin;
+                            let js_floor =
+                                if js_fetch.rendered_with.as_deref() == Some("lightpanda") {
+                                    extraction_cfg.lightpanda_retry_threshold_bytes
+                                } else {
+                                    extraction_cfg.http_retry_threshold_bytes
+                                };
+                            let accept = accept_js_retry(JsRetry {
+                                prior_renderer,
+                                prior_outside_main: selector_outside_main,
+                                js_outside_main: js_data
+                                    .warnings
+                                    .iter()
+                                    .any(|w| w == crw_extract::SELECTOR_OUTSIDE_MAIN_CONTENT),
+                                prior_was_thin: http_was_thin,
+                                prior_floor: retry_threshold,
+                                prior_is_json_dump: md_is_json_dump,
+                                prior_text_score: if md_is_json_dump {
+                                    data.markdown
+                                        .as_deref()
+                                        .map(|md| {
+                                            crw_extract::quality::analyze_md_only(
+                                                &markdown_without_json_lines(md),
+                                            )
+                                            .score
+                                        })
+                                        .unwrap_or(0.0)
+                                } else {
+                                    before_score
+                                },
+                                before_score,
+                                js_status,
                                 js_md_len,
                                 js_floor,
-                                "JS retry returned worse-quality markdown ({before_score} -> {js_score}), keeping HTTP",
+                                js_score,
+                                js_is_json_dump: js_data
+                                    .markdown
+                                    .as_deref()
+                                    .is_some_and(markdown_is_json_dump),
+                            });
+                            if accept {
+                                crw_renderer::attempts::set_served_round(round);
+                                // Remember which tier really produced the body, so
+                                // the entry assembled after the swap below can say
+                                // so. Without it a replay reports the discarded
+                                // tier, `used_low_tier` turns true, and every hit
+                                // re-runs this escalation: the exact cost the cache
+                                // exists to remove.
+                                escalated_renderer = Some((
+                                    js_fetch.rendered_with.clone(),
+                                    js_fetch.render_decision.clone(),
+                                ));
+                                body_content_type = js_fetch.content_type.clone();
+                                data = js_data;
+                                // The escalation re-rendered via CDP, so a screenshot (if
+                                // requested) lives on `js_fetch`, not the original low-tier
+                                // `fetch_result`. Carry it over so it isn't dropped.
+                                fetch_result.screenshot = js_fetch.screenshot.take();
+                                // Same for what the actions did: the swapped-in body is
+                                // the one they ran on.
+                                fetch_result.actions = js_fetch.actions.take();
+                                // Same for the body: `classify_block` below reads
+                                // `fetch_result.html`, and leaving the DISCARDED tier's
+                                // shell there means a challenge we just solved still
+                                // carries `_cf_chl_opt` into CF_STRONG_MARKERS — which
+                                // runs ahead of the markdown guard and would clear the
+                                // page this escalation just recovered.
+                                // `content_type` is deliberately NOT swapped: every
+                                // browser tier hardcodes it to `None`, and it is read
+                                // later for `data.content_type`.
+                                fetch_result.html = std::mem::take(&mut js_fetch.html);
+                                // Replace the original "Target returned 4xx" with the JS
+                                // fetch's warning (which is None for a clean 2xx render),
+                                // so a successful escalation doesn't leak the original
+                                // soft-block status into the response top-level warning.
+                                effective_warning = js_warning;
+                                tracing::info!(
+                                    url = %LogUrl(&req.url),
+                                    from_status = fetch_result.status_code,
+                                    to_status = js_status,
+                                    md_len = js_md_len,
+                                    quality_score_before = before_score,
+                                    quality_score_after = js_score,
+                                    "JS escalation recovered content",
+                                );
+                            } else {
+                                crw_renderer::attempts::reject_accepted_in_round(
+                                    round,
+                                    "notBetter",
+                                );
+                                // The ladder stopped at LightPanda because it accepted
+                                // that body, so nothing above it ever rendered the page.
+                                // Give the tier above one chance before shipping the
+                                // body that warranted this escalation. Not for a caller
+                                // pin, which means that tier and no other.
+                                if round == 2
+                                    && escalation_target.is_none()
+                                    && js_fetch.rendered_with.as_deref() == Some("lightpanda")
+                                {
+                                    retry_past_lightpanda = renderer.lightpanda_escalation_target();
+                                }
+                            }
+                            if !accept && (!http_was_thin || selector_outside_main) {
+                                // Logged even when the JS body is under its floor:
+                                // that rejection used to be silent, which hid every
+                                // short-but-better browser render.
+                                tracing::info!(
+                                    url = %LogUrl(&req.url),
+                                    before = before_score,
+                                    after = js_score,
+                                    md_bytes,
+                                    js_md_len,
+                                    js_floor,
+                                    "JS retry returned worse-quality markdown ({before_score} -> {js_score}), keeping HTTP",
+                                );
+                            }
+                        } else {
+                            crw_renderer::attempts::reject_accepted_in_round(
+                                round,
+                                "extractFailed",
                             );
                         }
-                    } else {
-                        crw_renderer::attempts::reject_accepted_in_round(2, "extractFailed");
+                    }
+                    Err(e) => {
+                        // A wall the escalation ran into, or a failed ladder: no
+                        // round-2 body was used.
+                        crw_renderer::attempts::reject_accepted_in_round(round, "blocked");
+                        tracing::warn!(
+                            url = %LogUrl(&req.url),
+                            "JS escalation after empty markdown failed: {e}",
+                            e = LogErr(&e),
+                        );
+                        // Surface the failure on the response too, not just the log:
+                        // otherwise a renderer that's configured but unreachable (e.g.
+                        // connection refused) silently returns success:true with thin
+                        // HTTP-only markdown and no signal to the caller.
+                        // Round 3 only retries past a LightPanda body already judged;
+                        // the response is the one round 2 would have shipped.
+                        if round == 2 {
+                            let js_fail_warning = format!("JS escalation failed: {e}");
+                            effective_warning = Some(match effective_warning {
+                                Some(w) => format!("{w}; {js_fail_warning}"),
+                                None => js_fail_warning,
+                            });
+                        }
                     }
                 }
-                Err(e) => {
-                    // A wall the escalation ran into, or a failed ladder: no
-                    // round-2 body was used.
-                    crw_renderer::attempts::reject_accepted_in_round(2, "blocked");
-                    tracing::warn!(
-                        url = %LogUrl(&req.url),
-                        "JS escalation after empty markdown failed: {e}",
-                        e = LogErr(&e),
-                    );
-                    // Surface the failure on the response too, not just the log:
-                    // otherwise a renderer that's configured but unreachable (e.g.
-                    // connection refused) silently returns success:true with thin
-                    // HTTP-only markdown and no signal to the caller.
-                    let js_fail_warning = format!("JS escalation failed: {e}");
-                    effective_warning = Some(match effective_warning {
-                        Some(w) => format!("{w}; {js_fail_warning}"),
-                        None => js_fail_warning,
-                    });
+                let Some(next) = retry_past_lightpanda else {
+                    break;
+                };
+                crw_renderer::attempts::set_round(3);
+                if deadline.remaining() < crw_renderer::MIN_TIER_BUDGET {
+                    crw_renderer::attempts::record_skip(next, "budget");
+                    break;
                 }
+                tracing::info!(
+                    url = %LogUrl(&req.url),
+                    target = next,
+                    "LightPanda escalation was not better, retrying with the tier above",
+                );
+                round = 3;
+                target = Some(next);
             }
         }
         data

@@ -1839,7 +1839,7 @@
                     },
                     "round": {
                       "type": "integer",
-                      "description": "1 for the first fetch, 2 for the JS escalation round."
+                      "description": "1 for the first fetch, 2 for the JS escalation round, 3 for the tier above LightPanda when round 2 rejected a LightPanda body."
                     },
                     "served": {
                       "type": "boolean"

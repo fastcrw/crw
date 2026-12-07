@@ -246,7 +246,7 @@ One entry per renderer attempt, in the order they happened. Use it to see which 
 | `status` | `number / null` | HTTP status the tier saw |
 | `textLen` | `number / null` | Length of the HTML the tier returned |
 | `ms` | `number` | Time spent in this attempt |
-| `round` | `number` | `1` for the first pass, `2` for the post-extraction JS escalation |
+| `round` | `number` | `1` for the first pass, `2` for the post-extraction JS escalation, `3` for the tier above LightPanda when the escalation rejected a LightPanda body |
 | `served` | `boolean` | `true` on the one attempt whose body produced the response. Omitted when false |
 
 ### `llmUsage` object
