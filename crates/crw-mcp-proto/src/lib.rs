@@ -216,8 +216,8 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                     },
                     "formats": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["markdown", "html", "plainText", "links", "images"] },
-                        "description": "Output formats (default [\"markdown\"])"
+                        "items": { "type": "string", "enum": ["markdown", "html", "plainText", "links", "images", "summary"] },
+                        "description": "Output formats (default [\"markdown\"]); summary needs a server LLM"
                     },
                     "onlyMainContent": {
                         "type": "boolean",
@@ -3069,9 +3069,33 @@ mod tests {
                     json!("html"),
                     json!("plainText"),
                     json!("links"),
-                    json!("images")
+                    json!("images"),
+                    json!("summary")
                 ],
                 "formats must include plainText in proxy_mode={proxy_mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn crw_scrape_formats_enum_advertises_summary_in_both_modes() {
+        for proxy_mode in [false, true] {
+            let defs = tool_definitions(proxy_mode, DEFAULT_MAX_LENGTH);
+            let scrape = tool_by_name(&defs, "crw_scrape");
+            let enum_vals = scrape["inputSchema"]["properties"]["formats"]["items"]["enum"]
+                .as_array()
+                .unwrap();
+            assert_eq!(
+                enum_vals,
+                &vec![
+                    json!("markdown"),
+                    json!("html"),
+                    json!("plainText"),
+                    json!("links"),
+                    json!("images"),
+                    json!("summary")
+                ],
+                "formats must include summary in proxy_mode={proxy_mode}"
             );
         }
     }
