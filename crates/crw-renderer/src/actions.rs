@@ -20,7 +20,10 @@ use serde_json::{Value, json};
 use crate::cdp_conn::CdpConnection;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Cap on one CDP round trip of a step.
+/// Shortest wait for one CDP round trip of a step. A round trip may take
+/// longer when the list has time left: on a heavy page (a YouTube watch page
+/// under load) the main thread stalls for 3 to 8 s, and a scroll evaluate
+/// queued behind it lost a fixed 5 s race while the list still had 20 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Kept back from the request deadline for what follows the list: the
 /// post-action HTML read (up to two bounded reads), the status re-read and a
@@ -170,7 +173,7 @@ async fn step(
             // Never into a password field: scraping does not log in, and the
             // box's egress IP is shared by every customer's scrapes, so it must
             // not become a credential-stuffing source.
-            if focused_password(conn, session_id).await? {
+            if focused_password(conn, session_id, end).await? {
                 return Err(StepError::Failed(
                     "writing into a password field (or a frame that cannot be checked) is not \
                      allowed"
@@ -182,6 +185,7 @@ async fn step(
                 session_id,
                 "Input.insertText",
                 json!({ "text": text }),
+                end,
             )
             .await?;
             Ok(())
@@ -190,7 +194,7 @@ async fn step(
             // The same rule for typing a password one character at a time.
             if named_key(key).is_none()
                 && key.chars().count() == 1
-                && focused_password(conn, session_id).await?
+                && focused_password(conn, session_id, end).await?
             {
                 return Err(StepError::Failed(
                     "typing into a password field (or a frame that cannot be checked) is not \
@@ -199,7 +203,7 @@ async fn step(
                 ));
             }
             for params in key_events(key) {
-                call(conn, session_id, "Input.dispatchKeyEvent", params).await?;
+                call(conn, session_id, "Input.dispatchKeyEvent", params, end).await?;
             }
             Ok(())
         }
@@ -209,9 +213,13 @@ async fn step(
 /// Whether typing now would land in a password field. Fails closed: a page
 /// still between documents is asked once more after a beat, and if it is
 /// still navigating the step fails rather than typing unchecked.
-async fn focused_password(conn: &CdpConnection, session_id: &str) -> Result<bool, StepError> {
+async fn focused_password(
+    conn: &CdpConnection,
+    session_id: &str,
+    end: Budget,
+) -> Result<bool, StepError> {
     for _ in 0..2 {
-        match evaluate(conn, session_id, FOCUSED_PASSWORD_JS).await {
+        match evaluate(conn, session_id, FOCUSED_PASSWORD_JS, end).await {
             Err(StepError::Navigating) => tokio::time::sleep(Duration::from_millis(500)).await,
             other => return other,
         }
@@ -235,7 +243,7 @@ async fn poll(
         // A navigation committing under the evaluate (a previous click, or a
         // form submit) means this step has not acted yet: clicks are deferred
         // by `click_expression`, so look again on the new document.
-        let (found, navigating) = match evaluate(conn, session_id, expr).await {
+        let (found, navigating) = match evaluate(conn, session_id, expr, end).await {
             Ok(found) => (found, false),
             Err(StepError::Navigating) => (false, true),
             Err(e) => return Err(e),
@@ -257,12 +265,18 @@ async fn poll(
 /// `Runtime.evaluate` returning whether the expression yielded a non-zero
 /// number. A thrown exception (an invalid selector, a page handler throwing)
 /// is a failed step, not a missing element.
-async fn evaluate(conn: &CdpConnection, session_id: &str, expr: &str) -> Result<bool, StepError> {
+async fn evaluate(
+    conn: &CdpConnection,
+    session_id: &str,
+    expr: &str,
+    end: Budget,
+) -> Result<bool, StepError> {
     let res = match call(
         conn,
         session_id,
         "Runtime.evaluate",
         json!({ "expression": expr, "returnByValue": true, "awaitPromise": false }),
+        end,
     )
     .await
     {
@@ -300,10 +314,18 @@ async fn call(
     session_id: &str,
     method: &str,
     params: Value,
+    end: Budget,
 ) -> Result<Value, StepError> {
-    conn.send_recv(method, params, Some(session_id), CALL_TIMEOUT)
+    conn.send_recv(method, params, Some(session_id), call_timeout(end.left()))
         .await
         .map_err(|e| StepError::Failed(format!("{method} failed: {e}")))
+}
+
+/// Timeout for one round trip: what is left of the list, never under
+/// [`CALL_TIMEOUT`]. A step that waits longer has only used time the list
+/// had; the list stops at the first failed step anyway.
+fn call_timeout(list_left: Duration) -> Duration {
+    list_left.max(CALL_TIMEOUT)
 }
 
 /// A JS string literal for `s` (JSON is a subset of JS string syntax).
@@ -417,6 +439,16 @@ fn key_events(key: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_round_trip_may_use_what_the_list_has_left() {
+        let s = Duration::from_secs;
+        // The list has room: a busy page gets it instead of a fixed 5 s.
+        assert_eq!(call_timeout(s(20)), s(20));
+        // Never shorter than the floor, even with the list nearly spent.
+        assert_eq!(call_timeout(s(1)), CALL_TIMEOUT);
+        assert_eq!(call_timeout(Duration::ZERO), CALL_TIMEOUT);
+    }
 
     #[test]
     fn js_str_escapes_quotes_and_backslashes() {

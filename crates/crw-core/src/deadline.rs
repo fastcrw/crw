@@ -80,6 +80,15 @@ impl Deadline {
         Instant::now().saturating_duration_since(self.absolute)
     }
 
+    /// This deadline, ending no later than `d` from now. Keeps what the caller
+    /// asked for (`requested_ms`, `is_hard`); only the instant moves earlier.
+    pub fn at_most(self, d: Duration) -> Self {
+        Self {
+            absolute: self.absolute.min(Instant::now() + d),
+            ..self
+        }
+    }
+
     /// The absolute wall-clock instant at which this deadline expires.
     pub fn absolute(&self) -> Instant {
         self.absolute
@@ -100,6 +109,21 @@ impl Deadline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_most_only_moves_the_end_earlier() {
+        let long = Deadline::hard_ms(60_000);
+        let cut = long.at_most(Duration::from_secs(10));
+        assert!(cut.remaining() <= Duration::from_secs(10));
+        assert!(cut.is_hard());
+        assert_eq!(cut.requested_ms(), 60_000);
+        // A later bound leaves the deadline where it was.
+        let short = Deadline::from_request_ms(5_000);
+        assert_eq!(
+            short.at_most(Duration::from_secs(30)).absolute(),
+            short.absolute()
+        );
+    }
 
     #[test]
     fn only_a_caller_deadline_is_hard() {

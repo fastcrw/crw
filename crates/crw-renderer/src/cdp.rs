@@ -92,19 +92,70 @@ const BUDGET_SETTLED_QUIET_MS: i64 = 1000;
 /// are fitted into what is left instead (see `snapshot_step_budgets`).
 const SNAPSHOT_RESERVE: Duration = Duration::from_millis(1000);
 
+/// Longest DOM read when that read is the page the caller gets back. A ~2 MB
+/// DOM (a YouTube watch page) behind a main thread stalled for 3 to 8 s took
+/// 0.3 to 11.8 s to read with four such renders on one Chrome; a fixed 2 s
+/// read came back empty and the loaded page was answered as a 504.
+const RESULT_READ_MAX: Duration = Duration::from_secs(10);
+/// The read every other time, and the floor of a long one: LightPanda (a page
+/// that busy does not answer it at all), and a read before browser actions
+/// (the list runs on the cut page whatever it returns; the read after it is
+/// the result, and the list needs the time).
+const SHORT_READ_MAX: Duration = Duration::from_secs(2);
+/// Kept after a long read for the steps that still run inside the tier's
+/// timeout: the status re-read (2 s), freezing the page after actions (1 s +
+/// 1 s), closing the target.
+const POST_READ_RESERVE: Duration = Duration::from_secs(3);
+
+/// The long read's cap for `left` of the deadline: a third of it, so a page
+/// that never answers still leaves the next tier (or the chrome_proxy arm) two
+/// thirds (more than [`POST_READ_RESERVE`] once the cap is above its floor),
+/// between [`SHORT_READ_MAX`] and [`RESULT_READ_MAX`]. Never under the old
+/// short read.
+fn long_read_cap(left: Duration) -> Duration {
+    (left / 3).clamp(SHORT_READ_MAX, RESULT_READ_MAX)
+}
+
+/// `want`, or less so a best-effort call after the page read cannot outlive
+/// the deadline (and with it the tier's timeout, which would throw the read
+/// page away as a bare Timeout).
+fn within(deadline: crw_core::Deadline, want: Duration) -> Duration {
+    want.min(
+        deadline
+            .remaining()
+            .saturating_sub(Duration::from_millis(100)),
+    )
+}
+
 /// Timeouts for the partial snapshot's two steps, `Page.stopLoading` and the
-/// DOM read: their usual 1 s and 2 s, shrunk to fit `left` so the read still
-/// lands before the deadline. The read gets the larger share: it is the one
-/// that returns the page. A tier that skips the stop gives it all to the read.
-fn snapshot_step_budgets(left: Duration, stops: bool) -> (Duration, Duration) {
+/// DOM read: a 1 s stop and a read of up to [`SHORT_READ_MAX`], or up to
+/// [`long_read_cap`] when `long`, shrunk to fit `left` so the read still lands
+/// before the deadline. The read gets the larger share: it is the one that
+/// returns the page. A tier that skips the stop gives it all to the read.
+fn snapshot_step_budgets(left: Duration, stops: bool, long: bool) -> (Duration, Duration) {
     let usable = left.saturating_sub(Duration::from_millis(100));
     let stop = if stops {
         Duration::from_secs(1).min(usable / 4)
     } else {
         Duration::ZERO
     };
-    let read = Duration::from_secs(2).min(usable.saturating_sub(stop));
+    let cap = if long {
+        long_read_cap(left)
+    } else {
+        SHORT_READ_MAX
+    };
+    let read = cap.min(usable.saturating_sub(stop));
     (stop, read)
+}
+
+/// Timeout for the DOM read after browser actions: what is left of the
+/// request less [`POST_READ_RESERVE`], between the old fixed 2.5 s (which a
+/// busy page lost) and [`RESULT_READ_MAX`], never past the deadline less a
+/// beat for the answer.
+fn after_actions_read_window(left: Duration) -> Duration {
+    left.saturating_sub(POST_READ_RESERVE)
+        .clamp(Duration::from_millis(2_500), RESULT_READ_MAX)
+        .min(left.saturating_sub(Duration::from_millis(500)))
 }
 /// latency-qn fast-ready: mandatory content floor (non-whitespace body chars)
 /// below which we NEVER early-exit — prevents snapshotting an empty CSR shell
@@ -2503,6 +2554,13 @@ impl CdpRenderer {
         let proxy_active = crate::REQUEST_PROXY
             .try_with(|p| p.is_some())
             .unwrap_or(false);
+        // Everything inside fits its steps to `deadline` (the nav budget, the
+        // partial snapshot, the actions list and the reads after it), but the
+        // timeout below can end first: this tier's own ceiling (~52 s on
+        // chrome) under a 60 s request deadline. A read sized to the request
+        // then ran past the ceiling and the whole render came back as a bare
+        // Timeout. Hand down whichever ends first.
+        let deadline = deadline.at_most(overall_timeout);
         let fut = async {
             if let Some(pool) = self.pool.as_ref().filter(|_| !proxy_active) {
                 self.fetch_with_pool(pool, url, headers, wait_for_ms, deadline)
@@ -3948,8 +4006,13 @@ impl CdpRenderer {
                     // browser and every render on it. Seen 7x in prod on 2026-11-15.
                     // Its snapshot does not need the stop; the target is closed next.
                     let stops = self.name != "lightpanda";
+                    // The long read only on the Chrome family and only when the
+                    // read is the result. LightPanda is single-threaded: a page
+                    // that busy does not answer it at all, and the ladder (or the
+                    // hedge waiting on it) would only start Chrome later.
+                    let long = stops && crate::current_actions().is_none();
                     let (stop_budget, read_budget) =
-                        snapshot_step_budgets(deadline.remaining(), stops);
+                        snapshot_step_budgets(deadline.remaining(), stops, long);
                     if stops {
                         let _ = conn
                             .send_recv(
@@ -3978,7 +4041,8 @@ impl CdpRenderer {
             // it, which runs the list again on the real page.
             //
             // An EMPTY snapshot is not a dead page when the nav budget fired: the
-            // partial read after `Page.stopLoading` has 2 s and loses that race on
+            // partial read after `Page.stopLoading` has 2 s when actions follow
+            // (`SHORT_READ_MAX`) and loses that race on
             // a heavy page that is fully alive (seen on the #658 page: content
             // filled, then an empty snapshot and a Timeout). The page is still
             // there, so the list runs on it and the read after it decides; only an
@@ -3995,16 +4059,18 @@ impl CdpRenderer {
                     // Every read is bounded by what is left of the request, never a
                     // fixed window: a read that outlives the deadline lets the tier's
                     // outer timeout cancel the whole render, page and all.
-                    let read_window = || {
-                        deadline
-                            .remaining()
-                            .saturating_sub(Duration::from_millis(500))
-                            .min(Duration::from_millis(2_500))
-                    };
-                    let mut after = Self::eval_html(conn, &session_id, read_window())
-                        .await
-                        .unwrap_or_default();
-                    if after.is_empty() && deadline.remaining() > Duration::from_millis(1_500) {
+                    let read_window = || after_actions_read_window(deadline.remaining());
+                    // No retry after a read that timed out: it has already used
+                    // the long window, and a second one would spend it again.
+                    // A navigation gap (the document gone under the read) and an
+                    // empty answer are still retried.
+                    let first = Self::eval_html(conn, &session_id, read_window()).await;
+                    let timed_out = matches!(first, Err(CrwError::Timeout(_)));
+                    let mut after = first.unwrap_or_default();
+                    if after.is_empty()
+                        && !timed_out
+                        && deadline.remaining() > Duration::from_millis(1_500)
+                    {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         after = Self::eval_html(conn, &session_id, read_window())
                             .await
@@ -4045,7 +4111,7 @@ impl CdpRenderer {
                         "returnByValue": true,
                     }),
                     Some(&session_id),
-                    Duration::from_secs(2),
+                    within(deadline, Duration::from_secs(2)),
                 )
                 .await
                 .ok()
@@ -4084,7 +4150,12 @@ impl CdpRenderer {
                     ),
                 ] {
                     let _ = conn
-                        .send_recv(method, params, Some(&session_id), Duration::from_secs(1))
+                        .send_recv(
+                            method,
+                            params,
+                            Some(&session_id),
+                            within(deadline, Duration::from_secs(1)),
+                        )
                         .await;
                 }
             }
@@ -6191,26 +6262,52 @@ mod tests {
 
     #[test]
     fn snapshot_steps_fit_the_time_left() {
+        use crate::cdp::{RESULT_READ_MAX, SHORT_READ_MAX, snapshot_step_budgets};
         let ms = Duration::from_millis;
-        // Plenty left: the usual 1 s stop and 2 s read.
+        // Plenty left: a 1 s stop and the full long read for the result.
         assert_eq!(
-            crate::cdp::snapshot_step_budgets(ms(10_000), true),
-            (ms(1000), ms(2000))
+            snapshot_step_budgets(ms(30_000), true, true),
+            (ms(1000), RESULT_READ_MAX)
+        );
+        // A third of what is left: a page that never answers leaves the rest.
+        assert_eq!(
+            snapshot_step_budgets(ms(15_000), true, true),
+            (ms(1000), ms(5000))
+        );
+        // Never under the old 2 s read.
+        assert_eq!(
+            snapshot_step_budgets(ms(5_000), true, true),
+            (ms(1000), SHORT_READ_MAX)
+        );
+        // Short read (LightPanda, or actions next): 2 s as before.
+        assert_eq!(
+            snapshot_step_budgets(ms(30_000), true, false),
+            (ms(1000), SHORT_READ_MAX)
         );
         // The reserve: both steps end before the deadline.
-        let (stop, read) = crate::cdp::snapshot_step_budgets(ms(1000), true);
+        let (stop, read) = snapshot_step_budgets(ms(1000), true, true);
         assert_eq!((stop, read), (ms(225), ms(675)));
         assert!(stop + read < ms(1000));
         // LightPanda skips the stop, so the read gets all of it.
         assert_eq!(
-            crate::cdp::snapshot_step_budgets(ms(1000), false),
+            snapshot_step_budgets(ms(1000), false, false),
             (ms(0), ms(900))
         );
         // Nothing left: no step outlives the deadline.
-        assert_eq!(
-            crate::cdp::snapshot_step_budgets(ms(50), true),
-            (ms(0), ms(0))
-        );
+        assert_eq!(snapshot_step_budgets(ms(50), true, true), (ms(0), ms(0)));
+    }
+
+    #[test]
+    fn the_read_after_actions_keeps_time_for_what_follows() {
+        use crate::cdp::{RESULT_READ_MAX, after_actions_read_window};
+        let ms = Duration::from_millis;
+        assert_eq!(after_actions_read_window(ms(30_000)), RESULT_READ_MAX);
+        // The list ends READ_RESERVE (6 s) early: 3 s for the read, 3 s after.
+        assert_eq!(after_actions_read_window(ms(6_000)), ms(3_000));
+        // Never under the old 2.5 s, never past the deadline less a beat.
+        assert_eq!(after_actions_read_window(ms(4_000)), ms(2_500));
+        assert_eq!(after_actions_read_window(ms(2_000)), ms(1_500));
+        assert_eq!(after_actions_read_window(ms(300)), ms(0));
     }
 
     #[test]
