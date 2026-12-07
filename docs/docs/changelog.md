@@ -8,6 +8,13 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.54.1](https://github.com/fastcrw/crw/compare/v0.54.0...v0.54.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **extract:** survive deeply nested pages and drop NUL characters ([9c5ff6c](https://github.com/fastcrw/crw/commit/9c5ff6c1edeb572116be3b243df905379b0a88af))
+
 ## [0.54.0](https://github.com/fastcrw/crw/compare/v0.53.1...v0.54.0) (2026-12-06)
 
 
