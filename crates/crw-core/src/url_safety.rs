@@ -77,16 +77,26 @@ pub fn check_redirect_target(
     let port = url
         .port_or_known_default()
         .ok_or_else(|| blocked("URL has no resolvable port".into()))?;
-    // Blocking DNS: reqwest's redirect callback cannot await.
-    let ips: Vec<IpAddr> = (stripped, port)
-        .to_socket_addrs()
-        .map_err(|_| blocked("DNS resolution failed".into()))?
-        .map(|addr| addr.ip())
-        .collect();
+    // reqwest's redirect callback cannot await, so this lookup blocks.
+    let ips = redirect_lookup(resolve_blocking(stripped, port)).map_err(blocked)?;
     if ips.is_empty() {
         return Err(blocked("DNS resolution returned no addresses".into()));
     }
     validate_resolved_ips(ips).map_err(|e| Box::new(DestinationRefused(e)) as _)
+}
+
+/// A redirect hop's lookup as its addresses or its failure text. A lookup that
+/// gave no answer says "lookup", not "DNS resolution":
+/// `http_only::dead_redirect_reason` matches the latter and reports a dead
+/// host, and a stalled resolver or a refused thread is not one.
+fn redirect_lookup(
+    r: Result<std::io::Result<Vec<IpAddr>>, &'static str>,
+) -> Result<Vec<IpAddr>, String> {
+    match r {
+        Ok(Ok(ips)) => Ok(ips),
+        Ok(Err(_)) => Err("DNS resolution failed".into()),
+        Err(why) => Err(format!("DNS lookup {why}")),
+    }
 }
 
 /// Validate that a URL is safe to fetch (not targeting internal/private networks).
@@ -389,8 +399,9 @@ fn proxy_host(raw: &str) -> Option<String> {
 const DNS_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Synchronous resolved validation for places that cannot await, notably
-/// reqwest's redirect-policy callback. Keep use narrow; it performs DNS on the
-/// current thread and intentionally fails closed.
+/// reqwest's redirect-policy callback. Keep use narrow; it blocks the caller
+/// for up to [`DNS_RESOLVE_TIMEOUT`] (longer past the thread cap, see
+/// [`resolve_blocking`]) and intentionally fails closed.
 pub fn validate_safe_url_blocking_resolved(url: &url::Url) -> Result<(), String> {
     validate_safe_url(url)?;
 
@@ -409,10 +420,119 @@ pub fn validate_safe_url_blocking_resolved(url: &url::Url) -> Result<(), String>
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "URL has no resolvable port".to_string())?;
-    (stripped, port)
-        .to_socket_addrs()
-        .map_err(|_| "DNS resolution failed".to_string())
-        .and_then(|addrs| validate_resolved_ips(addrs.map(|addr| addr.ip())))
+    match resolve_blocking(stripped, port) {
+        Ok(Ok(ips)) => validate_resolved_ips(ips),
+        _ => Err("DNS resolution failed".to_string()),
+    }
+}
+
+/// System DNS for code that cannot await (the redirect policies).
+///
+/// `getaddrinfo` runs on its own thread and the caller waits at most
+/// [`DNS_RESOLVE_TIMEOUT`], the deadline every async lookup here has (past
+/// [`MAX_DNS_THREADS`] live lookups it runs in place with no deadline). On a
+/// multi-thread runtime the wait sits inside `block_in_place`, so the worker
+/// hands its other tasks to another worker first: a stalled resolver parks the
+/// one request that hit the redirect, not the runtime (and `/health` with it).
+/// A stalled lookup's thread lives until the resolver gives up, like the
+/// blocking-pool thread `tokio::net::lookup_host` leaves behind on a timeout.
+///
+/// ponytail: no queue in front of lookups, on purpose: a global queue lets
+/// one stalled domain hold every healthy lookup behind it. Live lookup
+/// threads are capped instead ([`MAX_DNS_THREADS`]); past the cap a lookup
+/// runs in place. Ceiling: the hand-off takes its replacement worker from
+/// Tokio's blocking pool (512), which the async lookups share, so a resolver
+/// outage with hundreds of redirects in flight can still delay workers.
+/// Upgrade path: single-flight per host.
+///
+/// The outer `Err` means no answer came back (see [`wait_off_worker`]); the
+/// inner one is the resolver's own answer.
+fn resolve_blocking(host: &str, port: u16) -> Result<std::io::Result<Vec<IpAddr>>, &'static str> {
+    let host = host.to_string();
+    wait_off_worker(DNS_RESOLVE_TIMEOUT, move || {
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addrs| addrs.map(|addr| addr.ip()).collect())
+    })
+}
+
+/// Run `f` on a fresh thread and wait up to `deadline` for its result, handing
+/// the Tokio worker off first when there is one. `Err` says why no result came
+/// back: "timed out", "could not start", "failed".
+fn wait_off_worker<T, F>(deadline: std::time::Duration, f: F) -> Result<T, &'static str>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    use std::sync::mpsc::RecvTimeoutError;
+    // A timed-out lookup's thread lives on until the resolver gives up, so a
+    // long outage could pile them up. Past the cap the lookup runs in place
+    // (still handed off, but with no deadline, as before the deadline
+    // existed) rather than refuse a host that may be healthy.
+    let Some(slot) = ThreadSlot::take(&LIVE_DNS_THREADS, MAX_DNS_THREADS) else {
+        return Ok(hand_off(f));
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("crw-dns".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = tx.send(f());
+        })
+        .map_err(|_| "could not start")?;
+    hand_off(|| match rx.recv_timeout(deadline) {
+        Ok(result) => Ok(result),
+        Err(RecvTimeoutError::Timeout) => Err("timed out"),
+        Err(RecvTimeoutError::Disconnected) => Err("failed"),
+    })
+}
+
+/// Most `crw-dns` lookup threads alive at once.
+const MAX_DNS_THREADS: usize = 256;
+static LIVE_DNS_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One counted place under a cap; the count drops when it does.
+struct ThreadSlot(&'static std::sync::atomic::AtomicUsize);
+
+impl ThreadSlot {
+    fn take(live: &'static std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        live.fetch_update(SeqCst, SeqCst, |n| (n < max).then_some(n + 1))
+            .ok()
+            .map(|_| Self(live))
+    }
+}
+
+impl Drop for ThreadSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Run blocking `g`, first handing the Tokio worker's other tasks to another
+/// worker when on one.
+fn hand_off<R>(g: impl FnOnce() -> R) -> R {
+    let mut g = Some(g);
+    match tokio::runtime::Handle::try_current() {
+        // `block_in_place` panics on a current-thread runtime, hence the
+        // flavor check, and inside a `LocalSet` even on a multi-thread one,
+        // which no flavor check can see: it panics before calling `g`, so the
+        // plain call still runs. No `LocalSet` exists in this workspace; an
+        // embedder using one sees the panic hook fire before the fallback.
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tokio::task::block_in_place(|| (g.take().expect("g runs once"))())
+            })) {
+                Ok(r) => r,
+                Err(payload) => match g.take() {
+                    Some(g) => g(),
+                    // `g` itself panicked: keep its panic.
+                    None => std::panic::resume_unwind(payload),
+                },
+            }
+        }
+        _ => (g.take().expect("g runs once"))(),
+    }
 }
 
 pub fn validate_resolved_ips<I>(ips: I) -> Result<(), String>
@@ -750,6 +870,100 @@ mod tests {
         assert_eq!(proxy_host("  "), None);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn blocking_lookup_leaves_the_worker_to_other_tasks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        // One worker. The "lookup" only returns true once another task on this
+        // runtime signals it, which that task can only do if the blocked
+        // worker was handed off. Without the hand-off it waits out its 3 s
+        // and returns false.
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let started = std::sync::Arc::new(AtomicBool::new(false));
+        let s = started.clone();
+        let signaller = tokio::spawn(async move {
+            loop {
+                if s.load(Ordering::SeqCst) {
+                    let _ = tx.send(());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let r = tokio::spawn(async move {
+            started.store(true, Ordering::SeqCst);
+            wait_off_worker(Duration::from_secs(30), move || {
+                rx.recv_timeout(Duration::from_secs(3)).is_ok()
+            })
+        })
+        .await
+        .unwrap();
+        signaller.abort();
+        assert_eq!(r, Ok(true));
+    }
+
+    #[test]
+    fn blocking_lookup_gives_up_at_the_deadline() {
+        // The "lookup" stays pending until released, so only the deadline can
+        // end the wait.
+        let (release, pending) = std::sync::mpsc::channel::<()>();
+        let r = wait_off_worker(std::time::Duration::from_millis(50), move || {
+            let _ = pending.recv();
+        });
+        drop(release);
+        assert_eq!(r, Err("timed out"));
+    }
+
+    #[test]
+    fn thread_slots_stop_at_the_cap_and_free_on_drop() {
+        static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let a = ThreadSlot::take(&LIVE, 2).expect("first");
+        let b = ThreadSlot::take(&LIVE, 2).expect("second");
+        assert!(ThreadSlot::take(&LIVE, 2).is_none());
+        drop(a);
+        assert!(ThreadSlot::take(&LIVE, 2).is_some());
+        drop(b);
+        assert_eq!(LIVE.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn only_a_resolver_answer_reads_as_a_dead_redirect_host() {
+        // `dead_redirect_reason` matches "DNS resolution".
+        let nx = redirect_lookup(Ok(Err(std::io::Error::other("no such host"))));
+        assert!(nx.unwrap_err().contains("DNS resolution"));
+        for why in ["timed out", "could not start", "failed"] {
+            let e = redirect_lookup(Err(why)).unwrap_err();
+            assert!(!e.contains("DNS resolution"), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocking_lookup_runs_on_a_current_thread_runtime() {
+        // `block_in_place` would panic here; the flavor check skips it.
+        let ips = resolve_blocking("localhost", 80)
+            .expect("an answer")
+            .expect("localhost resolves");
+        assert!(ips.iter().all(|ip| ip.is_loopback()));
+    }
+
+    #[test]
+    fn blocking_lookup_survives_a_local_set() {
+        // A multi-thread runtime, but `block_in_place` is forbidden inside a
+        // `LocalSet`: the lookup must still answer instead of panicking.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        let r = rt.block_on(local.run_until(async {
+            tokio::task::spawn_local(async {
+                wait_off_worker(std::time::Duration::from_secs(5), || 7)
+            })
+            .await
+            .unwrap()
+        }));
+        assert_eq!(r, Ok(7));
+    }
+
     #[test]
     fn redirect_verdict_types_policy_refusals_only() {
         let refused = check_redirect_target(&url("http://169.254.169.254/latest")).unwrap_err();
@@ -767,7 +981,9 @@ mod tests {
         );
         let dns = check_redirect_target(&url("https://nonexistent.invalid/")).unwrap_err();
         assert!(refused_destination(dns.as_ref()).is_none());
-        assert!(dns.to_string().contains("DNS resolution"));
+        // "DNS lookup timed out" only if this runner's resolver stalls.
+        let dns = dns.to_string();
+        assert!(dns.contains("DNS resolution") || dns.contains("DNS lookup timed out"));
         let long = format!("https://example.com/{}", "a".repeat(3000));
         let long = check_redirect_target(&url(&long)).unwrap_err();
         assert!(refused_destination(long.as_ref()).is_none());
