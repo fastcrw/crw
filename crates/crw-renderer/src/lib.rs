@@ -6153,7 +6153,7 @@ fn find_body_open(html: &str) -> Option<usize> {
 /// Rough estimate of visible text length in an HTML document.
 /// Strips tags and collapses whitespace. Used to detect "thin" renders
 /// where a renderer returned HTML but failed to execute JavaScript.
-fn html_body_text_len(html: &str) -> usize {
+pub fn html_body_text_len(html: &str) -> usize {
     // Extract body content if present, otherwise use entire HTML.
     //
     // The closing tag is searched from `start`, not from 0. Searching the whole
