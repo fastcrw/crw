@@ -8,6 +8,30 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.55.0](https://github.com/fastcrw/crw/compare/v0.54.1...v0.55.0) (2026-12-08)
+
+
+### Features
+
+* advertise summary format in crw_scrape ([b436c46](https://github.com/fastcrw/crw/commit/b436c468519d33818511738403fc50010fb42fd5)), closes [#842](https://github.com/fastcrw/crw/issues/842)
+
+
+### Bug Fixes
+
+* **core:** keep redirect DNS lookups off the async workers ([79eabb0](https://github.com/fastcrw/crw/commit/79eabb0c5036395bcad7da1a79d8d01d31655ac2))
+* **crawl:** retry past LightPanda only when its render added text ([5b676e2](https://github.com/fastcrw/crw/commit/5b676e26bb3c2732aea5996caaf7a13570dceb85))
+* **crawl:** try the tier above LightPanda when its escalation loses ([544f4e6](https://github.com/fastcrw/crw/commit/544f4e6ea699e68fdeaca46915fab2b5738fd92f))
+* **extract:** drop &lt;link&gt; tags before markdown conversion ([d8d0056](https://github.com/fastcrw/crw/commit/d8d005643e3cae19f3ad840d18719fe81f435f7b))
+* **extract:** keep the blank line after a nested list ([749318c](https://github.com/fastcrw/crw/commit/749318c40fb7b04c43c8d1e7c7e80e39c4b2208c))
+* **map:** keep the requested URL as base on a cross-origin redirect ([2894948](https://github.com/fastcrw/crw/commit/2894948419b6f19563f15059556cc034b66e2557))
+* **map:** resolve links against the page's final URL ([d9a6dd6](https://github.com/fastcrw/crw/commit/d9a6dd6af022e1bf9fbbee382f6bf99c0e987798))
+* **renderer:** give a busy page's DOM read the time the request has ([ab8b8a0](https://github.com/fastcrw/crw/commit/ab8b8a037000f4351ca3871def442e55a2960513))
+
+
+### Performance
+
+* **renderer:** give LightPanda 4000 ms in the docker config ([747bf13](https://github.com/fastcrw/crw/commit/747bf13835c76935876d48bf29d868df6dcb952c))
+
 ## [0.54.1](https://github.com/fastcrw/crw/compare/v0.54.0...v0.54.1) (2026-12-06)
 
 
