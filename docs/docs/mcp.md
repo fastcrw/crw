@@ -241,7 +241,7 @@ For cloud mode and file-based configs, continue in [MCP Client Setup](#mcp-clien
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `url` | string | **yes** | The URL to scrape |
-| `formats` | string[] | no | `markdown`, `html`, `plainText`, `links`, `images` |
+| `formats` | string[] | no | `markdown`, `html`, `plainText`, `links`, `images`, `summary` (summary needs a server LLM) |
 | `onlyMainContent` | boolean | no | Strip nav/footer (default: true) |
 | `includeTags` | string[] | no | CSS selectors to keep |
 | `excludeTags` | string[] | no | CSS selectors to remove |
