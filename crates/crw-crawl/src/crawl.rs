@@ -1321,8 +1321,15 @@ pub async fn discover_urls(opts: DiscoverOptions<'_>) -> CrwResult<DiscoverResul
                     // Resolve the page's links against where it was served from, like
                     // a crawl does. The frontier holds normalized URLs without the
                     // trailing slash, so `/docs` is fetched and redirects to `/docs/`,
-                    // and `child.html` on that page means `/docs/child.html`.
-                    Some((result.final_url.unwrap_or(url), result.html))
+                    // and `child.html` on that page means `/docs/child.html`. A
+                    // redirect to another origin (apex to www, http to https) keeps
+                    // the requested URL: every link resolved there would fail the
+                    // same-origin filter below and the page would list nothing.
+                    let base = result
+                        .final_url
+                        .filter(|f| url::Url::parse(f).is_ok_and(|f| f.origin() == parsed.origin()))
+                        .unwrap_or(url);
+                    Some((base, result.html))
                 }
             }))
             .buffer_unordered(max_concurrency.max(1));
