@@ -83,3 +83,63 @@ async fn relative_links_resolve_against_the_directory_page() {
         result.urls
     );
 }
+
+#[tokio::test]
+async fn cross_origin_redirect_keeps_the_requested_url_as_base() {
+    // SAFETY: set before any discovery runs in this binary.
+    unsafe {
+        std::env::set_var("CRW_ALLOW_LOOPBACK_FOR_TESTS", "1");
+    }
+    // The seed redirects to another origin (apex to www, http to https). Links
+    // resolved against that origin would all fail map's same-origin filter, so
+    // the requested URL stays the base and the page's links are still listed.
+    let seed = MockServer::start().await;
+    let other = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(
+            ResponseTemplate::new(301).insert_header("Location", format!("{}/", other.uri())),
+        )
+        .mount(&seed)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(html(r#"<a href="page.html">Page</a>"#))
+        .mount(&other)
+        .await;
+
+    let cfg = RendererConfig {
+        mode: RendererMode::None,
+        ..Default::default()
+    };
+    let r =
+        Arc::new(FallbackRenderer::new(&cfg, "crw-test", None, &StealthConfig::default()).unwrap());
+    let base = format!("{}/", seed.uri());
+    let result = discover_urls(DiscoverOptions {
+        base_url: &base,
+        max_depth: 1,
+        use_sitemap: false,
+        crawl_fallback: true,
+        renderer: &r,
+        max_concurrency: 5,
+        requests_per_second: 100.0,
+        user_agent: "crw-test",
+        proxy: None,
+        deadline_ms_per_page: 10_000,
+        per_host_max_concurrent: 4,
+        url_filter: None,
+        max_urls: 100,
+        overall_deadline: Instant::now() + Duration::from_secs(20),
+        respect_robots: false,
+        filter_by_path: true,
+    })
+    .await
+    .unwrap();
+
+    let page = format!("{}/page.html", seed.uri());
+    assert!(
+        result.urls.contains(&page),
+        "missing {page}: {:?}",
+        result.urls
+    );
+}
