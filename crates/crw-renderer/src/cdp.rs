@@ -3302,19 +3302,13 @@ impl CdpRenderer {
                         // content arrives after a stable gap; only the real `load`
                         // event / networkAlmostIdle are safe. Keep the ceiling.
                     } else {
-                        if len == -2 {
-                            tracing::debug!("SPA poll handing over to the skeleton wait");
-                            return true;
-                        }
-                        let selector_mounted = len >= 0;
-                        if is_spa_text_ready(len) {
-                            return true;
-                        }
-                        if selector_mounted && net.is_idle(NETWORK_IDLE_QUIET_MS) {
-                            tracing::debug!(
-                                text_len = len,
-                                "SPA poll exiting on network-idle (selector mounted, text below threshold)"
-                            );
+                        let sample = LegacySample::decode(len);
+                        // A tracker that never adopted a frame counts nothing,
+                        // so its idle is vacuous: the settled exit needs it.
+                        let settled = net.adopted_frame.get().is_some()
+                            && net.is_idle(BUDGET_SETTLED_QUIET_MS);
+                        if legacy_poll_ready(sample, net.is_idle(NETWORK_IDLE_QUIET_MS), settled) {
+                            tracing::debug!(?sample, settled, "SPA poll exiting");
                             return true;
                         }
                     }
@@ -4873,14 +4867,52 @@ fn spa_poll_expression(fast_ready: bool) -> String {
                     if (r.width === 0 || r.height === 0) continue;
                     if (++k >= {min}) return -2;
                 }}
-                if (!document.querySelector({sel:?})) return -1;
-                const t = (document.body && document.body.innerText) || "";
-                return t.trim().length;
+                const t = ((document.body && document.body.innerText) || "").trim().length;
+                if (!document.querySelector({sel:?})) return -3 - t;
+                return t;
             }})()"#,
             sel = SPA_CONTENT_SELECTORS,
             skel = SKELETON_SELECTOR,
             min = SKELETON_MIN_ELEMENTS,
         )
+    }
+}
+
+/// One sample of the legacy (selector) poll, decoded from the number the
+/// poll expression returns: `-2` hands over to the skeleton wait, `>= 0` is
+/// the body text length with a content selector mounted, and `-3 - n` is
+/// `n` chars of body text with no content selector on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegacySample {
+    Skeleton,
+    Mounted(i64),
+    Unmounted(i64),
+}
+
+impl LegacySample {
+    fn decode(v: i64) -> Self {
+        match v {
+            -2 => Self::Skeleton,
+            v if v >= 0 => Self::Mounted(v),
+            v => Self::Unmounted((-3 - v).max(0)),
+        }
+    }
+}
+
+/// Whether the legacy poll may snapshot now. `idle` is networkIdle over
+/// [`NETWORK_IDLE_QUIET_MS`]; `settled` is the stricter quiet the nav-budget
+/// log calls settled ([`BUDGET_SETTLED_QUIET_MS`], adopted frame).
+///
+/// A page with no content selector (example.com: one paragraph and a script
+/// that adds translations) used to have no exit at all and sat out the whole
+/// nav budget after it had finished. It now exits once it has text past the
+/// content floor and its network has settled. Pages with a mounted selector
+/// keep their exits unchanged.
+fn legacy_poll_ready(sample: LegacySample, idle: bool, settled: bool) -> bool {
+    match sample {
+        LegacySample::Skeleton => true,
+        LegacySample::Mounted(t) => is_spa_text_ready(t) || idle,
+        LegacySample::Unmounted(t) => t >= SPA_CONTENT_FLOOR_CHARS && settled,
     }
 }
 
@@ -5110,6 +5142,37 @@ mod tests {
     #[test]
     fn spa_not_ready_when_selector_missing() {
         assert!(!is_spa_text_ready(-1));
+    }
+
+    use super::{LegacySample, SPA_CONTENT_FLOOR_CHARS, legacy_poll_ready};
+
+    #[test]
+    fn page_without_a_content_selector_exits_once_its_network_has_settled() {
+        // example.com: no main/article/#root, about 1000 chars once its one
+        // script ran. It used to sit out the whole nav budget.
+        let ex = LegacySample::decode(-3 - 1000);
+        assert_eq!(ex, LegacySample::Unmounted(1000));
+        assert!(legacy_poll_ready(ex, true, true));
+        // Still loading, or only briefly quiet: keep polling.
+        assert!(!legacy_poll_ready(ex, true, false));
+        assert!(!legacy_poll_ready(ex, false, false));
+        // An empty or near-empty shell never exits early, however quiet.
+        let shell = LegacySample::decode(-3 - (SPA_CONTENT_FLOOR_CHARS - 1));
+        assert!(!legacy_poll_ready(shell, true, true));
+        // A failed eval (unwrap_or(-1)) reads as no text.
+        assert_eq!(LegacySample::decode(-1), LegacySample::Unmounted(0));
+    }
+
+    #[test]
+    fn mounted_and_skeleton_samples_keep_their_old_exits() {
+        assert_eq!(LegacySample::decode(-2), LegacySample::Skeleton);
+        assert!(legacy_poll_ready(LegacySample::Skeleton, false, false));
+        let m = LegacySample::decode(10);
+        assert_eq!(m, LegacySample::Mounted(10));
+        assert!(!legacy_poll_ready(m, false, false));
+        assert!(legacy_poll_ready(m, true, false));
+        let big = LegacySample::decode(SPA_BODY_TEXT_MIN_CHARS as i64);
+        assert!(legacy_poll_ready(big, false, false));
     }
 
     #[test]
