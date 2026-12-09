@@ -89,7 +89,7 @@ jobs:
           save-if: false
 
       - name: Install uv (for preflight scripts)
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # v9 flipped this default to false; keep the v8 behaviour so the
           # uv cache stays trimmed and does not crowd the Rust caches out.
@@ -329,7 +329,7 @@ jobs:
         with:
           ref: ${{ needs.release-context.outputs.source_ref }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -613,7 +613,7 @@ jobs:
         with:
           ref: ${{ needs.release-context.outputs.source_ref }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
