@@ -1162,7 +1162,7 @@ dependencies = [
  "htmd",
  "jsonschema",
  "lol_html",
- "lopdf 0.47.0",
+ "lopdf 0.48.0",
  "markup5ever_rcdom",
  "once_cell",
  "pdf-inspector",
@@ -2883,9 +2883,9 @@ dependencies = [
 
 [[package]]
 name = "lopdf"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6ad532ff9262dd4bfd6e085400cbb39959d48cb8d08518b01b68f77bdf6feca"
+checksum = "e32d92ba4102ffe82657c3a174078dac23c6ba3190357ff0dd4e8c10585a3328"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
@@ -2901,7 +2901,6 @@ dependencies = [
  "log",
  "md-5",
  "nom 8.0.0",
- "rand",
  "rangemap",
  "rayon",
  "sha2",
