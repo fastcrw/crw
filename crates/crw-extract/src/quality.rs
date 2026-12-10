@@ -62,7 +62,7 @@ const CHROME_EXEMPT_BODY_WORDS: usize = 200;
 /// Longest visible line still treated as a possible nav entry. Menu labels are
 /// short; a link-heavy line longer than this is usually a real sentence that
 /// happens to cite sources.
-const CHROME_MAX_VISIBLE: usize = 80;
+pub(crate) const CHROME_MAX_VISIBLE: usize = 80;
 
 /// Most words a nav entry carries. This is what separates a menu label from a
 /// linked headline, and it is the whole reason the rule is safe to apply: an
@@ -72,7 +72,7 @@ const CHROME_MAX_VISIBLE: usize = 80;
 /// Research" is ten. Without this bound the rule ate 119 real phrases across 58
 /// pages of the frozen set. Counted with [`label_tokens`] so a spaceless script
 /// is measured in characters rather than reported as a single word.
-const CHROME_MAX_WORDS: usize = 4;
+pub(crate) const CHROME_MAX_WORDS: usize = 4;
 
 /// A nav entry looks the same in every language: a short line, usually a list
 /// item, that is almost entirely one link. `[Barron's](https://barrons.com)`
@@ -295,7 +295,7 @@ fn is_spaceless_script(c: char) -> bool {
 
 /// Length of a candidate menu label, in units comparable across scripts: a
 /// whitespace-separated word, or a single character of a spaceless script.
-fn label_tokens(s: &str) -> usize {
+pub(crate) fn label_tokens(s: &str) -> usize {
     let spaceless = s.chars().filter(|c| is_spaceless_script(*c)).count();
     let spaced = s
         .split_ascii_whitespace()

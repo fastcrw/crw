@@ -390,6 +390,7 @@ pub fn html_to_markdown_with(html: &str, normalize: bool) -> String {
     let md = match converter.html_to_tree(&html) {
         Ok(tree) => {
             flatten_deep_nesting(&tree);
+            inline_card_links(&tree);
             converter.tree_to_markdown(&tree)
         }
         Err(_) => String::new(),
@@ -455,6 +456,202 @@ fn hoist_grandchildren(parent: &Rc<Node>) {
         kept.push(child);
     }
     *parent.children.borrow_mut() = kept;
+}
+
+/// Most text a link may hold and still count as a card (see
+/// [`inline_card_links`]). A link around a whole article stays as it is.
+const CARD_LINK_MAX_CHARS: usize = 600;
+
+/// Elements htmd writes as blocks of their own.
+const CARD_BLOCK_TAGS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "legend",
+    "li",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "search",
+    "section",
+    "summary",
+    "ul",
+];
+
+/// A link around block content (a card: image, heading, summary, date) came
+/// out of htmd as several paragraphs inside `[...]`. A blank line ends a
+/// CommonMark paragraph, so that was no link at all: renderers showed the raw
+/// brackets and [`crate::md_links`] could not resolve its destination.
+///
+/// Each card link (see [`is_card_link`]) gets its block elements replaced by
+/// their children between two spaces, and `<br>`/`<hr>` by a space, so htmd
+/// writes the link on one line, and the link itself goes into a `<div>` so
+/// neighbouring cards stay on lines of their own. Every word stays; only the
+/// block markup inside the link goes. Iterative, like
+/// [`flatten_deep_nesting`]; the literal text of `<pre>` and `<textarea>` is
+/// not entered.
+fn inline_card_links(document: &Rc<Node>) {
+    let mut stack = vec![Rc::clone(document)];
+    while let Some(node) = stack.pop() {
+        if is_card_link(&node) {
+            unwrap_blocks(&node);
+            wrap_in_div(&node);
+            continue;
+        }
+        if matches!(element_tag(&node), Some("pre" | "textarea")) {
+            continue;
+        }
+        for child in node.children.borrow().iter() {
+            if matches!(child.data, NodeData::Element { .. }) {
+                stack.push(Rc::clone(child));
+            }
+        }
+    }
+}
+
+/// An HTML `<a href>` with a block element inside, no `<a>`, `<pre>` or
+/// `<table>` inside, and text longer than a menu label but at most
+/// [`CARD_LINK_MAX_CHARS`] non-space characters (a link around a whole
+/// article keeps its paragraphs).
+///
+/// A label-sized card (`TVs` / `120 products`) is left as it was: on one line
+/// it reads as a menu entry to [`crate::quality::strip_nav_lines`], which
+/// would drop a grid of them under `onlyMainContent`.
+fn is_card_link(node: &Rc<Node>) -> bool {
+    let NodeData::Element { name, attrs, .. } = &node.data else {
+        return false;
+    };
+    if name.local.as_ref() != "a"
+        || name.ns.as_ref() != "http://www.w3.org/1999/xhtml"
+        || !attrs
+            .borrow()
+            .iter()
+            .any(|a| a.name.local.as_ref() == "href")
+    {
+        return false;
+    }
+    // `text` reads the card as htmd will write it on one line: text nodes
+    // joined as they are (`19<sup>99</sup>` stays one token), a space at each
+    // block or `<br>` boundary.
+    let (mut chars, mut has_block, mut text) = (0usize, false, String::new());
+    let mut stack: Vec<Rc<Node>> = node.children.borrow().iter().rev().cloned().collect();
+    while let Some(next) = stack.pop() {
+        match &next.data {
+            NodeData::Text { contents } => {
+                let contents = contents.borrow();
+                chars += contents.chars().filter(|c| !c.is_whitespace()).count();
+                if chars > CARD_LINK_MAX_CHARS {
+                    return false;
+                }
+                text.push_str(&contents);
+            }
+            NodeData::Element { name, .. } => match name.local.as_ref() {
+                "a" | "pre" | "table" | "textarea" => return false,
+                "br" | "hr" => text.push(' '),
+                tag if CARD_BLOCK_TAGS.contains(&tag) => {
+                    has_block = true;
+                    text.push(' ');
+                    // A space after the block too, once its children are read.
+                    stack.push(space_node());
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        stack.extend(next.children.borrow().iter().rev().cloned());
+    }
+    has_block
+        && (chars > crate::quality::CHROME_MAX_VISIBLE
+            || crate::quality::label_tokens(&text) > crate::quality::CHROME_MAX_WORDS)
+}
+
+/// Put `link` alone in a new `<div>` at its place, so htmd starts and ends a
+/// block around it.
+fn wrap_in_div(link: &Rc<Node>) {
+    let Some(parent) = parent_of(link) else {
+        return;
+    };
+    let NodeData::Element { name, .. } = &link.data else {
+        return;
+    };
+    let mut div_name = name.clone();
+    div_name.local = "div".into();
+    let div = Node::new(NodeData::Element {
+        name: div_name,
+        attrs: std::cell::RefCell::new(Vec::new()),
+        template_contents: std::cell::RefCell::new(None),
+        mathml_annotation_xml_integration_point: false,
+    });
+    let mut siblings = parent.children.borrow_mut();
+    let Some(i) = siblings.iter().position(|c| Rc::ptr_eq(c, link)) else {
+        return;
+    };
+    siblings[i] = Rc::clone(&div);
+    div.parent.set(Some(Rc::downgrade(&parent)));
+    link.parent.set(Some(Rc::downgrade(&div)));
+    div.children.borrow_mut().push(Rc::clone(link));
+}
+
+fn unwrap_blocks(link: &Rc<Node>) {
+    let mut parents = vec![Rc::clone(link)];
+    while let Some(parent) = parents.pop() {
+        let old = std::mem::take(&mut *parent.children.borrow_mut());
+        let mut pending: Vec<Rc<Node>> = old.into_iter().rev().collect();
+        let mut kept = Vec::with_capacity(pending.len());
+        while let Some(child) = pending.pop() {
+            match element_tag(&child) {
+                Some("br" | "hr") => kept.push(space_node()),
+                Some(tag) if CARD_BLOCK_TAGS.contains(&tag) => {
+                    let grand = std::mem::take(&mut *child.children.borrow_mut());
+                    kept.push(space_node());
+                    pending.push(space_node());
+                    pending.extend(grand.into_iter().rev());
+                }
+                Some(_) => {
+                    parents.push(Rc::clone(&child));
+                    kept.push(child);
+                }
+                None => kept.push(child),
+            }
+        }
+        for child in &kept {
+            child.parent.set(Some(Rc::downgrade(&parent)));
+        }
+        *parent.children.borrow_mut() = kept;
+    }
+}
+
+fn space_node() -> Rc<Node> {
+    Node::new(NodeData::Text {
+        contents: std::cell::RefCell::new(" ".into()),
+    })
 }
 
 /// One markdown link or image.
@@ -1433,6 +1630,177 @@ mod tests {
         for html in [
             "<pre><div><p>a<br>b</p><p>c</p></div></pre>",
             "<pre><div><div><a href=\"/x\">one</a></div><div><a href=\"/y\">two</a></div></div></pre>",
+        ] {
+            assert_eq!(
+                html_to_markdown(html),
+                htmd::convert(html).unwrap(),
+                "{html}"
+            );
+        }
+    }
+
+    /// Inline links in `md` as (destination, text), read by a CommonMark parser.
+    fn parsed_links(md: &str) -> Vec<(String, String)> {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        let mut links = Vec::new();
+        let mut open: Option<(String, String)> = None;
+        for event in Parser::new(md) {
+            match event {
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    open = Some((dest_url.to_string(), String::new()));
+                }
+                Event::Text(t) | Event::Code(t) => {
+                    if let Some((_, text)) = open.as_mut() {
+                        text.push_str(&t);
+                        text.push(' ');
+                    }
+                }
+                Event::End(TagEnd::Link) => links.extend(open.take()),
+                _ => {}
+            }
+        }
+        links
+    }
+
+    const CARD: &str = r#"<a href="/blog/x"><img src="/c.webp" alt="Cover"><h3>Card title</h3><p>Card summary.</p><span>Dec 08, 2026</span></a>"#;
+
+    #[test]
+    fn card_link_text_is_one_line_and_one_link() {
+        let md = html_to_markdown(&format!("<p>Intro</p>{CARD}<p>Outro</p>"));
+        let line = md.lines().find(|l| l.contains("Card title")).unwrap();
+        assert!(
+            line.starts_with('[') && line.ends_with("](/blog/x)"),
+            "{md:?}"
+        );
+        let links = parsed_links(&md);
+        assert_eq!(links.len(), 1, "{md:?}");
+        assert_eq!(links[0].0, "/blog/x");
+        for word in ["Card title", "Card summary.", "Dec 08, 2026"] {
+            assert!(links[0].1.contains(word), "{word} not in link text: {md:?}");
+        }
+        assert!(!md.contains('#'), "heading marker left in the link: {md:?}");
+        for word in ["Intro", "Outro"] {
+            assert!(md.contains(word), "{md:?}");
+        }
+    }
+
+    #[test]
+    fn card_link_destination_is_made_absolute() {
+        let md = html_to_markdown(CARD);
+        let abs = crate::md_links::absolutize_markdown_links(&md, CARD, "https://example.com/blog")
+            .expect("the card link is resolved");
+        assert!(abs.contains("](https://example.com/blog/x)"), "{abs:?}");
+    }
+
+    #[test]
+    fn heading_only_link_drops_the_marker() {
+        let md =
+            html_to_markdown(r#"<a href="/x"><h3>How we cut onboarding to two minutes</h3></a>"#);
+        assert_eq!(md.trim(), "[How we cut onboarding to two minutes](/x)");
+    }
+
+    #[test]
+    fn card_link_keeps_its_title_and_image() {
+        let html = r#"<a href="/p" title="Open it"><img src="/i.png" alt="Pic"><div>Blue cotton shirt</div><div>Price 10 EUR today</div></a>"#;
+        let md = html_to_markdown(html);
+        assert_eq!(
+            md.trim(),
+            r#"[![Pic](/i.png) Blue cotton shirt Price 10 EUR today](/p "Open it")"#
+        );
+        assert_eq!(parsed_links(&md).len(), 1);
+    }
+
+    #[test]
+    fn one_line_links_match_htmd() {
+        for html in [
+            r#"<p>See <a href="/docs" title="The docs">the docs</a> now.</p>"#,
+            r#"<p><a href="https://example.com/a b"><img src="/i.png" alt="i"> Icon</a></p>"#,
+            r#"<p><a href="https://example.com">https://example.com</a></p>"#,
+            r#"<p><a href="/t" title="two&#10;lines">one line</a></p>"#,
+            r#"<div><a name="top"><h2>No href</h2><p>Body</p></a></div>"#,
+        ] {
+            assert_eq!(
+                html_to_markdown(html),
+                htmd::convert(html).unwrap(),
+                "{html}"
+            );
+        }
+    }
+
+    /// `<a>` inside an SVG inside `<a>` nests without limit in a parsed tree.
+    /// Each level is a multi-line link; walking each one again would double the
+    /// work per level.
+    #[test]
+    fn nested_links_through_svg_stay_linear() {
+        let html = format!(
+            "<html><body>{}<p>inner text</p>{}</body></html>",
+            "<a href=\"/x\"><p>a</p><svg><a href=\"/y\">".repeat(40),
+            "</a></svg></a>".repeat(40)
+        );
+        let started = std::time::Instant::now();
+        let md = html_to_markdown(&html);
+        assert!(md.contains("inner text"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn link_around_a_whole_article_keeps_its_paragraphs() {
+        let para = "word ".repeat(80);
+        let html = format!(r#"<a href="/a"><p>{para}</p><p>{para}</p></a>"#);
+        assert_eq!(html_to_markdown(&html), htmd::convert(&html).unwrap());
+    }
+
+    #[test]
+    fn neighbouring_cards_stay_on_their_own_lines() {
+        let card = |href: &str, title: &str| {
+            format!(r#"<a href="{href}"><h3>{title}</h3><p>A summary with a few words.</p></a>"#)
+        };
+        let html = format!(
+            "<div>{}{}</div>",
+            card("/a", "Alpha post title"),
+            card("/b", "Beta post title")
+        );
+        let md = html_to_markdown(&html);
+        let links = parsed_links(&md);
+        assert_eq!(links.len(), 2, "{md:?}");
+        let a = md.lines().find(|l| l.contains("Alpha")).unwrap();
+        assert!(!a.contains("Beta"), "{md:?}");
+    }
+
+    /// A grid of label-sized cards keeps htmd's output: on one line each would
+    /// read as a menu entry and be dropped under `onlyMainContent`.
+    #[test]
+    fn label_sized_cards_are_left_alone() {
+        let html = format!(
+            "<ul>{}</ul>",
+            r#"<li><a href="/c/tv"><h3>TVs</h3><span>120 products</span></a></li><li><a href="/tv"><h3>Smart TVs</h3><span>from 19<sup>99</sup></span></a></li>"#.repeat(4)
+        );
+        let md = html_to_markdown(&html);
+        assert!(md.contains("[### TVs"), "{md:?}");
+        assert!(!md.contains("[TVs 120 products]"), "{md:?}");
+        assert!(!md.contains("[Smart TVs from"), "{md:?}");
+    }
+
+    #[test]
+    fn links_inside_pre_and_br_links_keep_htmd_output() {
+        for html in [
+            r#"<pre><a href="/x">line one<br>line two</a></pre>"#,
+            r#"<pre><a href="/x"><div>let a = 1;</div><div>let b = 2;</div></a></pre>"#,
+            r#"<p><a href="/addr">Main Street 1<br>12345 Springfield</a></p>"#,
+        ] {
+            assert_eq!(
+                html_to_markdown(html),
+                htmd::convert(html).unwrap(),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn link_around_pre_or_table_keeps_htmd_output() {
+        for html in [
+            "<a href=\"/x\"><pre><code>let a = 1;\nlet b = 2;</code></pre></a>",
+            "<a href=\"/t\"><table><tr><th>A</th></tr><tr><td>1</td></tr></table></a>",
         ] {
             assert_eq!(
                 html_to_markdown(html),
