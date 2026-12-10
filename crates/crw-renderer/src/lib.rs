@@ -882,8 +882,15 @@ fn is_soft_block_status(status_code: u16) -> bool {
 /// generic bot wall escalates via `is_blocked`, and `is_thin_content` /
 /// `is_empty_2xx` are gated on 2xx so they never saw these codes at all.
 fn soft_block_warrants_js(status_code: u16, html: &str) -> bool {
-    is_soft_block_status(status_code)
-        && (!matches!(status_code, 404 | 410 | 500) || detector::warrants_browser_retry(html))
+    status_is_wall(status_code)
+        || (is_soft_block_status(status_code) && detector::warrants_browser_retry(html))
+}
+
+/// The soft-block codes where the status itself is the wall (see
+/// `soft_block_warrants_js`): every soft-block status but 404/410/500, whose
+/// reason is about the body.
+pub fn status_is_wall(status_code: u16) -> bool {
+    is_soft_block_status(status_code) && !matches!(status_code, 404 | 410 | 500)
 }
 
 /// Hard-block status set: egress-recoverable blocks only, NOT the softer
@@ -13986,6 +13993,11 @@ mod tests {
                 soft_block_warrants_js(code, INERT_404),
                 "{code} must keep escalating on an inert body"
             );
+            assert!(status_is_wall(code), "{code} is a wall status");
+        }
+        // Body-reason codes and non-soft codes are not walls.
+        for code in [200, 404, 410, 500, 502] {
+            assert!(!status_is_wall(code), "{code} is not a wall status");
         }
     }
 

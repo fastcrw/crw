@@ -1529,6 +1529,18 @@ async fn scrape_url_inner(
                 elapsed_ms = fetch_result.elapsed_ms,
                 "selector matched nothing on a settled render; answering the miss, not a timeout",
             );
+        } else if status_wall_explains_empty_render(
+            data.block.is_some(),
+            fetch_result.budget_settled,
+            fetch_result.status_code,
+        ) {
+            tracing::warn!(
+                url = %LogUrl(&req.url),
+                status = fetch_result.status_code,
+                elapsed_ms = fetch_result.elapsed_ms,
+                "origin refused with a wall status on a settled render; reporting it, not a timeout",
+            );
+            data.unclearable_wall = true;
         } else {
             tracing::warn!(
                 url = %LogUrl(&req.url),
@@ -1861,6 +1873,23 @@ fn selector_explains_empty_render(
     budget_settled
         && has_rendered_text
         && warnings.iter().any(|w| w == crw_extract::SELECTOR_NO_MATCH)
+}
+
+/// The empty markdown of a truncated render is the origin refusing us, not a
+/// page that ran out of time: the network had gone idle when the budget fired,
+/// and the tier that answered got a status that is itself the wall
+/// (`crw_renderer::status_is_wall`, e.g. 406). `wall_explains_empty_render`
+/// misses it because an empty body classifies as `structural_failure`, not as a
+/// vendor wall. A site whose WAF answers our egress with an empty 406 on every
+/// tier was reported as "Timeout after 58000ms" after 20 s, and the caller
+/// raised `timeout` and retried, which cannot help.
+///
+/// Reported as the wall it is (`unclearable_wall`): `http_error` on `/v1`,
+/// `Blocked` on `/v2`, an error slot in search enrichment, never billed, the
+/// same as the timeout it replaces. 404/410/500 are not wall statuses and keep
+/// the timeout; so does an unsettled render.
+fn status_wall_explains_empty_render(has_block: bool, budget_settled: bool, status: u16) -> bool {
+    has_block && budget_settled && crw_renderer::status_is_wall(status)
 }
 
 pub(crate) fn derive_target_warning(fetch_result: &FetchResult) -> Option<String> {
@@ -3758,6 +3787,23 @@ limited to access to our extensive developer APIs.</p>
             &[OutputFormat::RawHtml],
             None
         ));
+    }
+
+    #[test]
+    fn a_wall_status_on_a_settled_render_is_not_a_timeout() {
+        // Settled render, origin refused with a wall status: report the wall.
+        assert!(status_wall_explains_empty_render(true, true, 406));
+        assert!(status_wall_explains_empty_render(true, true, 403));
+        assert!(status_wall_explains_empty_render(true, true, 451));
+        // Unsettled: the page may still have been loading, keep the timeout.
+        assert!(!status_wall_explains_empty_render(true, false, 406));
+        // No block verdict: nothing says the body is a refusal.
+        assert!(!status_wall_explains_empty_render(false, true, 406));
+        // 404/410/500 are about the body, not a wall; a 200 is not a refusal.
+        assert!(!status_wall_explains_empty_render(true, true, 404));
+        assert!(!status_wall_explains_empty_render(true, true, 410));
+        assert!(!status_wall_explains_empty_render(true, true, 500));
+        assert!(!status_wall_explains_empty_render(true, true, 200));
     }
 
     #[test]
