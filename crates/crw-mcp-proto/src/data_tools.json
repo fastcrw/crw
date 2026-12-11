@@ -70,7 +70,7 @@
   {
     "name": "crw_get_data",
     "title": "Get structured data",
-    "description": "Returns one public data source's JSON (papers, packages, registries, music metadata) with its source and licence, for a provider, capability and options from crw_find_data.",
+    "description": "Returns one public data source's JSON (papers, packages, registries, music metadata) with its source and licence, for a provider, capability and options from crw_find_data. `data` is null when the source found nothing that matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,

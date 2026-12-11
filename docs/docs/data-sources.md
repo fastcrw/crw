@@ -14,7 +14,7 @@
 In cloud mode, `crw-mcp` and `crw mcp` add two tools to the usual nine:
 
 - `crw_find_data` searches the catalogue and returns, for each match, the `provider`, the `capability` and the options it takes (`requiredOptions`, `optionalOptions`).
-- `crw_get_data` calls one of them with an `options` object and returns the source's JSON in `data`, with `provenance` (source name, the URL called, licence, attribution, time).
+- `crw_get_data` calls one of them with an `options` object and returns the source's JSON in `data`, with `provenance` (source name, the URL called, licence, attribution, time). When the source found nothing that matches, `data` is `null`: a correct empty answer, not an error.
 
 ```json
 {
