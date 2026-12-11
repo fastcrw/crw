@@ -1090,9 +1090,18 @@ mod tests {
 
     /// Elements with their own htmd handler spend more stack per level than a
     /// `div`. At the cap each must still fit a 2 MiB thread, the size of a
-    /// tokio worker and blocking thread.
+    /// tokio worker and blocking thread, in the release build that ships.
+    /// Debug frames are about 3x larger, so a debug run gets twice the budget:
+    /// measured on macOS arm64 at the cap, the worst case needs about 780 KiB
+    /// in release and 2,070 KiB in debug, which a 2 MiB debug budget does not
+    /// hold. Removing or raising the cap still fails both.
     #[test]
     fn handler_elements_at_the_cap_fit_a_worker_stack() {
+        let stack = if cfg!(debug_assertions) {
+            4 << 20
+        } else {
+            2 << 20
+        };
         let cases = [
             ("<blockquote>", "</blockquote>"),
             ("<ul><li>", "</li></ul>"),
@@ -1110,7 +1119,7 @@ mod tests {
                 close.repeat(2_000)
             );
             let md = std::thread::Builder::new()
-                .stack_size(2 << 20)
+                .stack_size(stack)
                 .spawn(move || html_to_markdown(&html))
                 .unwrap()
                 .join()
