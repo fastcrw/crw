@@ -8,6 +8,16 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.55.1](https://github.com/fastcrw/crw/compare/v0.55.0...v0.55.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **connectors:** treat an upstream 204 as an empty answer ([1e61e00](https://github.com/fastcrw/crw/commit/1e61e00af174e5ffd9c0710dd1b85d1988fb00f7))
+* **crawl:** report a wall status on a settled empty render, not a timeout ([564a8c5](https://github.com/fastcrw/crw/commit/564a8c528f80b2a4564d50ac7b6b08bb355c0844))
+* **extract:** write card links as one markdown link ([ebe495f](https://github.com/fastcrw/crw/commit/ebe495fb96463f319fa611ef8198a19e03a4cbb2))
+* **renderer:** let selector-less pages leave the readiness poll ([39aaaf8](https://github.com/fastcrw/crw/commit/39aaaf8d40ea117aec56e7ce27f52f5b64d5dd49))
+
 ## [0.55.0](https://github.com/fastcrw/crw/compare/v0.54.1...v0.55.0) (2026-12-08)
 
 
