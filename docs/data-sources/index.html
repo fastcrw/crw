@@ -338,7 +338,7 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <p>In cloud mode, <code>crw-mcp</code> and <code>crw mcp</code> add two tools to the usual nine:</p>
 <ul>
 <li><code>crw_find_data</code> searches the catalogue and returns, for each match, the <code>provider</code>, the <code>capability</code> and the options it takes (<code>requiredOptions</code>, <code>optionalOptions</code>).</li>
-<li><code>crw_get_data</code> calls one of them with an <code>options</code> object and returns the source&#39;s JSON in <code>data</code>, with <code>provenance</code> (source name, the URL called, licence, attribution, time).</li>
+<li><code>crw_get_data</code> calls one of them with an <code>options</code> object and returns the source&#39;s JSON in <code>data</code>, with <code>provenance</code> (source name, the URL called, licence, attribution, time). When the source found nothing that matches, <code>data</code> is <code>null</code>: a correct empty answer, not an error.</li>
 </ul>
 <pre data-lang="json"><code class="language-json">{
   &quot;provider&quot;: &quot;fred&quot;,
