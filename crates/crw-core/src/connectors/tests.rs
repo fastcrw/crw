@@ -935,6 +935,19 @@ async fn connectors_exec_unusable_responses() {
 }
 
 #[tokio::test]
+async fn connectors_exec_no_content_is_an_empty_answer() {
+    let server = MockServer::start().await;
+    let ctx = local(&server, connector(&server, "openalex"), vec![]).await;
+    Mock::given(path("/up/works/none"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let out = get(&ctx, "openalex", json!({"id": "none"})).await.unwrap();
+    assert_eq!(out["data"], Value::Null);
+    assert!(out["provenance"]["upstreamUrl"].is_string());
+}
+
+#[tokio::test]
 async fn connectors_exec_upstream_error_body_is_not_passed_through() {
     let server = MockServer::start().await;
     let ctx = local(&server, connector(&server, "openalex"), vec![]).await;

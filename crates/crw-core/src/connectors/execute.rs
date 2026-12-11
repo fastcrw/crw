@@ -532,6 +532,11 @@ async fn attempt(
     if status >= 400 {
         return Err(Failure::Status(status));
     }
+    // A 204 is an answer, not a failure: the upstream found nothing (the DOL
+    // API answers a filter that matches no rows this way). As in execute.ts.
+    if status == 204 {
+        return Ok((Value::Null, final_url));
+    }
     let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
