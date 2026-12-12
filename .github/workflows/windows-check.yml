@@ -1,0 +1,46 @@
+name: Windows check
+
+# PR CI builds only Linux, so a Windows-only break reached main unseen and
+# failed the release instead (v0.55.2: a `console` bump dropped the
+# `Win32_Security` windows-sys feature that crw-renderer only had through
+# feature unification). This type-checks the exact packages the release
+# ships for Windows, on the PRs that can change what they compile against.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - .github/workflows/windows-check.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-check:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo registry & build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Same package set and target as the release.yml Windows build.
+      - name: cargo check (release package set)
+        run: cargo check -p crw-mcp -p crw-cli -p crw-server --target x86_64-pc-windows-msvc
