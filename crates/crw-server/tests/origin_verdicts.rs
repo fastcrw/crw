@@ -1,7 +1,7 @@
 //! Two origin-side failures through the real router, each of which used to
 //! leave as the wrong class: a redirect loop (a 502 `http_error`, as if our
-//! gateway failed) and an Imperva stub no browser got past (a 504 `timeout`,
-//! telling the caller to raise a budget that cannot help). Only the browser
+//! gateway failed) and an Imperva block page no browser got past (a 504
+//! `timeout`, telling the caller to raise a budget that cannot help). Only the browser
 //! tier is stubbed.
 
 use std::sync::Arc;
@@ -23,9 +23,14 @@ const INCAPSULA_STUB: &str = "<html>\n<head>\n<META NAME=\"robots\" CONTENT=\"no
     <script src=\"/_Incapsula_Resource?SWJIYLWA=5074a744e2e3d891814e9a2dace20bd4\">\n\
     </script>\n<body>\n</body></html>";
 
+/// What the browsers serialize on the live site: Imperva's own block page.
+const INCAPSULA_BLOCK_DOM: &str = "<html><head></head><body><iframe id=\"main-iframe\" \
+    src=\"/_Incapsula_Resource?CWUDNSAI=24&incident_id=575000300123456789\">Request unsuccessful. \
+    Incapsula incident ID: 575000300123456789-123456789012345678</iframe></body></html>";
+
 /// The real router over a real HTTP tier, plus browser tiers that hand back a
-/// budget-cut blank snapshot when `blank_browser` is set.
-fn app(blank_browser: bool) -> TestServer {
+/// budget-cut snapshot of Imperva's block page when `walled_browser` is set.
+fn app(walled_browser: bool) -> TestServer {
     // SAFETY: every test in this file sets the same value before any request.
     unsafe {
         std::env::set_var("CRW_ALLOW_LOOPBACK_FOR_TESTS", "1");
@@ -40,12 +45,12 @@ fn app(blank_browser: bool) -> TestServer {
     cfg.chrome_hedge = false;
     let mut renderer = FallbackRenderer::new(&cfg, "crw-test", None, &StealthConfig::default())
         .expect("renderer builds");
-    if blank_browser {
+    if walled_browser {
         let tier = |name: &'static str| {
             Arc::new(StaticTier {
                 name,
                 status_code: 200,
-                html: "<html><head></head><body></body></html>".to_string(),
+                html: INCAPSULA_BLOCK_DOM.to_string(),
                 truncated: true,
                 budget_settled: false,
             }) as Arc<dyn PageFetcher>
@@ -87,7 +92,7 @@ async fn a_redirect_loop_is_a_422_target_unreachable_not_a_502() {
 }
 
 #[tokio::test]
-async fn an_imperva_stub_is_a_200_anti_bot_block_not_a_504_timeout() {
+async fn an_imperva_block_page_is_a_200_anti_bot_block_not_a_504_timeout() {
     let origin = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/"))

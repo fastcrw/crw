@@ -721,38 +721,6 @@ fn redirect_loop_is_target_unreachable(url: &str, e: CrwError) -> CrwError {
     e
 }
 
-/// A fingerprint-vendor stub only the plain HTTP tier got to read, and a
-/// browser that came back with nothing.
-///
-/// Imperva answers a plain GET with a ~200 byte stub whose only content is its
-/// `/_Incapsula_Resource` script (www.apa.org). The browser tiers run that
-/// script but never get past it, so their budget-cut snapshot is a blank DOM,
-/// which is what the ladder hands back. The vendor marker lived only in the
-/// HTTP body, so the blank snapshot extracted to nothing and `crw_crawl` read
-/// it as a page that ran out of time: a 504 `timeout` telling the caller to
-/// raise `timeout`, for a wall no timeout clears.
-///
-/// Carry the HTTP tier's finding on the result as the verdict `crw_crawl`
-/// already reads for a wall. Narrow on purpose: only a truncated render with no
-/// visible text at all, so a browser that did produce content, or any result
-/// that carries its own verdict, is left untouched.
-fn carry_http_vendor_wall(js: &mut FetchResult, http: &FetchResult) {
-    if js.block.is_some() || !js.truncated || html_body_text_len(&js.html) > 0 {
-        return;
-    }
-    let Some(vendor) = detector::looks_like_vendor_block(&http.html)
-        .filter(|v| is_non_cf_vendor_wall(Some(v), crw_extract::antibot::AntibotSignal::None))
-    else {
-        return;
-    };
-    js.block = Some(crw_core::types::BlockOutcome {
-        vendor: vendor.to_string(),
-        reason: format!(
-            "{vendor} challenge page on the plain request; no browser tier got past it"
-        ),
-    });
-}
-
 /// A ladder result that is nothing but a wall loses to a usable fallback body.
 ///
 /// While the wall verdict was an error this preference was automatic: the ladder
@@ -3618,10 +3586,7 @@ impl FallbackRenderer {
                     let js_outcome =
                         demote_wall_to_ladder_failure(js_outcome, &result, !is_hard_pinned);
                     match js_outcome {
-                        Ok(mut js_result) => {
-                            carry_http_vendor_wall(&mut js_result, &result);
-                            Ok(js_result)
-                        }
+                        Ok(js_result) => Ok(js_result),
                         Err(e)
                             if is_hard_pinned
                                 || detector::looks_like_generic_bot_wall(
