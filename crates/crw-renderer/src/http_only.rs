@@ -234,7 +234,8 @@ fn is_connection_failure(e: &reqwest::Error) -> bool {
 ///   301 to `www.example.com2026/...`);
 /// - a non-HTTP scheme ("Only http/https URLs are allowed"; seen on prod: a 302
 ///   to `mailto:`). As an `HttpError` the ladder handed it on to chrome, which
-///   aborts the navigation (`net::ERR_ABORTED`), and the caller got a 502.
+///   aborts the navigation (`net::ERR_ABORTED`), and the caller got a 502;
+/// - a redirect loop ("too many redirects": the policy's 10-hop cap).
 ///
 /// An SSRF refusal ("Access to 10.0.0.1 is not allowed") never reaches here:
 /// it is a typed `DestinationRefused`, mapped by [`destination_refused`]. The matched text is owned by `url_safety.rs`;
@@ -252,6 +253,10 @@ pub(crate) fn destination_refused(url: &str) -> CrwError {
     ))
 }
 
+/// Why a chain that never settles is the target's doing. Shared with the
+/// browser tier's `ERR_TOO_MANY_REDIRECTS` verdict in `lib.rs`.
+pub(crate) const REDIRECT_LOOP: &str = "it redirects in a loop";
+
 fn dead_redirect_reason(e: &reqwest::Error) -> Option<&'static str> {
     if !e.is_redirect() {
         return None;
@@ -264,6 +269,10 @@ fn dead_redirect_reason(e: &reqwest::Error) -> Option<&'static str> {
         }
         if text.contains("Only http/https URLs are allowed") {
             return Some("it redirects to a non-HTTP URL");
+        }
+        // The loop cap of `safe_redirect_policy` (reqwest's own limit reads the same).
+        if text.contains("too many redirects") {
+            return Some(REDIRECT_LOOP);
         }
         src = std::error::Error::source(s);
     }
@@ -3539,6 +3548,34 @@ mod tests {
             res.is_err(),
             "an infinite redirect loop must not hang or succeed"
         );
+    }
+
+    /// A redirect loop is the origin's answer, not our gateway failing: the
+    /// same 422 a dead redirect host gets, not a 502 `http_error`.
+    #[tokio::test]
+    // Holds ENV_LOCK across awaits on purpose: the guard serialises these
+    // tests against each other while they mutate a process-wide env var.
+    #[allow(clippy::await_holding_lock)]
+    async fn redirect_loop_is_target_unreachable() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("CRW_ALLOW_LOOPBACK_FOR_TESTS", "1") };
+        let base = spawn_router(redirect_router()).await;
+        let fetcher = HttpFetcher::new("crw-test", None, false);
+        let res = fetcher
+            .fetch(
+                &format!("{base}/loop"),
+                &HashMap::new(),
+                None,
+                Deadline::from_request_ms(5_000),
+            )
+            .await;
+        unsafe { std::env::remove_var("CRW_ALLOW_LOOPBACK_FOR_TESTS") };
+        match res.expect_err("an infinite redirect loop cannot succeed") {
+            CrwError::TargetUnreachable(m) => {
+                assert!(m.contains("redirects in a loop"), "got: {m}")
+            }
+            other => panic!("expected TargetUnreachable, got {other:?}"),
+        }
     }
 
     #[tokio::test]
