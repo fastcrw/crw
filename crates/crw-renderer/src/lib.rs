@@ -705,6 +705,22 @@ fn is_origin_navigation_failure(e: &CrwError) -> bool {
     }
 }
 
+/// A browser that gave up on a redirect loop (`net::ERR_TOO_MANY_REDIRECTS`)
+/// is reporting the origin, exactly as the HTTP tier does for the same loop
+/// (`http_only::REDIRECT_LOOP`): `TargetUnreachable` (422), not a 500
+/// `renderer_error`. Applied once at the ladder tail so a pinned renderer, which
+/// has no HTTP finding to defer to, gets the same answer as the auto ladder.
+fn redirect_loop_is_target_unreachable(url: &str, e: CrwError) -> CrwError {
+    if attempts::navigation_error_code(&e) == Some("ERR_TOO_MANY_REDIRECTS") {
+        return CrwError::TargetUnreachable(format!(
+            "Could not reach {}: {}",
+            crw_core::log_url::url_for_error(url),
+            http_only::REDIRECT_LOOP
+        ));
+    }
+    e
+}
+
 /// A ladder result that is nothing but a wall loses to a usable fallback body.
 ///
 /// While the wall verdict was an error this preference was automatic: the ladder
@@ -6087,8 +6103,12 @@ impl FallbackRenderer {
             }
             Ok(result)
         } else {
-            Err(last_error
-                .unwrap_or_else(|| CrwError::RendererError("No JS renderer available".to_string())))
+            Err(redirect_loop_is_target_unreachable(
+                url,
+                last_error.unwrap_or_else(|| {
+                    CrwError::RendererError("No JS renderer available".to_string())
+                }),
+            ))
         }
     }
 
@@ -7444,6 +7464,42 @@ mod tests {
             "a dead origin that hangs the browser must surface as TargetUnreachable \
              (422, refunded), not Timeout (504, billed); got {err:?}"
         );
+    }
+
+    /// A page that redirects to itself is the origin's doing, in the browser as
+    /// in plain HTTP. With a pinned browser (no HTTP body to fall back to) the
+    /// chrome error used to leave as a 500 `renderer_error`; it is the same 422
+    /// a dead redirect host gets.
+    #[tokio::test]
+    async fn a_browser_redirect_loop_is_target_unreachable() {
+        let js = Arc::new(MockFetcher {
+            name: "chrome",
+            behavior: MockBehavior::Err("Navigation failed: net::ERR_TOO_MANY_REDIRECTS".into()),
+        });
+        let mut r = make_renderer_with_mocks(vec![js]);
+        r.http = Arc::new(MockFetcher {
+            name: "http",
+            behavior: MockBehavior::Ok(rich_html("HTTP-OK")),
+        });
+
+        let err = r
+            .fetch(
+                "https://loop.example/",
+                &HashMap::new(),
+                Some(true), // render_js: on
+                None,
+                Some("chrome"), // hard pin: no HTTP body to fall back to
+                tdl(),
+            )
+            .await
+            .expect_err("the browser cannot load a redirect loop");
+
+        match err {
+            CrwError::TargetUnreachable(m) => {
+                assert!(m.contains("redirects in a loop"), "got: {m}")
+            }
+            other => panic!("expected TargetUnreachable, got {other:?}"),
+        }
     }
 
     /// An HTTP tier whose origin answered with a body that is not a web page.

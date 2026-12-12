@@ -637,6 +637,10 @@ async fn scrape_url_inner(
     // Content type of the body `data` was extracted from. An accepted escalation
     // replaces it below; `fetch_result.content_type` keeps the discarded tier's.
     let mut body_content_type = fetch_result.content_type.clone();
+    // The wall the JS escalation below was condemned with, kept for the
+    // empty-render decision at the end: that escalation is the only place a
+    // browser answered the page again after the thin first body.
+    let mut escalation_wall: Option<BlockOutcome> = None;
     let mut data = if let Some(bytes) = pdf_bytes {
         let source = crate::pdf::PdfSource {
             source_url: fetch_result.url.clone(),
@@ -916,6 +920,21 @@ async fn scrape_url_inner(
                     });
                 match escalation {
                     Ok(mut js_fetch) => {
+                        // A browser that rendered a vendor's block page is the
+                        // same verdict as a condemned ladder, whether or not the
+                        // page below is taken: it is what a thin, truncated
+                        // first body is explained by at the end. Cloudflare has
+                        // its own recovery path and is not carried.
+                        if escalation_wall.is_none()
+                            && let Some(vendor) =
+                                crw_renderer::detector::looks_like_vendor_block(&js_fetch.html)
+                                    .filter(|v| *v != "cloudflare")
+                        {
+                            escalation_wall = Some(BlockOutcome {
+                                vendor: vendor.to_string(),
+                                reason: format!("{vendor} block page on the browser escalation"),
+                            });
+                        }
                         // Accept JS result even if status >= 400, as long as it produced
                         // real content. Anti-bot/UA-detection sites frequently return a
                         // 4xx code while still serving the actual page body — the status
@@ -1505,9 +1524,15 @@ async fn scrape_url_inner(
     // content, so nothing downstream may spend model calls on it.
     let mut empty_document = false;
     if is_empty_truncated_render(data.truncated, &req.formats, data.markdown.as_deref()) {
+        // The thin first body was kept because the escalation found a wall, so
+        // the wall is the answer when nothing else names one.
+        let escalation_walled = escalation_wall.is_some();
+        if data.block.is_none() {
+            data.block = escalation_wall.take();
+        }
         if wall_explains_empty_render(
             data.block.as_ref(),
-            fetch_result.block.is_some(),
+            fetch_result.block.is_some() || escalation_walled,
             fetch_result.status_code,
         ) {
             // Nothing came back because the site answered with a wall, not

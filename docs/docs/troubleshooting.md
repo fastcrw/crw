@@ -132,6 +132,7 @@ print(result["markdown"][:300])
 
 - The hostname does not resolve (typo, private DNS, or the domain is down).
 - The host refuses connections on port 80/443 (firewall, no HTTP server).
+- The page redirects in a loop (`it redirects in a loop`): the origin keeps sending the client to a URL that sends it back. Fix the redirect on the site, or check whether it depends on a login or cookie you did not send.
 - The URL targets a private/reserved IP that the URL safety validator blocks (e.g., `localhost`, `10.x.x.x`, `192.168.x.x`).
 
 **Fix:**
@@ -414,7 +415,7 @@ if data["balance"] < 100:
 |---|---|---|
 | `invalid_request` | 400 | Bad JSON, bad URL, missing required field |
 | `invalid_url` | — | Reserved — not emitted in practice; invalid URLs are returned as `invalid_request` (HTTP 400) by all server routes |
-| `target_unreachable` | 422 | DNS failure, connection refused, host down |
+| `target_unreachable` | 422 | DNS failure, connection refused, host down, or a page that redirects in a loop (a redirect chain that never settles, which neither plain HTTP nor a browser can load) |
 | `extraction_error` | 422 | LLM extraction failed or CSS/XPath selector invalid |
 | `unsupported_content_type` | 422 | The origin answered with a body that is neither a web page nor a PDF (an office document, an image, an archive). Not retryable: no renderer turns one into a page |
 | `response_too_large` | 422 | The origin's body is over the 50 MB response cap, most often a very large PDF. Not retryable: the same document is too large on every attempt |
@@ -426,7 +427,7 @@ if data["balance"] < 100:
 | `llm_not_available` | 402 | Cloud only: managed-LLM feature requested on the FREE plan |
 | `search_disabled` | 503 | `/v1/search` called with no search backend configured |
 | `not_found` | 404 | Unknown endpoint or crawl job ID does not exist |
-| `anti_bot` | 200 | Anti-bot wall detected and no renderer tier could clear it. In the default auto mode, a generic wall on a URL whose path names a PDF, which no browser tier can render, is answered this way under any 4xx status or any 5xx other than a CDN origin error (520 to 527, which is `target_unreachable`). Always `success: false`, and the page body is cleared. Detect via `errorCode: "anti_bot"`, never via the HTTP status: the request reached the target and the target refused it, so this is not a gateway failure and is never billed |
+| `anti_bot` | 200 | Anti-bot wall detected and no renderer tier could clear it. This includes a vendor block page (Imperva/Incapsula) that the browser tiers rendered but the budget ran out before the answer settled: that is a block, not a `timeout`. In the default auto mode, a generic wall on a URL whose path names a PDF, which no browser tier can render, is answered this way under any 4xx status or any 5xx other than a CDN origin error (520 to 527, which is `target_unreachable`). Always `success: false`, and the page body is cleared. Detect via `errorCode: "anti_bot"`, never via the HTTP status: the request reached the target and the target refused it, so this is not a gateway failure and is never billed |
 | `renderer_error` | 500 | CDP browser internal error |
 | `internal_error` | 500 | Unexpected engine failure |
 

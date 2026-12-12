@@ -23,6 +23,10 @@ updates:
       # with a scrape benchmark gate, not a bump; drop this entry with it.
       - dependency-name: "htmd"
         versions: [">=0.7.0"]
+      # htmd hands our element handlers its own markup5ever_rcdom Node, so a
+      # direct bump gives crw-extract a second, incompatible Node type (PR #785,
+      # 0.38 -> 0.40.1: E0308 in markdown.rs). It moves with htmd, never alone.
+      - dependency-name: "markup5ever_rcdom"
 
   - package-ecosystem: "github-actions"
     directory: "/"
