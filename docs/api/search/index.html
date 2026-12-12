@@ -490,13 +490,13 @@ those four fields as siblings inside `data`. Portable clients should read
 <td><code>includeDomains</code></td>
 <td>string[]</td>
 <td>none</td>
-<td>Only results on these domains or their subdomains, at most 10. Hostnames; <code>https://www.example.com/docs</code> is read as <code>example.com</code>. Wildcards are refused.</td>
+<td>Only results under these entries, at most 10. Each is a domain, which takes its subdomains too (<code>example.com</code>), a domain with a path prefix (<code>linkedin.com/in</code> takes <code>/in</code> and <code>/in/...</code>, never <code>/insights</code>), or a suffix with its leading dot (<code>.gov</code>, <code>.co.uk</code>). <code>*.example.com</code> reads as <code>example.com</code>; a full URL keeps its path, so <code>https://www.example.com/docs</code> means <code>example.com/docs</code>.</td>
 </tr>
 <tr>
 <td><code>excludeDomains</code></td>
 <td>string[]</td>
 <td>none</td>
-<td>Never results on these domains or their subdomains, at most 10. A domain may not be in both lists, but a subdomain of an included domain may be excluded (<code>example.com</code> plus <code>blog.example.com</code>).</td>
+<td>Never results under these entries, at most 10, in the same forms. An include entry wholly inside an exclude entry is refused, but a subdomain or a path of an included domain may be excluded (<code>example.com</code> plus <code>blog.example.com</code> or <code>example.com/jobs</code>).</td>
 </tr>
 <tr>
 <td><code>scrapeOptions</code></td>
