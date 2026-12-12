@@ -17,4 +17,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # Validates that emitted `structuredContent` conforms to the declared
 # `outputSchema` (issue #89). Pinned to the same 0.28 line crw-extract uses.
-jsonschema = { version = "0.64", default-features = false, features = ["idna"] }
+jsonschema = { version = "0.65", default-features = false, features = ["idna"] }
