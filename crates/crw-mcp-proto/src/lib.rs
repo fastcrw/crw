@@ -503,7 +503,7 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                     "type": "array",
                     "items": { "type": "string" },
                     "maxItems": 10,
-                    "description": "Only results from these domains"
+                    "description": "Only results from these domains, paths or .suffixes"
                 },
                 "excludeDomains": {
                     "type": "array",

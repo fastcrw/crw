@@ -684,7 +684,7 @@
               "type": "string"
             },
             "maxItems": 10,
-            "description": "Only results on these domains or their subdomains. Hostnames; `https://www.example.com/docs` is read as `example.com`."
+            "description": "Only results under these entries: a domain (and its subdomains), a domain with a path prefix (`linkedin.com/in`), or a suffix (`.gov`). `*.example.com` reads as `example.com`; a full URL keeps its path."
           },
           "excludeDomains": {
             "type": "array",
@@ -692,7 +692,7 @@
               "type": "string"
             },
             "maxItems": 10,
-            "description": "Never results on these domains or their subdomains. A domain may not be in both lists; a subdomain of an included domain may be excluded."
+            "description": "Never results under these entries, in the same forms. An include entry wholly inside an exclude entry is refused; a subdomain or a path of an included domain may be excluded."
           }
         }
       },
