@@ -8,6 +8,13 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.55.4](https://github.com/fastcrw/crw/compare/v0.55.3...v0.55.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **crawl:** answer an empty origin as no content, not a timeout ([4017c18](https://github.com/fastcrw/crw/commit/4017c18f1d80b6c814bb895df5ad8e2dbca49f42))
+
 ## [0.55.3](https://github.com/fastcrw/crw/compare/v0.55.2...v0.55.3) (2026-12-12)
 
 
