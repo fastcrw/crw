@@ -42,7 +42,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
-jsonschema = { version = "0.64", default-features = false, features = ["idna"] }
+jsonschema = { version = "0.65", default-features = false, features = ["idna"] }
 sxd-xpath = "0.4"
 sxd-document = "0.3"
 sxd_html = "0.1"
