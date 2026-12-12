@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.55.3](https://github.com/fastcrw/crw/compare/v0.55.2...v0.55.3) (2026-12-12)
+
+
+### Bug Fixes
+
+* **renderer:** enable the windows-sys feature CreateJobObjectW needs ([40a496d](https://github.com/fastcrw/crw/commit/40a496de107d9a98931bc2fe645f147be92a3890))
+
 ## [0.55.2](https://github.com/fastcrw/crw/compare/v0.55.1...v0.55.2) (2026-12-12)
 
 
