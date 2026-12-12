@@ -2,6 +2,18 @@
 
 All notable changes to CRW are documented here.
 
+## [0.56.0](https://github.com/fastcrw/crw/compare/v0.55.4...v0.56.0) (2026-12-12)
+
+
+### Features
+
+* **search:** accept paths, wildcards and suffixes in domain filters ([eb70d7b](https://github.com/fastcrw/crw/commit/eb70d7b4079175d3158118208f87efd3503536b2))
+
+
+### Bug Fixes
+
+* **extract:** drop skip-navigation links under onlyMainContent ([79216c6](https://github.com/fastcrw/crw/commit/79216c6323581475965b3ec5fbb4bbf5d1a180df))
+
 ## [0.55.4](https://github.com/fastcrw/crw/compare/v0.55.3...v0.55.4) (2026-12-12)
 
 
