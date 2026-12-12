@@ -1,9 +1,7 @@
-//! An Imperva/Incapsula stub (a few hundred bytes whose only content is the
-//! `/_Incapsula_Resource` script) that no browser tier gets past used to end as
-//! `Timeout(<request budget>)`: the browsers' partial snapshots were blank, the
-//! blank snapshot was the body the scrape ended with, and the vendor marker
-//! only the plain HTTP tier had seen was gone. Nothing about it is slow, so it
-//! is answered as the block it is.
+//! www.apa.org (Imperva/Incapsula): every tier renders the vendor's block page,
+//! the scrape escalates to chrome, the page is condemned again, and the kept thin
+//! first body used to end as `Timeout(<request budget>)`. Nothing about it is slow,
+//! so it is answered as the block it is.
 
 use std::sync::Arc;
 
@@ -82,10 +80,17 @@ async fn scrape(renderer: &Arc<FallbackRenderer>, url: String) -> CrwResult<Scra
     .await
 }
 
+/// What the browsers serialize on the live site: not a blank DOM but Imperva's
+/// own block page, whose visible text names the vendor. Every tier condemns it,
+/// and so does the chrome escalation the scrape runs after the thin first answer.
+const INCAPSULA_BLOCK_DOM: &str = "<html><head></head><body><iframe id=\"main-iframe\" \
+    src=\"/_Incapsula_Resource?CWUDNSAI=24&incident_id=575000300123456789\">Request unsuccessful. \
+    Incapsula incident ID: 575000300123456789-123456789012345678</iframe></body></html>";
+
 #[tokio::test]
-async fn an_imperva_stub_the_browsers_could_not_pass_is_a_block_not_a_timeout() {
+async fn an_imperva_block_page_the_escalation_condemns_is_a_block_not_a_timeout() {
     let server = origin(INCAPSULA_STUB).await;
-    let data = scrape(&renderer(BLANK_DOM), format!("{}/", server.uri()))
+    let data = scrape(&renderer(INCAPSULA_BLOCK_DOM), format!("{}/", server.uri()))
         .await
         .unwrap_or_else(|e| panic!("answered as a blocked page, not an error: {e:?}"));
     let block = data.block.as_ref().expect("a verdict is stamped");
