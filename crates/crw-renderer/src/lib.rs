@@ -705,6 +705,54 @@ fn is_origin_navigation_failure(e: &CrwError) -> bool {
     }
 }
 
+/// A browser that gave up on a redirect loop (`net::ERR_TOO_MANY_REDIRECTS`)
+/// is reporting the origin, exactly as the HTTP tier does for the same loop
+/// (`http_only::REDIRECT_LOOP`): `TargetUnreachable` (422), not a 500
+/// `renderer_error`. Applied once at the ladder tail so a pinned renderer, which
+/// has no HTTP finding to defer to, gets the same answer as the auto ladder.
+fn redirect_loop_is_target_unreachable(url: &str, e: CrwError) -> CrwError {
+    if attempts::navigation_error_code(&e) == Some("ERR_TOO_MANY_REDIRECTS") {
+        return CrwError::TargetUnreachable(format!(
+            "Could not reach {}: {}",
+            crw_core::log_url::url_for_error(url),
+            http_only::REDIRECT_LOOP
+        ));
+    }
+    e
+}
+
+/// A fingerprint-vendor stub only the plain HTTP tier got to read, and a
+/// browser that came back with nothing.
+///
+/// Imperva answers a plain GET with a ~200 byte stub whose only content is its
+/// `/_Incapsula_Resource` script (www.apa.org). The browser tiers run that
+/// script but never get past it, so their budget-cut snapshot is a blank DOM,
+/// which is what the ladder hands back. The vendor marker lived only in the
+/// HTTP body, so the blank snapshot extracted to nothing and `crw_crawl` read
+/// it as a page that ran out of time: a 504 `timeout` telling the caller to
+/// raise `timeout`, for a wall no timeout clears.
+///
+/// Carry the HTTP tier's finding on the result as the verdict `crw_crawl`
+/// already reads for a wall. Narrow on purpose: only a truncated render with no
+/// visible text at all, so a browser that did produce content, or any result
+/// that carries its own verdict, is left untouched.
+fn carry_http_vendor_wall(js: &mut FetchResult, http: &FetchResult) {
+    if js.block.is_some() || !js.truncated || html_body_text_len(&js.html) > 0 {
+        return;
+    }
+    let Some(vendor) = detector::looks_like_vendor_block(&http.html)
+        .filter(|v| is_non_cf_vendor_wall(Some(v), crw_extract::antibot::AntibotSignal::None))
+    else {
+        return;
+    };
+    js.block = Some(crw_core::types::BlockOutcome {
+        vendor: vendor.to_string(),
+        reason: format!(
+            "{vendor} challenge page on the plain request; no browser tier got past it"
+        ),
+    });
+}
+
 /// A ladder result that is nothing but a wall loses to a usable fallback body.
 ///
 /// While the wall verdict was an error this preference was automatic: the ladder
@@ -3570,7 +3618,10 @@ impl FallbackRenderer {
                     let js_outcome =
                         demote_wall_to_ladder_failure(js_outcome, &result, !is_hard_pinned);
                     match js_outcome {
-                        Ok(js_result) => Ok(js_result),
+                        Ok(mut js_result) => {
+                            carry_http_vendor_wall(&mut js_result, &result);
+                            Ok(js_result)
+                        }
                         Err(e)
                             if is_hard_pinned
                                 || detector::looks_like_generic_bot_wall(
@@ -6087,8 +6138,12 @@ impl FallbackRenderer {
             }
             Ok(result)
         } else {
-            Err(last_error
-                .unwrap_or_else(|| CrwError::RendererError("No JS renderer available".to_string())))
+            Err(redirect_loop_is_target_unreachable(
+                url,
+                last_error.unwrap_or_else(|| {
+                    CrwError::RendererError("No JS renderer available".to_string())
+                }),
+            ))
         }
     }
 
@@ -7444,6 +7499,42 @@ mod tests {
             "a dead origin that hangs the browser must surface as TargetUnreachable \
              (422, refunded), not Timeout (504, billed); got {err:?}"
         );
+    }
+
+    /// A page that redirects to itself is the origin's doing, in the browser as
+    /// in plain HTTP. With a pinned browser (no HTTP body to fall back to) the
+    /// chrome error used to leave as a 500 `renderer_error`; it is the same 422
+    /// a dead redirect host gets.
+    #[tokio::test]
+    async fn a_browser_redirect_loop_is_target_unreachable() {
+        let js = Arc::new(MockFetcher {
+            name: "chrome",
+            behavior: MockBehavior::Err("Navigation failed: net::ERR_TOO_MANY_REDIRECTS".into()),
+        });
+        let mut r = make_renderer_with_mocks(vec![js]);
+        r.http = Arc::new(MockFetcher {
+            name: "http",
+            behavior: MockBehavior::Ok(rich_html("HTTP-OK")),
+        });
+
+        let err = r
+            .fetch(
+                "https://loop.example/",
+                &HashMap::new(),
+                Some(true), // render_js: on
+                None,
+                Some("chrome"), // hard pin: no HTTP body to fall back to
+                tdl(),
+            )
+            .await
+            .expect_err("the browser cannot load a redirect loop");
+
+        match err {
+            CrwError::TargetUnreachable(m) => {
+                assert!(m.contains("redirects in a loop"), "got: {m}")
+            }
+            other => panic!("expected TargetUnreachable, got {other:?}"),
+        }
     }
 
     /// An HTTP tier whose origin answered with a body that is not a web page.
