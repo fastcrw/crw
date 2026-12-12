@@ -3,7 +3,7 @@ use crw_core::config::{BUILTIN_UA_POOL, ExtractionConfig, LlmConfig};
 use crw_core::error::CrwResult;
 use crw_core::log_url::{LogErr, LogUrl};
 use crw_core::types::{
-    BlockOutcome, ChangeTrackingMode, FetchResult, OutputFormat, RequestedRenderer,
+    BlockOutcome, ChangeTrackingMode, FetchResult, OutputFormat, RenderAttempt, RequestedRenderer,
     STRUCTURAL_FAILURE_VENDOR, ScrapeData, ScrapeRequest, resolve_pinned_renderer,
     resolve_render_js,
 };
@@ -1501,6 +1501,9 @@ async fn scrape_url_inner(
         )));
     }
 
+    // Set when the origin served an empty document (see the branch below): no
+    // content, so nothing downstream may spend model calls on it.
+    let mut empty_document = false;
     if is_empty_truncated_render(data.truncated, &req.formats, data.markdown.as_deref()) {
         if wall_explains_empty_render(
             data.block.as_ref(),
@@ -1541,6 +1544,23 @@ async fn scrape_url_inner(
                 "origin refused with a wall status on a settled render; reporting it, not a timeout",
             );
             data.unclearable_wall = true;
+        } else if let Some(status) = origin_served_empty_document(
+            &crw_renderer::attempts::REQUEST_RENDER_ATTEMPTS
+                .try_with(|r| r.snapshot())
+                .unwrap_or_default(),
+            &fetch_result.html,
+        ) {
+            tracing::warn!(
+                url = %LogUrl(&req.url),
+                status,
+                elapsed_ms = fetch_result.elapsed_ms,
+                "origin served an empty document to every tier; reporting no content, not a timeout",
+            );
+            data.block = Some(BlockOutcome {
+                vendor: STRUCTURAL_FAILURE_VENDOR.to_string(),
+                reason: format!("the page returned an empty document: HTTP {status} with no body"),
+            });
+            empty_document = true;
         } else {
             tracing::warn!(
                 url = %LogUrl(&req.url),
@@ -1580,7 +1600,12 @@ async fn scrape_url_inner(
     // Keyed on `unclearable_wall`, not on `block`: a 4xx page `classify_block`
     // labelled is still a billed `success:true` document on `/v2`, and it has
     // always had its change tracking (and the judge's `llmUsage`) there.
-    if req.formats.contains(&OutputFormat::ChangeTracking) && !data.unclearable_wall {
+    // An empty document stops here too: it also used to end as an error before
+    // this phase, and it has no content to diff or judge.
+    if req.formats.contains(&OutputFormat::ChangeTracking)
+        && !data.unclearable_wall
+        && !empty_document
+    {
         let Some(ct_opts) = &req.change_tracking else {
             return Err(crw_core::error::CrwError::InvalidRequest(
                 "formats includes 'changeTracking' but no 'changeTracking' options were provided."
@@ -1890,6 +1915,43 @@ fn selector_explains_empty_render(
 /// the timeout; so does an unsettled render.
 fn status_wall_explains_empty_render(has_block: bool, budget_settled: bool, status: u16) -> bool {
     has_block && budget_settled && crw_renderer::status_is_wall(status)
+}
+
+/// The empty markdown of a truncated render is the origin serving an empty
+/// document, not a page that ran out of time. Returns the HTTP tier's status
+/// when all of these hold, `None` otherwise:
+///
+/// * the HTTP tier read the whole response and rejected it as `emptyBody`: a
+///   2xx HTML response whose body is empty once trimmed (`is_empty_2xx` in the
+///   renderer, which already excludes 204-206 and non-HTML types);
+/// * at least one browser tier answered with a body, and no attempt on any tier
+///   saw visible text;
+/// * the body we ended with ships no executable script and no meta refresh
+///   (`warrants_browser_retry`), so more time could not have produced content.
+///   This is what keeps a site that hands plain HTTP an empty body but hands a
+///   browser a slow app shell on the timeout.
+///
+/// Such a request was answered "Timeout after 60000ms" after 29 to 52 s and the
+/// caller was told to raise `timeout`, which cannot help. It goes out as
+/// `structural_failure` instead: `no_usable_content` on `/v1`, never billed, the
+/// same as the timeout it replaces.
+///
+/// The evidence is the attempt recorder, which only the `/v1/scrape` handler
+/// opens (`/kimi/fetch` runs that same handler). Every other surface records
+/// nothing, gets `None` here and keeps the timeout.
+fn origin_served_empty_document(attempts: &[RenderAttempt], final_html: &str) -> Option<u16> {
+    let status = attempts
+        .iter()
+        .find(|a| a.tier == "http" && a.reason.as_deref() == Some("emptyBody"))
+        .and_then(|a| a.status)
+        .filter(|s| (200..300).contains(s))?;
+    let is_browser = |a: &RenderAttempt| !matches!(a.tier.as_str(), "http" | "impersonated-http");
+    let browser_answered = attempts
+        .iter()
+        .any(|a| is_browser(a) && a.text_len.is_some());
+    let any_text = attempts.iter().any(|a| a.text_len.is_some_and(|n| n > 0));
+    (browser_answered && !any_text && !crw_renderer::detector::warrants_browser_retry(final_html))
+        .then_some(status)
 }
 
 pub(crate) fn derive_target_warning(fetch_result: &FetchResult) -> Option<String> {
@@ -3804,6 +3866,94 @@ limited to access to our extensive developer APIs.</p>
         assert!(!status_wall_explains_empty_render(true, true, 410));
         assert!(!status_wall_explains_empty_render(true, true, 500));
         assert!(!status_wall_explains_empty_render(true, true, 200));
+    }
+
+    fn att(
+        tier: &str,
+        reason: Option<&str>,
+        status: Option<u16>,
+        text: Option<usize>,
+    ) -> RenderAttempt {
+        RenderAttempt {
+            tier: tier.into(),
+            result: crw_core::types::AttemptResult::Rejected,
+            reason: reason.map(str::to_string),
+            code: None,
+            status,
+            text_len: text,
+            ms: 0,
+            round: 1,
+            served: false,
+        }
+    }
+
+    /// The prod chain for istanbulbaku.com: plain HTTP got an empty 200 and
+    /// every browser tier a blank document.
+    fn empty_origin_chain() -> Vec<RenderAttempt> {
+        vec![
+            att("http", Some("emptyBody"), Some(200), Some(0)),
+            att("lightpanda", Some("placeholderContent"), Some(200), Some(0)),
+            att("chrome", Some("placeholderContent"), Some(200), Some(0)),
+            att("chrome_proxy", Some("armRejected"), Some(200), Some(0)),
+        ]
+    }
+
+    const BLANK_DOM: &str = "<html><head></head><body></body></html>";
+
+    #[test]
+    fn an_empty_origin_is_an_empty_document() {
+        assert_eq!(
+            origin_served_empty_document(&empty_origin_chain(), BLANK_DOM),
+            Some(200)
+        );
+        // An errored tier says nothing about the body and does not veto it.
+        let mut chain = empty_origin_chain();
+        chain.push(RenderAttempt {
+            result: crw_core::types::AttemptResult::Error,
+            ..att("chrome_proxy", Some("timeout"), None, None)
+        });
+        assert_eq!(origin_served_empty_document(&chain, BLANK_DOM), Some(200));
+        // A 202 (an AWS-WAF host answering content-length 0) carries its status.
+        let mut chain = empty_origin_chain();
+        chain[0].status = Some(202);
+        assert_eq!(origin_served_empty_document(&chain, BLANK_DOM), Some(202));
+    }
+
+    #[test]
+    fn anything_short_of_proof_keeps_the_timeout() {
+        // No recorder (every surface but /v1/scrape): nothing to go on.
+        assert_eq!(origin_served_empty_document(&[], BLANK_DOM), None);
+        // The HTTP body was not empty: the page may just be slow.
+        let mut chain = empty_origin_chain();
+        chain[0].reason = Some("thinContent".into());
+        assert_eq!(origin_served_empty_document(&chain, BLANK_DOM), None);
+        // A non-2xx emptyBody cannot happen, but is not taken on trust.
+        let mut chain = empty_origin_chain();
+        chain[0].status = Some(500);
+        assert_eq!(origin_served_empty_document(&chain, BLANK_DOM), None);
+        // Some tier saw text, so the origin is not empty for everyone.
+        let mut chain = empty_origin_chain();
+        chain[2].text_len = Some(1200);
+        assert_eq!(origin_served_empty_document(&chain, BLANK_DOM), None);
+        // No browser tier answered with a body (all errored or skipped): the
+        // browser never saw what the site serves it.
+        let chain = vec![
+            att("http", Some("emptyBody"), Some(200), Some(0)),
+            att("impersonated-http", Some("emptyBody"), Some(200), Some(0)),
+            att("chrome", Some("timeout"), None, None),
+        ];
+        assert_eq!(origin_served_empty_document(&chain, BLANK_DOM), None);
+        // The body we ended with still had a bundle or a redirect to run.
+        for html in [
+            "<html><head><script src=\"/app.js\"></script></head><body></body></html>",
+            "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/home\"></head></html>",
+        ] {
+            assert_eq!(
+                origin_served_empty_document(&empty_origin_chain(), html),
+                None,
+                "{html}"
+            );
+        }
     }
 
     #[test]
