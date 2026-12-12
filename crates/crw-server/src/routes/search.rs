@@ -1266,9 +1266,10 @@ fn build_byok_search_llm_config(
     Some(cfg)
 }
 
-/// `includeDomains` / `excludeDomains`: at most 10 hostnames each, and no
-/// domain in both (a subdomain carve-out such as include `example.com`,
-/// exclude `blog.example.com` is fine).
+/// `includeDomains` / `excludeDomains`: at most 10 entries each (a host, a
+/// host with a path, or a `.suffix`), and no include entry an exclude entry
+/// fully covers (a carve-out such as include `example.com`, exclude
+/// `blog.example.com` or `example.com/jobs` is fine).
 fn validate_domains(req: &SearchRequest) -> Result<(), CrwError> {
     use crw_search::domains::{MAX_DOMAINS, normalize_domain};
     let mut lists: [Vec<String>; 2] = [Vec::new(), Vec::new()];
@@ -1290,7 +1291,7 @@ fn validate_domains(req: &SearchRequest) -> Result<(), CrwError> {
             let n = normalize_domain(d).ok_or_else(|| {
                 let shown: String = d.chars().take(100).collect();
                 CrwError::InvalidRequest(format!(
-                    "{name}: not a domain: {shown:?} (use a hostname such as 'example.com')"
+                    "{name}: not a domain: {shown:?} (use a hostname such as 'example.com', a path such as 'example.com/docs' or a suffix such as '.gov')"
                 ))
             })?;
             lists[i].push(n);
@@ -1298,11 +1299,10 @@ fn validate_domains(req: &SearchRequest) -> Result<(), CrwError> {
     }
     // An include entry the exclude list already covers can never return a row.
     // The other way round (include a site, exclude one subdomain) is a carve-out.
-    if let Some(both) = lists[0].iter().find(|d| {
-        lists[1]
-            .iter()
-            .any(|e| crw_search::domains::host_matches(d, e))
-    }) {
+    if let Some(both) = lists[0]
+        .iter()
+        .find(|d| lists[1].iter().any(|e| crw_search::domains::covers(e, d)))
+    {
         return Err(CrwError::InvalidRequest(format!(
             "'{both}' is excluded by excludeDomains, so it can never match"
         )));
@@ -1944,7 +1944,13 @@ mod tests {
         assert!(with(&["example.com"], &["www.example.com"]).is_err());
         // An include entry inside an excluded domain can never match.
         assert!(with(&["blog.example.com"], &["example.com"]).is_err());
-        assert!(with(&["*.example.com"], &[]).is_err());
+        assert!(with(&["*.example.com", ".gov", "linkedin.com/in"], &[]).is_ok());
+        assert!(with(&["gov"], &[]).is_err());
+        // A path or a subdomain carved out of an included site is fine.
+        assert!(with(&["example.com"], &["example.com/jobs"]).is_ok());
+        assert!(with(&[".gov"], &["cdc.gov"]).is_ok());
+        assert!(with(&["cdc.gov"], &[".gov"]).is_err());
+        assert!(with(&["linkedin.com/in/x"], &["linkedin.com/in"]).is_err());
         assert!(with(&["not a domain"], &[]).is_err());
         let eleven: Vec<String> = (0..11).map(|i| format!("d{i}.com")).collect();
         let eleven: Vec<&str> = eleven.iter().map(String::as_str).collect();

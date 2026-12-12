@@ -101,6 +101,34 @@ async fn exclude_sends_operators_and_drops_hosts_and_subdomains() {
 }
 
 #[tokio::test]
+async fn a_path_entry_keeps_only_that_section_and_a_suffix_every_host_under_it() {
+    let server = upstream(
+        "rust developer (site:linkedin.com/in OR site:.gov)",
+        vec![
+            row("https://de.linkedin.com/in/someone"),
+            row("https://www.linkedin.com/jobs/view/1"),
+            row("https://www.linkedin.com/insights"),
+            row("https://www.usajobs.gov/job/1"),
+            row("https://gov.uk/jobs"),
+        ],
+        false,
+    )
+    .await;
+    let resp = client(&server)
+        .fetch(&params("rust developer", &["linkedin.com/in", ".gov"], &[]))
+        .await
+        .expect("fetch");
+    let urls: Vec<_> = resp.results.iter().filter_map(|r| r.url.clone()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://de.linkedin.com/in/someone",
+            "https://www.usajobs.gov/job/1"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_set_emptied_by_the_filter_is_a_zero_result_not_degraded() {
     let server = upstream(
         "x site:docs.rs",
