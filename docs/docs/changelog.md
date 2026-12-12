@@ -8,6 +8,13 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.55.2](https://github.com/fastcrw/crw/compare/v0.55.1...v0.55.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **mcp:** say that crw_get_data returns null data when nothing matches ([47e6703](https://github.com/fastcrw/crw/commit/47e67031c9c08d9b9b58dac6c7dc498b86443ed6))
+
 ## [0.55.1](https://github.com/fastcrw/crw/compare/v0.55.0...v0.55.1) (2026-12-11)
 
 
