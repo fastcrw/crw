@@ -717,7 +717,7 @@ if data[&quot;balance&quot;] &lt; 100:
 <tr>
 <td><code>no_usable_content</code></td>
 <td>200 with <code>success: false</code></td>
-<td>The fetch worked and produced nothing you asked for — a parked domain, an un-hydrated JS shell, an error stub, an oversized PDF the decompression-bomb guard refused, or any requested format that came back empty. Not an anti-bot block</td>
+<td>The fetch worked and produced nothing you asked for — a parked domain, an un-hydrated JS shell, an error stub, an oversized PDF the decompression-bomb guard refused, an origin that answered 2xx with an empty body on every tier (<code>/v1/scrape</code>), or any requested format that came back empty. Not an anti-bot block</td>
 </tr>
 <tr>
 <td><code>timeout</code></td>
