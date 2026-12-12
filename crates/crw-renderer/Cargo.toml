@@ -76,7 +76,6 @@ windows-sys = { version = "0.101", features = [
     # CreateJobObjectW takes a SECURITY_ATTRIBUTES pointer, so windows-sys
     # gates it behind this feature. Name it here: it used to arrive through
     # feature unification with another crate, and a console bump dropped it.
-    "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
