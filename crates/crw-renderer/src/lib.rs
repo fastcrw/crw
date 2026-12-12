@@ -11057,8 +11057,10 @@ mod tests {
 
     #[tokio::test]
     async fn chrome_proxy_arm_is_skipped_when_the_callers_deadline_is_spent() {
-        // 1.5 s is under the minimum: no residential attempt.
-        let (proxy, chrome) = walled_scrape_under(crw_core::Deadline::hard_ms(1_500)).await;
+        // 2.9 s is under CHROME_PROXY_ARM_MIN: no residential attempt. Not
+        // lower: at 1.5 s a slow runner drained it before the tiers ran, so no
+        // wall was seen and the ladder assert failed instead.
+        let (proxy, chrome) = walled_scrape_under(crw_core::Deadline::hard_ms(2_900)).await;
         assert!(
             chrome.calls() >= 1,
             "the ladder must have run and hit the wall"
