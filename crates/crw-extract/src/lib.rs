@@ -809,7 +809,10 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
             if user_selected || !include_tags.is_empty() {
                 m
             } else {
-                quality::strip_nav_lines(&m).unwrap_or(m)
+                // After `strip_nav_lines`, so its menu runs are measured as
+                // before; this catches the skip links a short run leaves.
+                let m = quality::strip_nav_lines(&m).unwrap_or(m);
+                markdown::drop_skip_links(&m)
             }
         } else {
             m

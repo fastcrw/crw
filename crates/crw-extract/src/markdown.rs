@@ -774,6 +774,87 @@ pub fn drop_repeated_nav_lines(md: &str) -> String {
     out
 }
 
+/// What an accessibility skip link says. Matched against a whole line only,
+/// case-folded, so prose that mentions one is never touched.
+const SKIP_PHRASES: [&str; 6] = [
+    "skip to content",
+    "skip to main content",
+    "skip to navigation",
+    "skip navigation",
+    "skip to search",
+    "jump to content",
+];
+
+/// Skip links open the page; only this many leading non-blank lines are
+/// checked, so a list of example link texts in an accessibility article
+/// further down is never touched.
+/// ponytail: fixed window; widen it if a site renders its skip links lower.
+const SKIP_LINK_WINDOW: usize = 10;
+
+/// `[text](#fragment)`: a link to a place on the same page.
+static FRAGMENT_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[([^\]]+)\]\(#[^)\s]*\)$").unwrap());
+
+/// A line that is only a skip link: `[Skip to main content](#main)`, or the
+/// bare phrase when the link came through as text. A list marker is allowed.
+fn is_skip_line(line: &str) -> bool {
+    let t = line.trim();
+    let t = LIST_ITEM_RE
+        .find(t)
+        .map_or(t, |m| t[m.end()..].trim_start());
+    let text = FRAGMENT_LINK_RE
+        .captures(t)
+        .and_then(|c| c.get(1))
+        .map_or(t, |m| m.as_str());
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    SKIP_PHRASES.contains(&text.to_lowercase().as_str())
+}
+
+/// Drop accessibility skip links ("Skip to main content"). They sit at the top
+/// of the page, hidden until a keyboard user focuses them, and are never
+/// content. They reach the markdown through whichever extraction rung wins, so
+/// this runs on the result, over the first `SKIP_LINK_WINDOW` non-blank lines
+/// only. Fenced code is left alone, and the blank lines a
+/// dropped line leaves behind collapse to one.
+///
+/// Applied only when the caller asked for main content, like
+/// [`drop_repeated_nav_lines`].
+pub fn drop_skip_links(md: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut fence = None;
+    let mut after_drop = false;
+    let mut seen = 0;
+    for line in md.lines() {
+        let blank = line.trim().is_empty();
+        seen += usize::from(!blank);
+        if fence_boundary(&mut fence, line) || fence.is_some() {
+            kept.push(line);
+            after_drop = false;
+            continue;
+        }
+        if seen <= SKIP_LINK_WINDOW && is_skip_line(line) {
+            after_drop = true;
+            continue;
+        }
+        if after_drop && blank && kept.last().is_none_or(|l| l.trim().is_empty()) {
+            continue;
+        }
+        after_drop = after_drop && blank;
+        kept.push(line);
+    }
+    // A dropped last line leaves the blank line before it at the end.
+    if after_drop {
+        while kept.last().is_some_and(|l| l.trim().is_empty()) {
+            kept.pop();
+        }
+    }
+    let mut out = kept.join("\n");
+    if md.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 /// Whether `line` opens or closes a backtick fence, tracking the open fence's
 /// length in `open`. As in CommonMark, a fence of N backticks closes only on a
 /// run of at least N, so the ``` lines of a sample inside a ```` fence are
@@ -1816,6 +1897,52 @@ mod tests {
                 htmd::convert(html).unwrap(),
                 "{html}"
             );
+        }
+    }
+
+    #[test]
+    fn drops_skip_links_as_links_and_bare_lines() {
+        let django =
+            "[Skip to main content](#main-content)\n\n# Writing views\n\nA view function.\n";
+        assert_eq!(
+            drop_skip_links(django),
+            "# Writing views\n\nA view function.\n"
+        );
+        let mdn = "Skip to main content\nSkip to search\n\n# <template>\n\nBody.";
+        assert_eq!(drop_skip_links(mdn), "# <template>\n\nBody.");
+        let list =
+            "*   [Skip to content](#start-of-content)\n*   [Skip   Navigation](#nav)\n\nText";
+        assert_eq!(drop_skip_links(list), "Text");
+        // The blank run a dropped line leaves in the middle collapses to one.
+        let mid = "Intro\n\n[Jump to content](#c)\n\nBody";
+        assert_eq!(drop_skip_links(mid), "Intro\n\nBody");
+        let last = "Body\n\n[Skip to content](#top)\n";
+        assert_eq!(drop_skip_links(last), "Body\n");
+    }
+
+    #[test]
+    fn keeps_prose_code_and_real_links_that_mention_skipping() {
+        for md in [
+            "Use a skip to content link for keyboard users.",
+            "[Skip to main content](https://example.com/guide)",
+            "## Skip to main content",
+            "```html\nSkip to main content\n[Skip to content](#main)\n```",
+            "Skip to main content now",
+        ] {
+            assert_eq!(drop_skip_links(md), md, "{md}");
+        }
+        // Example link texts listed further down an accessibility article.
+        let article = format!(
+            "{}- Skip to content\n- Skip navigation\n",
+            "Paragraph.\n\n".repeat(SKIP_LINK_WINDOW)
+        );
+        assert_eq!(drop_skip_links(&article), article);
+    }
+
+    #[test]
+    fn skip_lines_are_unchanged_when_nothing_matches() {
+        for md in ["", "\n", "a\n\n\nb\n", "# T\n\n* [Home](/)\n"] {
+            assert_eq!(drop_skip_links(md), md, "{md}");
         }
     }
 }
