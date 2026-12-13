@@ -131,7 +131,7 @@ hard-coding anything per provider.
 
 Alongside the two REST endpoints there is a batch surface, and it is the same
 shape Firecrawl uses for Alexandria: `POST /v2/scrape` with a `pergamon` array
-instead of a `url`. Up to **ten** calls per request, each naming a provider, a
+instead of a `url`. Up to **20** calls per request, each naming a provider, a
 capability and its options.
 
 **Both body keys are read.** `pergamon` is ours, `alexandria` is theirs, and the
@@ -173,12 +173,20 @@ curl https://api.fastcrw.com/v2/scrape \
 
 A failing call does not fail the batch. That item carries
 `error: { message, status, code }` instead of `data`, costs nothing, and the rest
-of the batch still returns — one bad provider must not throw away the nine that
+of the batch still returns: one bad provider must not throw away the calls that
 worked. The exception is running out of credits, which ends the batch with a
 single `402`.
 
-Calls run one after another, not in parallel. Ten simultaneous requests to a small
-government endpoint from one IP is not a client we want to be.
+Calls run one after another, not in parallel. Twenty simultaneous requests to a
+small government endpoint from one IP is not a client we want to be.
+
+An optional top-level `timeout`, in milliseconds, bounds the whole batch. The
+default and maximum is `120000`, the same as Alexandria's: a larger value is read
+as the maximum, and one that is not a positive integer is a `400`. A call that
+would start with less than a second left is not run and not billed; its item
+carries `error: { status: 504, code: "batch_timeout" }`, so send it again in a new
+batch. A call that does run gets the time that is left, at most the usual 20
+seconds. A `find-tools` call is free and always runs.
 
 :::note
 If you already call Firecrawl's Alexandria, point your base URL here and send the
