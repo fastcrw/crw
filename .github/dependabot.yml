@@ -23,6 +23,10 @@ updates:
       # with a scrape benchmark gate, not a bump; drop this entry with it.
       - dependency-name: "htmd"
         versions: [">=0.7.0"]
+      # Our markdown handlers name the rcdom node type htmd hands them, so this
+      # pin must match the rcdom htmd itself depends on (0.38 for htmd 0.5).
+      # It moves in the same PR as htmd; drop this entry with that migration.
+      - dependency-name: "markup5ever_rcdom"
 
   - package-ecosystem: "github-actions"
     directory: "/"
