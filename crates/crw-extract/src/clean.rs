@@ -137,6 +137,19 @@ fn clean_html_impl(
             el.remove();
             Ok(())
         }),
+        // A <template> is inert: a browser never renders it. React streaming
+        // leaves empty `<template id="B:0">` shells, and some sites park a
+        // JSON config in one. Declarative shadow DOM is the exception: a
+        // `shadowrootmode` of open or closed is rendered content, so it stays.
+        element!("template", |el| {
+            let shadow_root = el.get_attribute("shadowrootmode").is_some_and(|m| {
+                m.eq_ignore_ascii_case("open") || m.eq_ignore_ascii_case("closed")
+            });
+            if !shadow_root {
+                el.remove();
+            }
+            Ok(())
+        }),
         // htmd treats <link> as a block element, so one inside a paragraph
         // (MediaWiki emits one per TemplateStyles template) splits the
         // sentence in two. It never carries visible content.
@@ -708,6 +721,44 @@ mod tests {
         assert!(!result.contains("<script>"));
         assert!(!result.contains("<style>"));
         assert!(result.contains("Hello"));
+    }
+
+    #[test]
+    fn strips_inert_templates_and_keeps_declarative_shadow_dom() {
+        let html = r#"<html><body>
+            <template id="app-config">{"theme":"light"}</template>
+            <template id="B:0"></template>
+            <template><p>Inert markup</p></template>
+            <template shadowrootmode="">Empty mode</template>
+            <template shadowrootmode="junk">Junk mode</template>
+            <div><template shadowrootmode="open"><p>Open shadow</p></template></div>
+            <div><template shadowrootmode="CLOSED"><p>Closed shadow</p></template></div>
+            <p>Body text</p>
+        </body></html>"#;
+        for only_main in [false, true] {
+            let result = clean_html(html, only_main, &[], &[]).unwrap();
+            for gone in [
+                "app-config",
+                "B:0",
+                "Inert markup",
+                "Empty mode",
+                "Junk mode",
+            ] {
+                assert!(!result.contains(gone), "{gone} kept: {result}");
+            }
+            assert_eq!(result.matches("<template").count(), 2, "{result}");
+            for kept in ["Open shadow", "Closed shadow", "Body text"] {
+                assert!(result.contains(kept), "{kept} missing: {result}");
+            }
+        }
+    }
+
+    #[test]
+    fn include_tags_never_pick_markup_inside_an_inert_template() {
+        let html = r#"<body><template><p>Inert markup</p></template><p>Body text</p></body>"#;
+        let result = clean_html(html, false, &["p".to_string()], &[]).unwrap();
+        assert!(!result.contains("Inert markup"), "{result}");
+        assert!(result.contains("Body text"), "{result}");
     }
 
     #[test]
