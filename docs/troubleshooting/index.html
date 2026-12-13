@@ -426,6 +426,7 @@ print(result[&quot;markdown&quot;][:300])</code></pre>
 <ul>
 <li>The hostname does not resolve (typo, private DNS, or the domain is down).</li>
 <li>The host refuses connections on port 80/443 (firewall, no HTTP server).</li>
+<li>The page redirects in a loop (<code>it redirects in a loop</code>): the origin keeps sending the client to a URL that sends it back. Fix the redirect on the site, or check whether it depends on a login or cookie you did not send.</li>
 <li>The URL targets a private/reserved IP that the URL safety validator blocks (e.g., <code>localhost</code>, <code>10.x.x.x</code>, <code>192.168.x.x</code>).</li>
 </ul>
 <p><strong>Fix:</strong></p>
@@ -690,7 +691,7 @@ if data[&quot;balance&quot;] &lt; 100:
 <tr>
 <td><code>target_unreachable</code></td>
 <td>422</td>
-<td>DNS failure, connection refused, host down</td>
+<td>DNS failure, connection refused, host down, or a page that redirects in a loop (a redirect chain that never settles, which neither plain HTTP nor a browser can load)</td>
 </tr>
 <tr>
 <td><code>extraction_error</code></td>
@@ -750,7 +751,7 @@ if data[&quot;balance&quot;] &lt; 100:
 <tr>
 <td><code>anti_bot</code></td>
 <td>200</td>
-<td>Anti-bot wall detected and no renderer tier could clear it. In the default auto mode, a generic wall on a URL whose path names a PDF, which no browser tier can render, is answered this way under any 4xx status or any 5xx other than a CDN origin error (520 to 527, which is <code>target_unreachable</code>). Always <code>success: false</code>, and the page body is cleared. Detect via <code>errorCode: &quot;anti_bot&quot;</code>, never via the HTTP status: the request reached the target and the target refused it, so this is not a gateway failure and is never billed</td>
+<td>Anti-bot wall detected and no renderer tier could clear it. This includes a vendor block page (Imperva/Incapsula) that the browser tiers rendered but the budget ran out before the answer settled: that is a block, not a <code>timeout</code>. In the default auto mode, a generic wall on a URL whose path names a PDF, which no browser tier can render, is answered this way under any 4xx status or any 5xx other than a CDN origin error (520 to 527, which is <code>target_unreachable</code>). Always <code>success: false</code>, and the page body is cleared. Detect via <code>errorCode: &quot;anti_bot&quot;</code>, never via the HTTP status: the request reached the target and the target refused it, so this is not a gateway failure and is never billed</td>
 </tr>
 <tr>
 <td><code>renderer_error</code></td>
