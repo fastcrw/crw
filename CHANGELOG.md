@@ -2,6 +2,16 @@
 
 All notable changes to CRW are documented here.
 
+## [0.56.1](https://github.com/fastcrw/crw/compare/v0.56.0...v0.56.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **crawl:** answer an Imperva block page seen on the escalation as a block ([0f4b879](https://github.com/fastcrw/crw/commit/0f4b8790e57824bd45e26d4d43475e527bc84a4f))
+* **crawl:** trust the renderer vendorBlock verdict for an empty truncated render ([4589bc9](https://github.com/fastcrw/crw/commit/4589bc96b6eab1f07a4cd6cb084210d741efd5cb))
+* **extract:** drop inert template elements from cleaned HTML ([91a57b0](https://github.com/fastcrw/crw/commit/91a57b0da29635ff658a2ee810ca143f2b884b0e))
+* **renderer:** redirect loops are a 422 and Imperva stubs are a block ([49402e7](https://github.com/fastcrw/crw/commit/49402e7c17b8b6aa6573f85bca55b81069da0e5f))
+
 ## [0.56.0](https://github.com/fastcrw/crw/compare/v0.55.4...v0.56.0) (2026-12-13)
 
 
