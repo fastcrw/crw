@@ -127,6 +127,36 @@ jobs:
       - name: Test crw-server with the shipped cdp + impersonated feature set
         run: cargo test -p crw-server --features cdp,impersonated
 
+  # Everything above builds on Linux only, so a break that exists only on
+  # another OS first showed up in release.yml's publish-binaries matrix: v0.55.2
+  # shipped no Windows binaries because a dependency bump stopped feature
+  # unification from enabling a windows-sys feature crw-renderer relied on.
+  # `cargo check` of the same packages release.yml builds, natively per OS,
+  # resolves the same features and type-checks the same cfg(windows) and
+  # cfg(target_os = "macos") code, for a fraction of a release build.
+  check-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # rust-cache folds the rustc host triple into its key, so each OS keeps
+      # its own cache. Saved from main only, restored by PRs (see `check`).
+      - name: Cache cargo registry & build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check the shipped binaries
+        run: cargo check --locked -p crw-mcp -p crw-cli -p crw-server
+
   sdk-ts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
