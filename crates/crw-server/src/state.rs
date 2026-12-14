@@ -583,6 +583,21 @@ impl AppState {
         template: ScrapeRequest,
         max_concurrency_override: Option<usize>,
     ) -> Uuid {
+        let screen = self.final_url_screen();
+        self.start_batch_job_screened(urls, template, max_concurrency_override, screen)
+            .await
+    }
+
+    /// `start_batch_job` with the final-URL screen given, so a test can list a
+    /// host a mock origin can actually have (the real list matches domain names).
+    #[doc(hidden)]
+    pub async fn start_batch_job_screened(
+        &self,
+        urls: Vec<String>,
+        template: ScrapeRequest,
+        max_concurrency_override: Option<usize>,
+        final_url_screen: FinalUrlScreen,
+    ) -> Uuid {
         let id = Uuid::new_v4();
         let total = urls.len() as u32;
         let (tx, rx) = watch::channel(CrawlState {
@@ -612,7 +627,6 @@ impl AppState {
         let crawl_semaphore = self.crawl_semaphore.clone();
         let batch_pipeline_sem = self.batch_pipeline_sem.clone();
         let config = self.config.clone();
-        let final_url_screen = self.final_url_screen();
         // Per-job OUTER pipeline width: the SaaS-injected (plan-scaled)
         // `maxConcurrency`, or `max_concurrency` when absent. BOTH paths are
         // clamped to `[1, max_batch_concurrency]` so a batch job never exceeds
