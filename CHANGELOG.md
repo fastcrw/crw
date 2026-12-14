@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.56.2](https://github.com/fastcrw/crw/compare/v0.56.1...v0.56.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **crawl:** refuse batch and crawl pages that redirected to a listed host ([38e2fed](https://github.com/fastcrw/crw/commit/38e2fed02c532db715e8a021fe82c8d2ede02dde))
+
 ## [0.56.1](https://github.com/fastcrw/crw/compare/v0.56.0...v0.56.1) (2026-12-13)
 
 
