@@ -1196,6 +1196,12 @@ pub const HTTP_ERROR_VENDOR: &str = "http_error";
 /// not thin or broken — they render perfectly well, they are just not the site.
 pub const PARKED_DOMAIN_VENDOR: &str = "parked_domain";
 
+/// `BlockOutcome::vendor` for a page whose final URL, after HTTP or JS redirects,
+/// is on the known-bad host list. Not an anti-bot verdict: the page was fetched
+/// and is withheld. Same consequence as `HTTP_ERROR_VENDOR` for the caller and
+/// for billing (`block` set, counted in `blocked`, never billed).
+pub const BLOCKLISTED_REDIRECT_VENDOR: &str = "blocklisted_redirect";
+
 impl BlockOutcome {
     /// Standard anti-bot block error string shared by the v1 and v2 handlers so
     /// the two API surfaces label the same block identically.
@@ -1218,9 +1224,10 @@ impl BlockOutcome {
         // exist.
         if self.vendor == STRUCTURAL_FAILURE_VENDOR || self.vendor == PARKED_DOMAIN_VENDOR {
             format!("No usable content could be extracted ({})", self.reason)
-        } else if self.is_unrenderable_pdf() {
+        } else if self.is_unrenderable_pdf() || self.vendor == BLOCKLISTED_REDIRECT_VENDOR {
             // Not a wall verdict: the origin's status on a document no browser
-            // renders. Say exactly that and nothing about anti-bot.
+            // renders, or a redirect onto a listed host. Say exactly that and
+            // nothing about anti-bot.
             self.reason.clone()
         } else {
             format!("Blocked by anti-bot ({}): {}", self.vendor, self.reason)
