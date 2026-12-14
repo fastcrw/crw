@@ -206,6 +206,7 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         deadline_ms_per_page: args.timeout,
         per_host_max_concurrent: 1,
         http_retry_threshold_bytes: crawl_extraction_cfg.http_retry_threshold_bytes,
+        final_url_screen: None,
         normalize_tables: crawl_extraction_cfg.normalize_tables,
         only_main_content_default: crawl_extraction_cfg.only_main_content,
     };

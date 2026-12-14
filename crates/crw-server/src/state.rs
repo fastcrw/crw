@@ -5,7 +5,9 @@ use crw_core::types::{
     CrawlRequest, CrawlState, CrawlStatus, RequestedRenderer, ScrapeRequest,
     resolve_pinned_renderer, resolve_render_js,
 };
-use crw_crawl::crawl::{CrawlOptions, failed_page, run_crawl};
+use crw_crawl::crawl::{
+    CrawlOptions, FinalUrlScreen, blocklisted_redirect, failed_page, run_crawl,
+};
 use crw_crawl::single::scrape_url;
 use crw_renderer::FallbackRenderer;
 use crw_search::SearxngClient;
@@ -459,6 +461,14 @@ impl AppState {
         Ok(state)
     }
 
+    /// Screens a page's final URL against the shared host list. The list is read
+    /// per call, so a refresh applies to jobs already running; an empty list
+    /// (no loader, air-gapped self-host) refuses nothing.
+    fn final_url_screen(&self) -> FinalUrlScreen {
+        let list = self.blocklist.clone();
+        Arc::new(move |url| crw_search::safety::blocked(&crw_search::safety::current(&list), url))
+    }
+
     /// Start a new crawl job and return its UUID.
     /// Spawns a background task that acquires the crawl semaphore before running.
     pub async fn start_crawl_job(&self, req: CrawlRequest) -> Uuid {
@@ -503,6 +513,7 @@ impl AppState {
         let normalize_tables = self.config.extraction.normalize_tables;
         let only_main_content_default = self.config.extraction.only_main_content;
         let http_retry_threshold_bytes = self.config.extraction.http_retry_threshold_bytes;
+        let final_url_screen = self.final_url_screen();
 
         let handle = tokio::spawn(async move {
             let _permit = match crawl_semaphore.acquire().await {
@@ -544,6 +555,7 @@ impl AppState {
                         normalize_tables,
                         only_main_content_default,
                         http_retry_threshold_bytes,
+                        final_url_screen: Some(final_url_screen),
                     })
                     .await;
                 })
@@ -600,6 +612,7 @@ impl AppState {
         let crawl_semaphore = self.crawl_semaphore.clone();
         let batch_pipeline_sem = self.batch_pipeline_sem.clone();
         let config = self.config.clone();
+        let final_url_screen = self.final_url_screen();
         // Per-job OUTER pipeline width: the SaaS-injected (plan-scaled)
         // `maxConcurrency`, or `max_concurrency` when absent. BOTH paths are
         // clamped to `[1, max_batch_concurrency]` so a batch job never exceeds
@@ -675,6 +688,7 @@ impl AppState {
                             let user_agent = user_agent.clone();
                             let tx = tx.clone();
                             let batch_pipeline_sem = batch_pipeline_sem.clone();
+                            let final_url_screen = final_url_screen.clone();
                             async move {
                                 // Aggregate cap: acquire a process-wide pipeline
                                 // permit BEFORE fetching so `N jobs × width` can't
@@ -717,6 +731,15 @@ impl AppState {
                                     // The unrenderable-PDF verdict is not a wall:
                                     // like `/v1/scrape`, let `http_error()` take
                                     // it, so the origin's page stays readable.
+                                    // A page that redirected onto a listed host is
+                                    // refused here too: stamped as a block, it
+                                    // loses its body and is counted below.
+                                    if d.block.is_none() {
+                                        d.block = blocklisted_redirect(
+                                            d.metadata.final_url.as_deref(),
+                                            Some(&final_url_screen),
+                                        );
+                                    }
                                     let is_wall =
                                         d.block.as_ref().is_some_and(|b| !b.is_unrenderable_pdf());
                                     if !is_wall && let Some(reason) = d.http_error() {
@@ -1560,6 +1583,27 @@ mod tests {
             Err(e) => e,
         };
         assert!(matches!(err, CrwError::ConfigError(_)));
+    }
+
+    #[tokio::test]
+    async fn final_url_screen_reads_the_live_list() {
+        let state = AppState::new(toml::from_str("").unwrap()).unwrap();
+        let screen = state.final_url_screen();
+        assert!(
+            !screen("https://evil.example/x"),
+            "an empty list refuses nothing"
+        );
+
+        *state.blocklist.write().unwrap() =
+            Arc::new(crw_search::safety::Blocklist::parse("evil.example\n"));
+        assert!(screen("https://evil.example/x"));
+        assert!(
+            screen("https://a.b.evil.example/"),
+            "a subdomain is listed too"
+        );
+        assert!(!screen("https://good.example/"));
+        assert!(!screen("https://notevil.example/"));
+        assert!(!screen("http://127.0.0.1:8080/"), "an IP is never listed");
     }
 
     // ── start_batch_job / start_extract_job (network-free paths only) ──

@@ -135,6 +135,7 @@ async fn crawl(renderer: Arc<FallbackRenderer>, url: String) -> CrawlState {
         normalize_tables: false,
         only_main_content_default: true,
         http_retry_threshold_bytes: 0,
+        final_url_screen: None,
     })
     .await;
     state_rx.borrow().clone()

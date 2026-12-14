@@ -100,6 +100,7 @@ async fn run_full(
         normalize_tables: false,
         only_main_content_default,
         http_retry_threshold_bytes: 0,
+        final_url_screen: None,
     })
     .await;
     state_rx.borrow().clone()

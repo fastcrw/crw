@@ -58,6 +58,28 @@ pub struct CrawlOptions<'a> {
     /// blocks differently from a single scrape of the same URL would bill the
     /// customer for a wall on one surface and refund it on the other.
     pub http_retry_threshold_bytes: usize,
+    /// Says whether a page's final URL (after HTTP and JS redirects) is on the
+    /// known-bad host list. `None` screens nothing.
+    pub final_url_screen: Option<FinalUrlScreen>,
+}
+
+/// A predicate over a page's final URL: `true` means the host is listed.
+pub type FinalUrlScreen = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The verdict for a page that redirected onto a listed host, or `None`. A
+/// crawl or batch page carries this in `block`, so it is returned without a
+/// body and counted in `blocked`, which keeps it out of the bill, exactly as a
+/// direct block is.
+pub fn blocklisted_redirect(
+    final_url: Option<&str>,
+    screen: Option<&FinalUrlScreen>,
+) -> Option<crw_core::types::BlockOutcome> {
+    let (url, screen) = (final_url?, screen?);
+    screen(url).then(|| crw_core::types::BlockOutcome {
+        vendor: crw_core::types::BLOCKLISTED_REDIRECT_VENDOR.to_string(),
+        reason: "the page redirected to a domain that is blacklisted and cannot be scraped"
+            .to_string(),
+    })
 }
 
 /// Validate that a URL is safe to fetch (scheme + host check).
@@ -225,6 +247,7 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
         normalize_tables,
         only_main_content_default,
         http_retry_threshold_bytes,
+        final_url_screen,
     } = opts;
 
     let max_depth = req.max_depth.unwrap_or(2).min(10);
@@ -441,6 +464,29 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
                 continue;
             }
         };
+
+        // A redirect onto a listed host. The fetch followed it, so the page in
+        // hand is the listed host's: no extraction, no links followed from it,
+        // and counted in `blocked` so it is never billed.
+        if let Some(verdict) =
+            blocklisted_redirect(fetch_result.final_url.as_deref(), final_url_screen.as_ref())
+        {
+            tracing::warn!(
+                url = %LogUrl(&url),
+                "Crawl: page redirected to a blocklisted host, not crawled",
+            );
+            let mut page = failed_page(&url, fetch_result.status_code, verdict.reason.clone());
+            page.block = Some(verdict);
+            push_failed_page(
+                page,
+                id,
+                &state_tx,
+                &mut results,
+                &mut blocked,
+                visited.len() as u32,
+            );
+            continue;
+        }
 
         // A wall no renderer tier could clear. The renderer used to raise it as
         // an error, which the arm above turned into a failed page; it now
