@@ -373,10 +373,17 @@ fn decode_basic_html_entities(s: &str) -> String {
 /// NBSP semantics), then collapse exactly the blank-lines that sit
 /// between trailing punctuation (`,`, `:`, `)`) and the next inline link
 /// (`[`) or a continuing list-item word.
+///
+/// Fenced code is kept byte for byte: in code a line ending in `,` or `:`
+/// before a `[` line is ordinary syntax (`[1, 2],\n  [3, 4]`), not a list.
 fn reflow_inline_lists(s: String) -> String {
     if !s.contains('\u{00a0}') && !s.contains(",\n\n") && !s.contains(":\n\n") {
         return s;
     }
+    markdown::outside_fences(&s, reflow_prose)
+}
+
+fn reflow_prose(s: &str) -> String {
     let mut t = s.replace('\u{00a0}', " ");
     // ":<spaces>?\n+<spaces>?[" → ": ["
     t = INLINE_LINK_AFTER_PUNCT.replace_all(&t, "$p [").into_owned();
@@ -1358,6 +1365,78 @@ pub fn chunk_markdown(
 mod private_tests {
     use super::*;
     use crw_core::types::{CapturedNetworkResponse, OutputFormat};
+
+    #[test]
+    fn extract_writes_a_source_viewer_as_one_untouched_code_block() {
+        // A gist-style line table, as served, around a page with a header and
+        // footer. The code ends lines in `,` and `:` before `[` lines, the
+        // shape the inline-list reflow used to join.
+        let raw_html = r#"<html><head><title>matrix.py</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/discover">Discover</a></nav></header>
+<main><div class="file"><div class="file-header"><strong>matrix.py</strong></div>
+<div class="blob-wrapper"><table class="highlight tab-size js-file-line-container">
+<tr><td class="blob-num js-line-number" data-line-number="1"></td><td class="blob-code blob-code-inner js-file-line">grid_rows = [</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="2"></td><td class="blob-code blob-code-inner js-file-line">    [1, 2],</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="3"></td><td class="blob-code blob-code-inner js-file-line">
+</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="4"></td><td class="blob-code blob-code-inner js-file-line">    [3, 4],</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="5"></td><td class="blob-code blob-code-inner js-file-line">]</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="6"></td><td class="blob-code blob-code-inner js-file-line">labels = {"a":</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="7"></td><td class="blob-code blob-code-inner js-file-line">
+</td></tr>
+<tr><td class="blob-num js-line-number" data-line-number="8"></td><td class="blob-code blob-code-inner js-file-line">    [5]}</td></tr>
+</table></div></div></main>
+<footer><a href="/terms">Terms</a> <a href="/privacy">Privacy</a></footer>
+</body></html>"#;
+        let formats = [OutputFormat::Markdown];
+        for only_main_content in [true, false] {
+            let data = extract(ExtractOptions {
+                raw_html,
+                content_type: Some("text/html"),
+                source_url: "https://gist.github.com/someone/abc",
+                status_code: 200,
+                rendered_with: None,
+                elapsed_ms: 0,
+                render_decision: None,
+                credit_cost: 0,
+                warnings: Vec::new(),
+                formats: &formats,
+                only_main_content,
+                include_tags: &[],
+                exclude_tags: &[],
+                css_selector: None,
+                xpath: None,
+                chunk_strategy: None,
+                query: None,
+                filter_mode: None,
+                top_k: None,
+                domain_selectors: None,
+                captured_responses: &[],
+                llm_fallback: None,
+                debug: false,
+                debug_sink: None,
+                normalize_tables: false,
+            })
+            .unwrap();
+            let md = data.markdown.unwrap();
+            assert!(
+                md.contains(
+                    "```\ngrid_rows = [\n    [1, 2],\n\n    [3, 4],\n]\nlabels = {\"a\":\n\n    [5]}\n```"
+                ),
+                "onlyMainContent {only_main_content}: {md:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reflow_still_joins_link_lists_outside_code() {
+        let md =
+            "Industry:\u{a0}\n\n[X](/x),\n\n[Y](/y),\n\nZ\n\n```\na,\n\n[b]\n```\n".to_string();
+        assert_eq!(
+            reflow_inline_lists(md),
+            "Industry: [X](/x), [Y](/y), Z\n\n```\na,\n\n[b]\n```\n"
+        );
+    }
 
     #[test]
     fn extract_preserves_linked_pilcrow_in_body_prose() {

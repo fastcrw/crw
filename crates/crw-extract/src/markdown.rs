@@ -390,18 +390,190 @@ pub fn html_to_markdown_with(html: &str, normalize: bool) -> String {
     let md = match converter.html_to_tree(&html) {
         Ok(tree) => {
             flatten_deep_nesting(&tree);
+            code_viewers_to_pre(&tree);
             inline_card_links(&tree);
             converter.tree_to_markdown(&tree)
         }
         Err(_) => String::new(),
     };
-    let md = strip_anchor_artifacts(&md);
-    let md = strip_data_uris(&md);
+    // Code is content: an empty anchor or a data URI inside a fence is kept.
+    let md = outside_fences(&md, |prose| strip_data_uris(&strip_anchor_artifacts(prose)));
     if normalize {
         convert_indented_code_to_fenced_table_safe(&md)
     } else {
         convert_indented_code_to_fenced(&md)
     }
+}
+
+/// Source-file viewers that lay a file out one element per line, with the
+/// line numbers in their own cells: (container class, line class, classes of
+/// the gutter right before the container). Matched on exact class tokens.
+const CODE_VIEWERS: &[(&str, &str, &[&str])] = &[
+    // github.com blob view, in its virtualized and its full server render
+    (
+        "react-code-lines",
+        "react-file-line",
+        &["react-line-numbers", "react-line-numbers-no-virtualization"],
+    ),
+    // gist.github.com and GitHub's older blob table
+    ("js-file-line-container", "blob-code", &[]),
+    // Gitiles (*.googlesource.com)
+    ("FileContents", "FileContents-lineContents", &[]),
+];
+
+/// Each line of a source viewer came out as its own paragraph of escaped prose
+/// (`\_`, `\[`), and GitHub put a column of bare line numbers in front. In
+/// every viewer of [`CODE_VIEWERS`] the line elements are taken out and a
+/// `<pre><code>` holding their text, joined by newlines, goes in front of the
+/// container, so htmd writes one fenced block; the gutter is dropped. Anything
+/// else in the container (GitHub's "View remainder of file in raw view" link
+/// on a long file, a note, an image) stays where it was, after the block. A
+/// viewer with an image inside a line is left as it is.
+// ponytail: GitHub server-renders only the first 1000 lines of a large file;
+// the rest sits in the page's embedded JSON (`rawLines`), which cleaning drops.
+// Reading that JSON is a GitHub-specific step to add if long files matter.
+fn code_viewers_to_pre(document: &Rc<Node>) {
+    let mut stack = vec![Rc::clone(document)];
+    while let Some(node) = stack.pop() {
+        let viewer = CODE_VIEWERS
+            .iter()
+            .find(|(container, ..)| has_class(&node, container));
+        if let Some((_, line_class, gutters)) = viewer {
+            let lines = descendants_with_class(&node, line_class);
+            // A line holding an image would lose it when read as text.
+            if !lines.is_empty() && !lines.iter().any(holds_media) {
+                // A blank line is `<div>\n</div>` in GitHub's source: the
+                // newline is markup formatting, not a line of its own. Blank
+                // lines at the end carry nothing, and htmd would keep all but
+                // one of them inside the fence.
+                let text = lines
+                    .iter()
+                    .map(|l| node_text(l).trim_matches(['\r', '\n']).to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if insert_code_block_before(&node, text.trim_end_matches('\n'), gutters) {
+                    for line in &lines {
+                        detach(line);
+                    }
+                }
+            }
+        }
+        for child in node.children.borrow().iter() {
+            if matches!(child.data, NodeData::Element { .. }) {
+                stack.push(Rc::clone(child));
+            }
+        }
+    }
+}
+
+fn has_class(node: &Node, class: &str) -> bool {
+    let NodeData::Element { attrs, .. } = &node.data else {
+        return false;
+    };
+    attrs
+        .borrow()
+        .iter()
+        .any(|a| a.name.local.as_ref() == "class" && a.value.split_whitespace().any(|t| t == class))
+}
+
+/// Elements under `root` carrying `class`, in document order, not entering a
+/// match (a line is never nested in a line).
+fn descendants_with_class(root: &Rc<Node>, class: &str) -> Vec<Rc<Node>> {
+    let mut found = Vec::new();
+    let mut stack: Vec<Rc<Node>> = root.children.borrow().iter().rev().cloned().collect();
+    while let Some(node) = stack.pop() {
+        if has_class(&node, class) {
+            found.push(node);
+            continue;
+        }
+        stack.extend(node.children.borrow().iter().rev().cloned());
+    }
+    found
+}
+
+fn detach(node: &Rc<Node>) {
+    if let Some(parent) = parent_of(node) {
+        parent
+            .children
+            .borrow_mut()
+            .retain(|c| !Rc::ptr_eq(c, node));
+    }
+}
+
+fn new_element(like: &Node, tag: &str) -> Option<Rc<Node>> {
+    let NodeData::Element { name, .. } = &like.data else {
+        return None;
+    };
+    let mut name = name.clone();
+    name.local = tag.into();
+    Some(Node::new(NodeData::Element {
+        name,
+        attrs: std::cell::RefCell::new(Vec::new()),
+        template_contents: std::cell::RefCell::new(None),
+        mathml_annotation_xml_integration_point: false,
+    }))
+}
+
+/// Put `<pre><code>text</code></pre>` right before `node`, and drop the
+/// element before that when it carries one of `gutters` (its line numbers).
+/// `false` when `node` has no parent to hold the block.
+fn insert_code_block_before(node: &Rc<Node>, text: &str, gutters: &[&str]) -> bool {
+    let Some(parent) = parent_of(node) else {
+        return false;
+    };
+    let (Some(pre), Some(code)) = (new_element(node, "pre"), new_element(node, "code")) else {
+        return false;
+    };
+    let text = Node::new(NodeData::Text {
+        contents: std::cell::RefCell::new(text.into()),
+    });
+    text.parent.set(Some(Rc::downgrade(&code)));
+    code.children.borrow_mut().push(text);
+    code.parent.set(Some(Rc::downgrade(&pre)));
+    pre.children.borrow_mut().push(code);
+    pre.parent.set(Some(Rc::downgrade(&parent)));
+    let mut siblings = parent.children.borrow_mut();
+    let Some(i) = siblings.iter().position(|c| Rc::ptr_eq(c, node)) else {
+        return false;
+    };
+    let previous = siblings[..i]
+        .iter()
+        .rposition(|c| matches!(c.data, NodeData::Element { .. }));
+    let at = match previous {
+        Some(p) if gutters.iter().any(|g| has_class(&siblings[p], g)) => {
+            siblings.remove(p);
+            i - 1
+        }
+        _ => i,
+    };
+    siblings.insert(at, pre);
+    true
+}
+
+/// Whether anything under `node` is an element that carries content without
+/// text (an image, a frame).
+fn holds_media(node: &Rc<Node>) -> bool {
+    let mut stack: Vec<Rc<Node>> = node.children.borrow().iter().cloned().collect();
+    while let Some(n) = stack.pop() {
+        if matches!(
+            element_tag(&n),
+            Some(
+                "img"
+                    | "svg"
+                    | "picture"
+                    | "video"
+                    | "audio"
+                    | "iframe"
+                    | "object"
+                    | "embed"
+                    | "canvas"
+            )
+        ) {
+            return true;
+        }
+        stack.extend(n.children.borrow().iter().cloned());
+    }
+    false
 }
 
 /// Deepest element level handed to htmd. Chromium's HTML parser caps the DOM
@@ -855,12 +1027,34 @@ pub fn drop_skip_links(md: &str) -> String {
     out
 }
 
+/// `f` applied to each run of lines outside backtick fences; fenced lines,
+/// fence markers included, are kept byte for byte.
+pub(crate) fn outside_fences(md: &str, f: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut prose = String::new();
+    let mut fence = None;
+    for line in md.split_inclusive('\n') {
+        if fence_boundary(&mut fence, line) || fence.is_some() {
+            if !prose.is_empty() {
+                out.push_str(&f(&std::mem::take(&mut prose)));
+            }
+            out.push_str(line);
+        } else {
+            prose.push_str(line);
+        }
+    }
+    if !prose.is_empty() {
+        out.push_str(&f(&prose));
+    }
+    out
+}
+
 /// Whether `line` opens or closes a backtick fence, tracking the open fence's
 /// length in `open`. As in CommonMark, a fence of N backticks closes only on a
 /// run of at least N, so the ``` lines of a sample inside a ```` fence are
 /// content (a fenced README in a `<pre>`). Text after the closing run is
 /// tolerated: htmd writes a copy button left in the `<pre>` there (`` ```Copy``).
-fn fence_boundary(open: &mut Option<usize>, line: &str) -> bool {
+pub(crate) fn fence_boundary(open: &mut Option<usize>, line: &str) -> bool {
     let t = line.trim();
     // htmd puts a list item's first block on its marker line: `1.  ```` opens.
     let t = LIST_ITEM_RE
@@ -1944,5 +2138,179 @@ mod tests {
         for md in ["", "\n", "a\n\n\nb\n", "# T\n\n* [Home](/)\n"] {
             assert_eq!(drop_skip_links(md), md, "{md}");
         }
+    }
+
+    /// The one fenced block in `md`, without its fence lines.
+    fn only_fence(md: &str) -> String {
+        let lines: Vec<&str> = md.lines().collect();
+        let fences: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].starts_with("```"))
+            .collect();
+        assert_eq!(fences.len(), 2, "expected one fenced block, got {md:?}");
+        lines[fences[0] + 1..fences[1]].join("\n")
+    }
+
+    #[test]
+    fn github_blob_view_becomes_one_code_block_without_line_numbers() {
+        let html = r#"<body><h1>lib.rs</h1><div class="react-code-file-contents">
+<div class="react-line-numbers"><div data-line-number="1" class="react-line-number react-code-text">1</div><div data-line-number="2" class="react-line-number react-code-text">2</div><div data-line-number="3" class="react-line-number react-code-text">3</div><div data-line-number="4" class="react-line-number react-code-text">4</div></div>
+<div class="react-code-lines">
+<div class="react-code-text react-code-line-contents"><div><div id="LC1" class="react-file-line html-div" data-line-number="1"><span class="pl-c1">#![allow(</span>clippy::cognitive_complexity)]</div></div></div>
+<div class="react-code-text react-code-line-contents"><div><div id="LC2" class="react-file-line html-div" data-line-number="2">
+</div></div></div>
+<div class="react-code-text react-code-line-contents"><div><div id="LC3" class="react-file-line html-div" data-line-number="3">    <span class="pl-k">pub</span> fn is_unpin&lt;T: Unpin&gt;() {}</div></div></div>
+<div class="react-code-text react-code-line-contents"><div><div id="LC4" class="react-file-line html-div" data-line-number="4">let a = [1, 2]; // `x`</div></div></div>
+</div></div></body>"#;
+        let md = html_to_markdown(html);
+        assert_eq!(
+            only_fence(&md),
+            "#![allow(clippy::cognitive_complexity)]\n\n    pub fn is_unpin<T: Unpin>() {}\nlet a = [1, 2]; // `x`",
+            "got {md:?}"
+        );
+        assert!(md.contains("# lib.rs"), "{md:?}");
+        assert!(
+            !md.lines().any(|l| l.trim() == "1" || l.trim() == "4"),
+            "line-number gutter leaked: {md:?}"
+        );
+    }
+
+    #[test]
+    fn gist_line_table_becomes_one_code_block() {
+        let html = r#"<div class="blob-wrapper"><table class="highlight tab-size js-file-line-container">
+<tr><td id="file-a-L1" class="blob-num js-line-number" data-line-number="1"></td><td id="file-a-LC1" class="blob-code blob-code-inner js-file-line">{"name": "graph_x",</td></tr>
+<tr><td id="file-a-L2" class="blob-num js-line-number" data-line-number="2"></td><td id="file-a-LC2" class="blob-code blob-code-inner js-file-line"> "children": [</td></tr>
+<tr><td id="file-a-L3" class="blob-num js-line-number" data-line-number="3"></td><td id="file-a-LC3" class="blob-code blob-code-inner js-file-line">  {"size": 3534}]}</td></tr>
+</table></div>"#;
+        let md = html_to_markdown(html);
+        assert_eq!(
+            only_fence(&md),
+            "{\"name\": \"graph_x\",\n \"children\": [\n  {\"size\": 3534}]}",
+            "got {md:?}"
+        );
+        // The same with table normalization on.
+        let normalized = html_to_markdown_with(html, true);
+        assert_eq!(only_fence(&normalized), only_fence(&md));
+    }
+
+    #[test]
+    fn gitiles_file_table_becomes_one_code_block() {
+        let html = r#"<table class="FileContents">
+<tr class="u-pre u-monospace FileContents-line"><td class="u-lineNum u-noSelect FileContents-lineNum" data-line-number="1"></td><td class="FileContents-lineContents" id="1"><span class="com">// Copyright 2012 The Authors</span></td></tr>
+<tr class="u-pre u-monospace FileContents-line"><td class="u-lineNum u-noSelect FileContents-lineNum" data-line-number="2"></td><td class="FileContents-lineContents" id="2"><span class="com">// the "*/foo_bar/*=2" pattern</span></td></tr>
+<tr class="u-pre u-monospace FileContents-line"><td class="u-lineNum u-noSelect FileContents-lineNum" data-line-number="3"></td><td class="FileContents-lineContents" id="3"><span class="kwd">#define</span> LOG_IS_ON(x)</td></tr>
+</table>"#;
+        let md = html_to_markdown(html);
+        assert_eq!(
+            only_fence(&md),
+            "// Copyright 2012 The Authors\n// the \"*/foo_bar/*=2\" pattern\n#define LOG_IS_ON(x)",
+            "got {md:?}"
+        );
+    }
+
+    #[test]
+    fn code_with_a_backtick_fence_gets_a_longer_fence() {
+        let html = r#"<table class="FileContents"><tr><td class="FileContents-lineContents">```rust</td></tr><tr><td class="FileContents-lineContents">```</td></tr></table>"#;
+        let md = html_to_markdown(html);
+        assert!(
+            md.contains("````"),
+            "fence must outgrow the code's backticks: {md:?}"
+        );
+        assert!(md.contains("```rust\n```"), "{md:?}");
+    }
+
+    #[test]
+    fn tables_that_only_resemble_a_viewer_are_unchanged() {
+        for html in [
+            // a line class with no viewer container around it
+            r#"<table><tr><th>a</th></tr><tr><td class="blob-code blob-code-inner">x_y</td></tr></table>"#,
+            // a viewer class on a container that holds no line
+            r#"<div class="react-code-lines"><p>some_text</p></div>"#,
+            // class tokens are exact: a prefix does not count
+            r#"<table class="FileContents-wide"><tr><td class="FileContents-lineContents">a_b</td></tr></table>"#,
+            // an image inside a line would be lost when the line is read as text
+            r#"<table class="js-file-line-container"><tr><td class="blob-code">x_1 <img alt="diagram" src="/d.png"></td></tr></table>"#,
+        ] {
+            let tree = CONVERTER.html_to_tree(html).unwrap();
+            let before = CONVERTER.tree_to_markdown(&tree);
+            code_viewers_to_pre(&tree);
+            assert_eq!(CONVERTER.tree_to_markdown(&tree), before, "{html}");
+            assert!(!html_to_markdown(html).contains("```"), "{html}");
+        }
+    }
+
+    #[test]
+    fn each_file_of_a_gist_gets_its_own_block_in_order() {
+        let html = r#"<div class="file"><strong>a.py</strong><table class="js-file-line-container"><tr><td class="blob-num"></td><td class="blob-code">print(1)</td></tr></table></div>
+<div class="file"><strong>b.md</strong><table class="js-file-line-container"><tr><td class="blob-num"></td><td class="blob-code">See [](#top) and ![](data:image/png;base64,iVBORw0KGgo=)</td></tr></table></div>"#;
+        let md = html_to_markdown(html);
+        let a = md.find("**a.py**").expect("first file name");
+        let one = md.find("```\nprint(1)\n```").expect("first file");
+        let b = md.find("**b.md**").expect("second file name");
+        // An empty anchor and a data URI are content inside a code block.
+        let two = md
+            .find("```\nSee [](#top) and ![](data:image/png;base64,iVBORw0KGgo=)\n```")
+            .unwrap_or_else(|| panic!("second file kept verbatim: {md:?}"));
+        assert!(a < one && one < b && b < two, "{md:?}");
+    }
+
+    #[test]
+    fn content_beside_the_lines_stays_after_the_block() {
+        // GitHub's full render of a long file: its own gutter class, and a
+        // truncation link inside the container after the last line.
+        let html = r#"<div class="react-code-file-contents"><div class="react-line-numbers-no-virtualization"><div class="w"><div data-line-number="1">1</div><div data-line-number="2">2</div></div></div><div class="react-code-lines"><div><div class="react-no-virtualization-wrapper"><div id="LC1" class="react-code-text react-file-line html-div ">int x_1;</div>
+<div id="LC2" class="react-code-text react-file-line html-div ">int y_2;</div></div></div><div class="truncated"><a href="/raw/f.c">View remainder of file in raw view</a></div></div></div>"#;
+        let md = html_to_markdown(html);
+        let block = md
+            .find("```\nint x_1;\nint y_2;\n```")
+            .unwrap_or_else(|| panic!("{md:?}"));
+        let link = md
+            .find("[View remainder of file in raw view](/raw/f.c)")
+            .unwrap_or_else(|| panic!("truncation link lost: {md:?}"));
+        assert!(block < link, "{md:?}");
+        assert!(
+            !md.lines().any(|l| l.trim() == "1" || l.trim() == "2"),
+            "{md:?}"
+        );
+
+        // A note or an image beside the lines is kept too.
+        for (html, kept) in [
+            (
+                r#"<div class="FileContents"><p>Read this note first.</p><span class="FileContents-lineContents">a_b</span></div>"#,
+                "Read this note first.",
+            ),
+            (
+                r#"<table class="FileContents"><tr><td class="FileContents-lineContents">x_1 = 1</td></tr><tr><td><img alt="Warning" src="/w.png"></td></tr></table>"#,
+                "![Warning](/w.png)",
+            ),
+        ] {
+            let md = html_to_markdown(html);
+            assert!(md.contains(kept), "{html}: {md:?}");
+            assert_eq!(md.matches("```").count(), 2, "{html}: {md:?}");
+        }
+    }
+
+    #[test]
+    fn a_viewer_drops_only_its_own_gutter_and_trailing_blank_lines() {
+        // The second gutter belongs to no viewer (its container holds no
+        // line), so it stays.
+        let html = r#"<div><div class="react-line-numbers"><div>1</div><div>2</div></div><div class="react-code-lines"><div class="react-file-line">a = 1</div><div class="react-file-line">
+</div></div><div class="react-line-numbers"><div>91</div></div><div class="react-code-lines"><p>note_here</p></div></div>"#;
+        let md = html_to_markdown(html);
+        assert!(md.contains("```\na = 1\n```"), "{md:?}");
+        assert!(md.contains("91") && md.contains("note"), "{md:?}");
+        assert!(
+            !md.lines().any(|l| l.trim() == "1" || l.trim() == "2"),
+            "{md:?}"
+        );
+    }
+
+    #[test]
+    fn empty_anchors_and_data_uris_still_go_outside_code() {
+        let md = html_to_markdown(
+            r##"<h2><a href="#x"></a>Title</h2><p>Logo <img src="data:image/png;base64,iVBORw0KGgoAAAA"></p><pre><code>[](#keep)</code></pre>"##,
+        );
+        assert!(!md.contains("(#x)"), "{md:?}");
+        assert!(!md.contains("data:image/png"), "{md:?}");
+        assert!(md.contains("[](#keep)"), "{md:?}");
     }
 }
