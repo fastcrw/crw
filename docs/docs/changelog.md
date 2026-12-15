@@ -8,6 +8,13 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.56.3](https://github.com/fastcrw/crw/compare/v0.56.2...v0.56.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **extract:** write source-file viewers as one fenced code block ([06e3eab](https://github.com/fastcrw/crw/commit/06e3eab7386bcffeaf7ef48af4aba97803ac4331))
+
 ## [0.56.2](https://github.com/fastcrw/crw/compare/v0.56.1...v0.56.2) (2026-12-14)
 
 
