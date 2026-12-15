@@ -370,7 +370,7 @@ print(f&quot;Found {len(doc_urls)} documentation pages&quot;)
   }' | jq '.data.links | length'
 # 87</code></pre></p>
 <p>::</div>
-    </div></p>
+</div></p>
 <p><strong>Expected response shape:</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
@@ -448,7 +448,7 @@ curl -s -X POST https://api.fastcrw.com/v1/scrape \
   }' | jq '.data.chunks | length'
 # 3</code></pre></p>
 <p>::</div>
-    </div></p>
+</div></p>
 <p><strong>Expected shape of one page result:</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;markdown&quot;: &quot;# Models\n\nPydantic models are...&quot;,
@@ -552,9 +552,9 @@ Fields can have default values set either directly or via `Field(default=...)`:<
 <p>python
 from pydantic import BaseModel, Field</p>
 <p>class User(BaseModel):
-    name: str
-    age: int = 0          # direct default
-    bio: str = Field(default=&quot;&quot;, description=&quot;Short bio&quot;)</p>
+name: str
+age: int = 0          # direct default
+bio: str = Field(default=&quot;&quot;, description=&quot;Short bio&quot;)</p>
 <pre><code>[score=0.843] https://docs.pydantic.dev/latest/concepts/models/
 ## Field Definitions
 

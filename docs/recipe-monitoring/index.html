@@ -397,7 +397,7 @@ print(&quot;monitor id :&quot;, data[&quot;id&quot;])
 print(&quot;next run   :&quot;, data[&quot;nextRunAt&quot;])
 print(&quot;webhook secret (save this — shown once):&quot;, data.get(&quot;webhookSecret&quot;))</code></pre></p>
 <p>::</div>
-    </div></p>
+</div></p>
 <p><strong>Store the <code>webhookSecret</code> now.</strong> It is returned once in the create response and never again. You need it to verify signatures.</p>
 <h3 id="expected-response">Expected response</h3>
 <pre data-lang="json"><code class="language-json">{
@@ -636,7 +636,7 @@ for page in check.get(&quot;pages&quot;, []):
         print(page[&quot;url&quot;])
         print(page.get(&quot;diffText&quot;, &quot;(no text diff)&quot;))</code></pre></p>
 <p>::</div>
-    </div></p>
+</div></p>
 <hr>
 <h2 id="what-the-slack-alert-looks-like">What the Slack alert looks like</h2>
 <p>When the judge marks a change meaningful your <code>#pricing-alerts</code> channel gets:</p>

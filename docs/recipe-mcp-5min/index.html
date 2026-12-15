@@ -428,9 +428,9 @@ Find current sources, not training data.</code></pre>
         &quot;type&quot;: &quot;text&quot;,
         &quot;text&quot;: &quot;{\&quot;success\&quot;:true,\&quot;data\&quot;:{\&quot;markdown\&quot;:\&quot;# async fn in traits is now stable\\n\\nRust 1.78 stabilizes `async fn` in traits (RFC 3185). You can now write:\\n\\n</code></pre>
 <p>rust\ntrait Fetcher {\n    async fn fetch(&amp;self, url: &amp;str) -&gt; Result&lt;String, Error&gt;;\n}\n```\n\nwithout adding the <code>async-trait</code> proc-macro crate as a dependency.\n\n## What changes\n\n- <code>async fn</code> in public trait methods works on stable.\n- Return-position <code>impl Trait</code> (RPIT) in traits is also stable.\n- The <code>async-trait</code> crate still works and is useful for object-safe traits (dyn Trait).\n\n## Migration\n\nRemove <code>#[async_trait]</code> attributes and the crate dependency for non-dyn traits. Dynamic dispatch still requires a workaround or the <code>async-trait</code> crate.\n\n## Credits\n\nThis feature was stabilized after 3 years of design work led by @nikomatsakis and the async working group.&quot;,&quot;metadata&quot;:{&quot;sourceURL&quot;:&quot;<a href="https://this-week-in-rust.org/blog/2025/01/async-trait-stable%5C%22,%5C%22title%5C%22:%5C%22async">https://this-week-in-rust.org/blog/2025/01/async-trait-stable\&quot;,\&quot;title\&quot;:\&quot;async</a> fn in traits is now stable&quot;,&quot;statusCode&quot;:200,&quot;renderedWith&quot;:&quot;http&quot;,&quot;elapsedMs&quot;:450}}}&quot;
-      }
-    ]
-  }
+}
+]
+}
 }</p>
 <pre><code>
 &gt; **Response shape note:** In cloud/proxy mode (`CRW_API_URL=https://api.fastcrw.com`), `crw-mcp` forwards the call to the REST API and returns the full envelope `{&quot;success&quot;:true,&quot;data&quot;:{...}}` verbatim as `content[0].text`. In local embedded mode (`npx crw-mcp` with no API URL resolved, or with `CRW_LOCAL` truthy), the MCP server returns the bare `ScrapeData` shape `{&quot;markdown&quot;:&quot;...&quot;,&quot;metadata&quot;:{...}}` directly, without the `success`/`data` wrapper.
