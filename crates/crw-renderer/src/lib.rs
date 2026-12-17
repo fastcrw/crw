@@ -150,6 +150,14 @@ tokio::task_local! {
     pub static REQUEST_ACTIONS: Option<Arc<[crw_core::actions::ScrapeAction]>>;
 }
 
+tokio::task_local! {
+    /// The current scrape's normalized `networkUrls` patterns. Set by
+    /// [`crw_crawl::single::scrape_url`] when `formats` contains `Network`;
+    /// read in `cdp.rs` to capture matching responses and by the routing
+    /// below to keep the request on a Chrome tier. `None` = no capture.
+    pub static REQUEST_NETWORK: Option<Arc<[String]>>;
+}
+
 /// What every cloak call of one scrape shares. The ladder can reach the cloak
 /// tier more than once for a page (cloak-first, then again on escalation), so
 /// the page, not the call, owns these:
@@ -280,24 +288,36 @@ pub fn actions_requested() -> bool {
     REQUEST_ACTIONS.try_with(|a| a.is_some()).unwrap_or(false)
 }
 
+/// Whether the current task asked for the `network` format.
+pub fn network_requested() -> bool {
+    REQUEST_NETWORK.try_with(|n| n.is_some()).unwrap_or(false)
+}
+
+/// The current scrape's `networkUrls` patterns, if any.
+pub fn current_network_patterns() -> Option<Arc<[String]>> {
+    REQUEST_NETWORK.try_with(Clone::clone).ok().flatten()
+}
+
 /// The current scrape's actions, if any.
 pub fn current_actions() -> Option<Arc<[crw_core::actions::ScrapeAction]>> {
     REQUEST_ACTIONS.try_with(Clone::clone).ok().flatten()
 }
 
 /// Whether this request must be served by a tier that drives a full Chrome
-/// page ([`renderer_can_screenshot`]): a screenshot to capture or actions to
-/// run. Every ROUTING decision the screenshot format used to make reads this
+/// page ([`renderer_can_screenshot`]): a screenshot to capture, actions to
+/// run or network responses to capture. Every ROUTING decision the screenshot format used to make reads this
 /// instead, so the two can never disagree about which tiers may serve them;
 /// capture-only decisions keep reading [`current_screenshot_req`].
 pub fn page_session_required() -> bool {
-    screenshot_requested() || actions_requested()
+    screenshot_requested() || actions_requested() || network_requested()
 }
 
 /// The start of a fail-closed message for [`page_session_required`].
 fn page_session_reason() -> &'static str {
     if actions_requested() {
         "browser actions were requested"
+    } else if network_requested() {
+        "network capture was requested"
     } else {
         "a screenshot was requested"
     }
@@ -5828,9 +5848,12 @@ impl FallbackRenderer {
             && !cloak_attempted;
         #[cfg(feature = "cloak")]
         // Never for browser actions: cloak replays the page over HTTP, so its body
-        // would come back with the caller's list silently not applied.
+        // would come back with the caller's list silently not applied. Nor for
+        // `network`: cloak captures no responses, so the result would read as
+        // "nothing matched".
         if (route_to_cloak || cloak_after_egress_route)
             && !actions_requested()
+            && !network_requested()
             && let Some(arm) = &self.cloak_arm
         {
             let kind = RendererKind::Cloak;
@@ -6263,6 +6286,7 @@ mod tests {
             budget_settled: false,
             deadline_exceeded: false,
             captured_responses: Vec::new(),
+            network: Vec::new(),
             screenshot: None,
             block: None,
             residential_bytes: None,
@@ -6890,6 +6914,7 @@ mod tests {
                 budget_settled: false,
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
+                network: Vec::new(),
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -6967,6 +6992,7 @@ mod tests {
                 budget_settled: false,
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
+                network: Vec::new(),
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -7845,6 +7871,7 @@ mod tests {
                 budget_settled: false,
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
+                network: Vec::new(),
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -12171,6 +12198,7 @@ mod tests {
                 budget_settled: false,
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
+                network: Vec::new(),
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -12504,6 +12532,7 @@ mod tests {
                 budget_settled: false,
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
+                network: Vec::new(),
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -13608,6 +13637,7 @@ mod tests {
             budget_settled: false,
             deadline_exceeded: false,
             captured_responses: Vec::new(),
+            network: Vec::new(),
             screenshot: None,
             block: None,
             residential_bytes: None,

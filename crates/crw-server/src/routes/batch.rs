@@ -106,6 +106,14 @@ pub async fn start_batch(
     // the per-URL path they would come back as N placeholder documents each
     // labelled as an anti-bot block, for a fault in the caller's own request.
     crw_crawl::single::validate_scrape_template(&template)?;
+    // Every finished batch document stays in memory until the job expires, so
+    // up to 5 MB of captured bodies per URL is refused here.
+    if template
+        .formats
+        .contains(&crw_core::types::OutputFormat::Network)
+    {
+        return Err(CrwError::InvalidRequest(crw_core::network::SCRAPE_ONLY_ERROR.into()).into());
+    }
     template.url = String::new();
 
     // Partition URLs into valid / invalid (SSRF-checked, same guard as

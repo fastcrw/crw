@@ -16,6 +16,7 @@ crw supports 9 output formats. Request multiple formats in a single scrape call.
 | Summary | `summary` | LLM-generated prose summary of the page |
 | Change Tracking | `changeTracking` | Diff-based change detection against a prior snapshot |
 | Screenshot | `screenshot` | PNG screenshot via Chrome/CDP, returned as a `data:image/png;base64,…` URL. Full page: set `screenshotFullPage: true` on `/v1`, or request `screenshot@fullPage` on `/v2` |
+| Network | `network` | Background responses (XHR, fetch, any request the page made) whose URL matches your `networkUrls` patterns, returned next to the page. `/v1/scrape` only. See [Network responses](#network-responses) |
 | Extract | `extract` | Alias for `json` — accepted for Firecrawl compatibility |
 
 ## Which Format Should You Choose?
@@ -166,6 +167,32 @@ For a Responses-compatible endpoint, set `provider = "openai-responses"` and
 use a versioned HTTPS API base such as `https://gateway.example.com/v1`. CRW
 appends `/responses`; a complete endpoint URL is also accepted unchanged.
 
+## Network responses
+
+A single-page app usually loads its data from an API after the page renders. Add `network` to `formats` and name the URLs you want in `networkUrls`, and the scrape returns those responses as the browser received them.
+
+```bash
+curl -X POST https://fastcrw.com/api/v1/scrape \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://hn.algolia.com/?q=rust",
+    "formats": ["markdown", "network"],
+    "networkUrls": ["https://*.algolia.net/*"]
+  }'
+```
+
+`data.network` is an array of `{ url, status, contentType, body, encoding }`. `encoding` is `utf8` for text and `base64` for a binary body. Every status is kept, so an API's 404 comes back too.
+
+- Patterns are URL globs, matched against the whole URL: `*` matches any run of characters. The scheme, the host and the rest are matched separately, so a `*` in the host never reaches into the path. A pattern with no path (`https://api.example.com`) covers that whole host. 1 to 10 patterns, each starting with `http://`, `https://` or `*://`, up to 2048 characters.
+- Write patterns the way the browser reports a URL: punycode hosts, percent-encoded paths, no `#fragment`. A default port (`:443`, `:80`) is dropped for you. URLs longer than 8 KB are not matched.
+- Requests made by the page itself are captured; requests from a cross-origin iframe or a worker are not. CORS preflight requests are not captured either.
+- At most 20 responses, 1 MB each and 5 MB in total per page. When a matched response is not returned (a limit, a cancelled load), `warnings` says so, so a missing body never looks like "nothing matched".
+- `network` with zero matches returns `"network": []`.
+- The capture needs a Chrome tier, like `screenshot`: `renderJs: false` or a non-Chrome `renderer` is a 400. A network request is never answered from the page cache.
+- Images, media, fonts and known tracker hosts may not be fetched by the browser at all, so they may not be captured.
+- `/v1/scrape` only. Crawl, batch scrape and search return a 400 for it.
+
 ## Response Shape
 
 Each format populates a corresponding field in the response `data` object:
@@ -208,6 +235,7 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `json` | `object / null` | `formats` includes `json` AND `jsonSchema` provided AND LLM configured |
 | `summary` | `string / null` | `formats` includes `summary` AND LLM configured |
 | `changeTracking` | `object / null` | `formats` includes `changeTracking` |
+| `network` | `object[] / null` | `formats` includes `network`. See [Network responses](#network-responses) |
 | `llmUsage` | `object / null` | Set on any LLM-touching request — see [LLM Usage](#llm-usage-object) |
 | `chunks` | `ChunkResult[] / null` | `chunkStrategy` provided |
 | `warnings` | `string[]` | Per-feature non-fatal notices (truncation, summary failure, etc.) — always an array |
@@ -288,4 +316,5 @@ If you are debugging extraction quality, request both `markdown` and `json` for 
 
 - `screenshot` — needs a browser tier that can capture: Chrome (`chrome`, `chrome_proxy`) or Playwright. LightPanda and Camoufox cannot capture, so an instance configured with only those refuses a screenshot request instead of returning an empty one. Sending `renderJs: false` together with `screenshot` is a 400 (a screenshot requires JS rendering). Check `screenshot.supported` on `GET /v1/capabilities` before requesting it.
 - `json` and `summary` — need an LLM: either a server-side key or a per-request `llmApiKey`. `GET /v1/capabilities` lists them under `formats.llmRequired`.
+- `network`: needs a Chrome tier, like `screenshot`, and `networkUrls`. Listed in `formats.supported` on `GET /v1/capabilities` when available. `/v1/scrape` only.
 - `actions`: browser steps (`wait`, `click`, `write`, `press`, `scroll`) need a Chrome tier, like `screenshot`. See [Browser actions](/docs/scraping#browser-actions).

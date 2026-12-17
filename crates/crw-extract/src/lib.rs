@@ -1041,6 +1041,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         .and_then(|(strategy, md)| chunk_markdown(md, strategy, query, filter_mode, top_k));
 
     Ok(ScrapeData {
+        network: None,
         markdown: md,
         // Set at the scrape choke point (crw-crawl::single::scrape_url) where
         // crw-diff is available; the extractor stays free of crw-diff.

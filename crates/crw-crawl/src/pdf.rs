@@ -542,6 +542,7 @@ fn build_scrape_data(
     };
 
     ScrapeData {
+        network: None,
         markdown: if want_markdown {
             Some(extract.markdown)
         } else {

@@ -601,6 +601,7 @@ mod tests {
     fn minimal_doc() -> V2Document {
         use crw_core::types::{PageMetadata, ScrapeData};
         let data = ScrapeData {
+            network: None,
             markdown: Some("# hi".into()),
             source_hash: None,
             html: None,

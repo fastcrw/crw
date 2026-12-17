@@ -834,6 +834,7 @@ fn build_request(
             prompt: None,
         });
     ScrapeRequest {
+        network_urls: Vec::new(),
         url,
         formats,
         only_main_content,

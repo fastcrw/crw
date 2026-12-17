@@ -1022,7 +1022,8 @@
                 "json",
                 "summary",
                 "changeTracking",
-                "screenshot"
+                "screenshot",
+                "network"
               ]
             },
             "default": [
@@ -1058,6 +1059,14 @@
             "type": "boolean",
             "default": false,
             "description": "Capture the whole page rather than the viewport, for `formats: [\"screenshot\"]`."
+          },
+          "networkUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "description": "URL patterns for `formats: [\"network\"]` (required with it): 1 to 10 whole-URL globs starting with `http://`, `https://` or `*://`, where `*` matches any run of characters. `/v1/scrape` only."
           },
           "maxAge": {
             "type": "integer",

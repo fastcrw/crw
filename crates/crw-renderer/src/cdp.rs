@@ -2,6 +2,7 @@ use crate::is_proxy_tunnel_error;
 use async_trait::async_trait;
 use crw_core::error::{CrwError, CrwResult};
 use crw_core::log_url::{LogErr, LogUrl};
+use crw_core::network::{self, NetworkResponse};
 use crw_core::types::{CapturedNetworkResponse, FetchResult};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -2022,6 +2023,242 @@ async fn run_network_capture_pump(
     }
 }
 
+/// Most matched responses waiting for `loadingFinished` at once.
+const NET_MATCH_MAX_PENDING: usize = 200;
+
+/// What one render captured: the extraction fallback's responses, and the
+/// `network` format's matched ones with a count of the matches it lost.
+#[derive(Debug, Default)]
+struct CdpCaptures {
+    responses: Vec<CapturedNetworkResponse>,
+    network: Vec<NetworkResponse>,
+    network_missed: usize,
+}
+
+impl CdpCaptures {
+    /// The one warning that says a `network` result is partial, so a lost
+    /// match never reads as "nothing matched".
+    fn missed_warning(&self) -> Option<String> {
+        (self.network_missed > 0).then(|| {
+            format!(
+                "network capture incomplete: at least {} matched response(s) not returned",
+                self.network_missed
+            )
+        })
+    }
+}
+
+/// Shared between the matched-capture pump and the render that owns it.
+/// `outstanding` is what the pump still holds (waiting for `loadingFinished`
+/// or a body read); whatever is left when the pump is dropped was lost.
+#[derive(Debug, Default)]
+struct MatchedCapture {
+    network: Vec<NetworkResponse>,
+    missed: usize,
+    outstanding: usize,
+}
+
+/// A matched response waiting for its body.
+struct PendingMatch {
+    url: String,
+    status: u16,
+    mime: Option<String>,
+    /// Decoded bytes seen so far (`Network.dataReceived`). `encodedDataLength`
+    /// is the transfer size, so a compressed body is judged on this instead.
+    decoded: usize,
+}
+
+/// Boxed so the pump can name the type of its in-flight reads.
+fn read_matched_body<'a>(
+    conn: &'a CdpConnection,
+    session_id: &'a str,
+    request_id: String,
+    pending: PendingMatch,
+) -> futures::future::BoxFuture<'a, (PendingMatch, CrwResult<serde_json::Value>)> {
+    Box::pin(async move {
+        let res = conn
+            .send_recv(
+                "Network.getResponseBody",
+                serde_json::json!({ "requestId": request_id }),
+                Some(session_id),
+                NET_CAPTURE_GETBODY_TIMEOUT,
+            )
+            .await;
+        (pending, res)
+    })
+}
+
+/// Capture the responses whose URL matches the request's `networkUrls`, for
+/// the `network` format. Separate from [`run_network_capture_pump`], whose
+/// filter and caps feed extraction and stay as they are.
+///
+/// A match is remembered on `responseReceived` and read on `loadingFinished`,
+/// when its body is complete. Any status, MIME type and size up to the
+/// per-body cap is kept; a binary body comes back base64. A read slot and its
+/// share of the byte budget are taken before `getResponseBody` is sent, so at
+/// most [`network::MAX_RESPONSES`] reads are ever in flight.
+///
+/// When `stop` flips, no new response is taken; the pump finishes what it
+/// holds and returns. The caller bounds that drain.
+async fn run_matched_capture_pump(
+    conn: &CdpConnection,
+    mut rx: broadcast::Receiver<CdpEvent>,
+    patterns: Arc<[String]>,
+    session_id: &str,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    out: Arc<StdMutex<MatchedCapture>>,
+) {
+    use futures::stream::{FuturesUnordered, StreamExt};
+    let mut pending: HashMap<String, PendingMatch> = HashMap::new();
+    let mut reads: FuturesUnordered<
+        futures::future::BoxFuture<'_, (PendingMatch, CrwResult<serde_json::Value>)>,
+    > = FuturesUnordered::new();
+    let mut slots = 0usize;
+    let mut bytes = 0usize;
+    // Bytes promised to reads still in flight, so their sum stays in budget too.
+    let mut reserved = 0usize;
+    let mut stopping = false;
+    let mut closed = false;
+    let mut missed = 0usize;
+    loop {
+        if let Ok(mut o) = out.lock() {
+            o.missed = missed;
+            o.outstanding = pending.len() + reads.len();
+        }
+        if (stopping || closed) && pending.is_empty() && reads.is_empty() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            Some((m, res)) = reads.next(), if !reads.is_empty() => {
+                reserved = reserved.saturating_sub(m.decoded);
+                // A 204/304 has no body to read, and Chrome may say so with an
+                // error: that is an empty body, not a lost response.
+                let no_body = matches!(m.status, 204 | 304);
+                let body = res.ok().and_then(|v| {
+                    let base64 = v.get("base64Encoded").and_then(|b| b.as_bool()).unwrap_or(false);
+                    v.get("body").and_then(|b| b.as_str()).map(|b| (b.to_string(), base64))
+                }).or_else(|| no_body.then(|| (String::new(), false)));
+                match body {
+                    Some((body, base64))
+                        if body.len() <= network::MAX_BODY_BYTES
+                            && bytes + body.len() <= network::MAX_TOTAL_BYTES =>
+                    {
+                        bytes += body.len();
+                        if let Ok(mut o) = out.lock() {
+                            o.network.push(NetworkResponse {
+                                url: m.url,
+                                status: m.status,
+                                content_type: m.mime,
+                                body,
+                                encoding: if base64 {
+                                    network::NetworkEncoding::Base64
+                                } else {
+                                    network::NetworkEncoding::Utf8
+                                },
+                            });
+                        }
+                    }
+                    _ => {
+                        missed += 1;
+                        slots = slots.saturating_sub(1);
+                    }
+                }
+            }
+            // Ahead of `stop` on purpose: with `biased`, every event already
+            // queued is handled before a stop is seen, so a response that
+            // finished while the page work was ending is still read.
+            ev = rx.recv(), if !closed => {
+                let ev = match ev {
+                    Ok(ev) => ev,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Dropped events may have held a match; say so.
+                        missed += 1;
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        missed += pending.len();
+                        pending.clear();
+                        closed = true;
+                        continue;
+                    }
+                };
+                if ev.session_id.as_deref() != Some(session_id) {
+                    continue;
+                }
+                let request_id = ev.params.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
+                match ev.method.as_str() {
+                    "Network.responseReceived" if !stopping && !request_id.is_empty() => {
+                        // A CORS preflight is the browser's, not the page's.
+                        if ev.params.get("type").and_then(|t| t.as_str()) == Some("Preflight") {
+                            continue;
+                        }
+                        let Some(resp) = ev.params.get("response") else { continue };
+                        let url = resp.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                        if !network::matches_any(url, &patterns) {
+                            continue;
+                        }
+                        if pending.len() >= NET_MATCH_MAX_PENDING {
+                            missed += 1;
+                            continue;
+                        }
+                        pending.insert(
+                            request_id.to_string(),
+                            PendingMatch {
+                                url: url.to_string(),
+                                status: resp.get("status").and_then(|s| s.as_f64()).map_or(0, |s| s as u16),
+                                mime: resp
+                                    .get("mimeType")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|m| !m.is_empty())
+                                    .map(str::to_string),
+                                decoded: 0,
+                            },
+                        );
+                    }
+                    "Network.dataReceived" => {
+                        if let Some(m) = pending.get_mut(request_id) {
+                            let n = ev.params.get("dataLength").and_then(|v| v.as_f64()).map_or(0, |n| n as usize);
+                            m.decoded = m.decoded.saturating_add(n);
+                        }
+                    }
+                    "Network.loadingFinished" => {
+                        let Some(m) = pending.remove(request_id) else { continue };
+                        let size = ev
+                            .params
+                            .get("encodedDataLength")
+                            .and_then(|v| v.as_f64())
+                            .map_or(0, |n| n as usize)
+                            .max(m.decoded);
+                        if slots >= network::MAX_RESPONSES
+                            || size > network::MAX_BODY_BYTES
+                            || bytes + reserved + size > network::MAX_TOTAL_BYTES
+                        {
+                            missed += 1;
+                            continue;
+                        }
+                        slots += 1;
+                        reserved += size;
+                        let mut m = m;
+                        // From here `decoded` holds the reservation to release.
+                        m.decoded = size;
+                        reads.push(read_matched_body(conn, session_id, request_id.to_string(), m));
+                    }
+                    "Network.loadingFailed" if pending.remove(request_id).is_some() => {
+                        missed += 1;
+                    }
+                    _ => {}
+                }
+            }
+            changed = stop.changed(), if !stopping => {
+                // A dropped sender means the render is gone: stop as well.
+                let _ = changed;
+                stopping = true;
+            }
+        }
+    }
+}
+
 /// Cheap tracker for in-flight network requests. Updated from CDP
 /// `Network.requestWillBeSent` / `loadingFinished` / `loadingFailed` events.
 /// Used by the SPA poll as an alternate "page settled" signal.
@@ -2689,7 +2926,7 @@ impl CdpRenderer {
             truncated,
             settled,
             final_href,
-            captured_responses,
+            captures,
             screenshot,
             _tid,
             actions,
@@ -2717,6 +2954,7 @@ impl CdpRenderer {
         let final_url = final_href.filter(|h| *h != url);
         crate::check_landing(url, final_url.as_deref(), &deadline).await?;
         let budget_warning = self.budget_warning(truncated, settled);
+        let net_warning = captures.missed_warning();
         Ok(FetchResult {
             url: url.to_string(),
             final_url,
@@ -2729,11 +2967,12 @@ impl CdpRenderer {
             warning: budget_warning.clone(),
             render_decision: None,
             credit_cost: 0,
-            warnings: budget_warning.into_iter().collect(),
+            warnings: budget_warning.into_iter().chain(net_warning).collect(),
             truncated,
             budget_settled: truncated && settled,
             deadline_exceeded: deadline.remaining().is_zero(),
-            captured_responses,
+            captured_responses: captures.responses,
+            network: captures.network,
             screenshot,
             block: None,
             residential_bytes: None,
@@ -2903,7 +3142,7 @@ impl CdpRenderer {
             truncated,
             settled,
             final_href,
-            captured_responses,
+            captures,
             screenshot,
             _tid_ignored,
             actions,
@@ -2932,6 +3171,7 @@ impl CdpRenderer {
         let final_url = final_href.filter(|h| *h != url);
         crate::check_landing(url, final_url.as_deref(), &deadline).await?;
         let budget_warning = self.budget_warning(truncated, settled);
+        let net_warning = captures.missed_warning();
         Ok(FetchResult {
             url: url.to_string(),
             final_url,
@@ -2944,11 +3184,12 @@ impl CdpRenderer {
             warning: budget_warning.clone(),
             render_decision: None,
             credit_cost: 0,
-            warnings: budget_warning.into_iter().collect(),
+            warnings: budget_warning.into_iter().chain(net_warning).collect(),
             truncated,
             budget_settled: truncated && settled,
             deadline_exceeded: deadline.remaining().is_zero(),
-            captured_responses,
+            captured_responses: captures.responses,
+            network: captures.network,
             screenshot,
             block: None,
             residential_bytes: None,
@@ -3442,7 +3683,7 @@ impl CdpRenderer {
         bool,
         bool,
         Option<String>,
-        Vec<CapturedNetworkResponse>,
+        CdpCaptures,
         Option<String>,
         String,
         Option<crw_core::actions::ActionsOutcome>,
@@ -4163,6 +4404,27 @@ impl CdpRenderer {
         let cap_pump =
             run_network_capture_pump(conn, conn.subscribe(), captured.clone(), &session_id);
 
+        // `network` format: matched responses only, when the request asked.
+        // Subscribed here, before `work` navigates, so no response is missed.
+        let net_patterns = crate::current_network_patterns();
+        let (net_stop_tx, net_stop_rx) = tokio::sync::watch::channel(false);
+        let net_state: Arc<StdMutex<MatchedCapture>> = Arc::default();
+        let net_rx = net_patterns.as_ref().map(|_| conn.subscribe());
+        let net_pump = {
+            let net_state = net_state.clone();
+            let session_id = session_id.clone();
+            async move {
+                match (net_patterns, net_rx) {
+                    (Some(p), Some(rx)) => {
+                        run_matched_capture_pump(conn, rx, p, &session_id, net_stop_rx, net_state)
+                            .await
+                    }
+                    _ => std::future::pending::<()>().await,
+                }
+            }
+        };
+        tokio::pin!(net_pump);
+
         // Network-idle pump (tracker constructed earlier). Fed by `Network.*`
         // events; SPA poll consults the tracker for an early exit when XHR
         // traffic settles before body innerText hits the threshold.
@@ -4230,6 +4492,9 @@ impl CdpRenderer {
                 _ = cap_pump => Err(CrwError::RendererError(
                     "network capture pump exited unexpectedly".into(),
                 )),
+                _ = &mut net_pump => Err(CrwError::RendererError(
+                    "matched network capture pump exited unexpectedly".into(),
+                )),
                 _ = idle_pump => Err(CrwError::RendererError(
                     "network idle pump exited unexpectedly".into(),
                 )),
@@ -4244,11 +4509,29 @@ impl CdpRenderer {
                 _ = cap_pump => Err(CrwError::RendererError(
                     "network capture pump exited unexpectedly".into(),
                 )),
+                _ = &mut net_pump => Err(CrwError::RendererError(
+                    "matched network capture pump exited unexpectedly".into(),
+                )),
                 _ = idle_pump => Err(CrwError::RendererError(
                     "network idle pump exited unexpectedly".into(),
                 )),
             }
         };
+
+        // Let the matched-capture pump finish the bodies it holds, inside the
+        // request's deadline. Only a successful render waits; a failed one has
+        // no document to return them with.
+        if outcome.is_ok() && crate::network_requested() {
+            let _ = net_stop_tx.send(true);
+            // At most 1 s and at most half of what is left, so the URL read and
+            // the page release after this keep their time.
+            let drain = Duration::from_secs(1).min(deadline.remaining() / 2);
+            let _ = tokio::time::timeout(drain, &mut net_pump).await;
+        }
+        let (network, network_missed) = net_state
+            .lock()
+            .map(|mut o| (std::mem::take(&mut o.network), o.missed + o.outstanding))
+            .unwrap_or_default();
 
         // Any request whose check was still running when the pump was dropped is
         // still paused. Failing them explicitly releases the browser's own state
@@ -4385,7 +4668,11 @@ impl CdpRenderer {
             truncated,
             settled,
             final_href,
-            captured_drained,
+            CdpCaptures {
+                responses: captured_drained,
+                network,
+                network_missed,
+            },
             screenshot,
             target_id,
             actions,
@@ -5336,6 +5623,186 @@ mod tests {
                   (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
         let r = r.with_user_agent(ua);
         assert_eq!(r.user_agent, ua);
+    }
+
+    /// The `network` format's pump against synthetic events and a fake browser
+    /// that answers `Network.getResponseBody`: matched responses of any status
+    /// and type come back (binary as base64), unmatched and other-session ones
+    /// are ignored, and an oversized or cancelled match is counted as missed.
+    #[tokio::test]
+    async fn matched_capture_pump_keeps_matches_and_counts_losses() {
+        use super::{
+            CdpConnection, CdpEvent, MatchedCapture, StdMutex, broadcast, network,
+            run_matched_capture_pump,
+        };
+        use futures::{SinkExt, StreamExt};
+        use std::sync::Arc;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_url = format!("ws://{}/devtools/browser/t", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let req: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let result = match req["params"]["requestId"].as_str() {
+                    Some("r1") => {
+                        serde_json::json!({ "body": "{\"a\":1}", "base64Encoded": false })
+                    }
+                    Some("r2") => serde_json::json!({ "body": "AAEC", "base64Encoded": true }),
+                    _ => serde_json::json!({}),
+                };
+                let reply = serde_json::json!({ "id": req["id"], "result": result });
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let conn = CdpConnection::connect(&ws_url, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        let ev = |method: &str, params: serde_json::Value, session: &str| CdpEvent {
+            method: method.to_string(),
+            params,
+            session_id: Some(session.to_string()),
+        };
+        let resp = |id: &str, url: &str, status: u16, mime: &str| {
+            serde_json::json!({ "requestId": id, "type": "Fetch",
+                "response": { "url": url, "status": status, "mimeType": mime } })
+        };
+        let done =
+            |id: &str, len: usize| serde_json::json!({ "requestId": id, "encodedDataLength": len });
+        let events = [
+            ev(
+                "Network.responseReceived",
+                resp("r1", "https://api.x.com/v1/a", 200, "application/json"),
+                "s",
+            ),
+            ev(
+                "Network.responseReceived",
+                resp(
+                    "r2",
+                    "https://api.x.com/v1/b",
+                    404,
+                    "application/octet-stream",
+                ),
+                "s",
+            ),
+            ev(
+                "Network.responseReceived",
+                resp("r3", "https://cdn.x.com/app.js", 200, "text/javascript"),
+                "s",
+            ),
+            ev(
+                "Network.responseReceived",
+                resp("r4", "https://api.x.com/v1/big", 200, "application/json"),
+                "s",
+            ),
+            ev(
+                "Network.responseReceived",
+                resp("r5", "https://api.x.com/v1/cut", 200, "application/json"),
+                "s",
+            ),
+            ev(
+                "Network.responseReceived",
+                resp("r6", "https://api.x.com/v1/other", 200, "application/json"),
+                "other",
+            ),
+            ev(
+                "Network.dataReceived",
+                serde_json::json!({ "requestId": "r4",
+                "dataLength": network::MAX_BODY_BYTES + 1, "encodedDataLength": 10 }),
+                "s",
+            ),
+            ev("Network.loadingFinished", done("r1", 7), "s"),
+            ev("Network.loadingFinished", done("r2", 3), "s"),
+            ev("Network.loadingFinished", done("r3", 9), "s"),
+            ev("Network.loadingFinished", done("r4", 10), "s"),
+            ev(
+                "Network.loadingFailed",
+                serde_json::json!({ "requestId": "r5" }),
+                "s",
+            ),
+            ev("Network.loadingFinished", done("r6", 5), "other"),
+            // A CORS preflight on a matching URL is not the page's response.
+            ev(
+                "Network.responseReceived",
+                serde_json::json!({ "requestId": "r7", "type": "Preflight",
+                    "response": { "url": "https://api.x.com/v1/a", "status": 204 } }),
+                "s",
+            ),
+            ev("Network.loadingFinished", done("r7", 0), "s"),
+            // A 204 has no body to read: kept, empty, not counted as lost.
+            ev(
+                "Network.responseReceived",
+                resp("r8", "https://api.x.com/v1/empty", 204, ""),
+                "s",
+            ),
+            ev("Network.loadingFinished", done("r8", 0), "s"),
+        ];
+
+        let patterns: Arc<[String]> =
+            network::validate_patterns(&["https://api.x.com/v1/*".to_string()])
+                .unwrap()
+                .into();
+        // `stop_first`: the stop arrives before the pump ever ran, with every
+        // event still queued (the page work ended in the same wake). Queued
+        // events must still be handled.
+        for stop_first in [false, true] {
+            let (tx, rx) = broadcast::channel(64);
+            for e in events.clone() {
+                tx.send(e).unwrap();
+            }
+            let out: Arc<StdMutex<MatchedCapture>> = Arc::default();
+            let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+            let pump =
+                run_matched_capture_pump(&conn, rx, patterns.clone(), "s", stop_rx, out.clone());
+            tokio::pin!(pump);
+            if !stop_first {
+                let _ = tokio::time::timeout(Duration::from_millis(300), &mut pump).await;
+            }
+            stop_tx.send(true).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), &mut pump)
+                .await
+                .expect("pump drains and returns after stop");
+
+            let o = out.lock().unwrap();
+            let mut got: Vec<(String, u16, network::NetworkEncoding)> = o
+                .network
+                .iter()
+                .map(|r| (r.url.clone(), r.status, r.encoding))
+                .collect();
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                got,
+                [
+                    (
+                        "https://api.x.com/v1/a".to_string(),
+                        200,
+                        network::NetworkEncoding::Utf8
+                    ),
+                    (
+                        "https://api.x.com/v1/b".to_string(),
+                        404,
+                        network::NetworkEncoding::Base64
+                    ),
+                    (
+                        "https://api.x.com/v1/empty".to_string(),
+                        204,
+                        network::NetworkEncoding::Utf8
+                    ),
+                ],
+                "stop_first={stop_first}"
+            );
+            assert_eq!(
+                o.network.iter().find(|r| r.status == 200).unwrap().body,
+                "{\"a\":1}"
+            );
+            assert_eq!(o.missed, 2, "the oversized and the cancelled match");
+            assert_eq!(o.outstanding, 0);
+        }
     }
 
     #[tokio::test]

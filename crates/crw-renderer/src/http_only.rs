@@ -1686,6 +1686,7 @@ pub(crate) fn build_http_fetch_result(
         budget_settled: false,
         deadline_exceeded: false,
         captured_responses: Vec::new(),
+        network: Vec::new(),
         // Neither plain-HTTP tier renders or captures a screenshot.
         screenshot: None,
         block: None,

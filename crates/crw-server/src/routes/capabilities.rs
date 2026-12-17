@@ -278,6 +278,8 @@ pub async fn capabilities(State(state): State<AppState>) -> Json<Capabilities> {
     let mut formats: Vec<&'static str> = BASE_FORMATS.to_vec();
     if screenshot_supported {
         formats.push("screenshot");
+        // Captured from the same Chrome page a screenshot needs.
+        formats.push("network");
     }
 
     let pdf_on = crw_extract::pdf::PDF_SUPPORTED && state.config.document.enabled;

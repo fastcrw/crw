@@ -1311,6 +1311,16 @@ fn validate_domains(req: &SearchRequest) -> Result<(), CrwError> {
 }
 
 fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError> {
+    // Before the backend call, so a refused request costs nothing.
+    if req
+        .scrape_options
+        .as_ref()
+        .is_some_and(|o| o.formats.contains(&OutputFormat::Network))
+    {
+        return Err(CrwError::InvalidRequest(
+            crw_core::network::SCRAPE_ONLY_ERROR.into(),
+        ));
+    }
     let len = req.query.chars().count();
     if len == 0 {
         return Err(CrwError::InvalidRequest("query is required".into()));
@@ -1620,6 +1630,7 @@ async fn enrich_with_scrape(
                 max_age: Some(0),
                 store_in_cache: Some(false),
                 cache_scope: None,
+                network_urls: Vec::new(),
             };
             let deadline = Deadline::from_request_ms(deadline_ms);
             let result = scrape_url(
