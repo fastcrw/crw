@@ -1571,6 +1571,23 @@ async fn scrape_url_inner(
                 reason: format!("the page returned an empty document: HTTP {status} with no body"),
             });
             empty_document = true;
+        } else if no_tier_reached_origin(
+            &crw_renderer::attempts::REQUEST_RENDER_ATTEMPTS
+                .try_with(|r| r.snapshot())
+                .unwrap_or_default(),
+        ) {
+            // budget.ny.gov resets every client from every egress: nothing timed
+            // out and most of the deadline was left, so a `Timeout` told the
+            // caller to raise a timeout that cannot help. Same answer a pinned
+            // browser tier gives for the same origin.
+            tracing::warn!(
+                url = %LogUrl(&req.url),
+                elapsed_ms = fetch_result.elapsed_ms,
+                "every tier failed to connect; reporting a renderer error, not a timeout",
+            );
+            return Err(crw_core::error::CrwError::RendererError(
+                "the site closed or refused the connection on every renderer tier".to_string(),
+            ));
         } else {
             tracing::warn!(
                 url = %LogUrl(&req.url),
@@ -1962,6 +1979,50 @@ fn origin_served_empty_document(attempts: &[RenderAttempt], final_html: &str) ->
     let any_text = attempts.iter().any(|a| a.text_len.is_some_and(|n| n > 0));
     (browser_answered && !any_text && !crw_renderer::detector::warrants_browser_retry(final_html))
         .then_some(status)
+}
+
+/// True when no tier got an HTTP response: the HTTP family failed at the
+/// transport level, a direct browser tier saw the connection closed or
+/// refused, and every other tier errored without timing out or rendered an
+/// empty page with no status. A tier that timed out, or any status or text
+/// anywhere on the chain, means the origin may just be slow, so the caller's
+/// timeout stays the answer.
+fn no_tier_reached_origin(attempts: &[RenderAttempt]) -> bool {
+    use crw_core::types::AttemptResult;
+    let ran: Vec<&RenderAttempt> = attempts
+        .iter()
+        .filter(|a| !matches!(a.result, AttemptResult::Skipped | AttemptResult::Cancelled))
+        .collect();
+    let is_http = |a: &RenderAttempt| matches!(a.tier.as_str(), "http" | "impersonated-http");
+    let http_transport_failed = ran
+        .iter()
+        .any(|a| is_http(a) && a.result == AttemptResult::Error);
+    let answered_nothing = |a: &&RenderAttempt| match a.result {
+        AttemptResult::Error => {
+            a.reason.as_deref() != Some("timeout")
+                && !a.code.as_deref().is_some_and(|c| c.contains("TIMED_OUT"))
+        }
+        _ => a.status.unwrap_or(0) == 0 && a.text_len.unwrap_or(0) == 0,
+    };
+    // An HTTP read timeout also records as `httpError` and a browser nav budget
+    // can leave a blank status-0 page, so a slow origin looks the same up to
+    // here. A direct browser tier naming a closed connection is the proof.
+    // `chrome_proxy` is left out: its tunnel errors can be our proxy's own.
+    let browser_saw_closed_connection = ran.iter().any(|a| {
+        a.result == AttemptResult::Error
+            && a.tier != "chrome_proxy"
+            && a.code.as_deref().is_some_and(|c| {
+                matches!(
+                    c,
+                    "ERR_CONNECTION_RESET"
+                        | "ERR_CONNECTION_REFUSED"
+                        | "ERR_CONNECTION_CLOSED"
+                        | "ERR_EMPTY_RESPONSE"
+                        | "CouldntConnect"
+                )
+            })
+    });
+    http_transport_failed && browser_saw_closed_connection && ran.iter().all(answered_nothing)
 }
 
 pub(crate) fn derive_target_warning(fetch_result: &FetchResult) -> Option<String> {
@@ -3909,6 +3970,83 @@ limited to access to our extensive developer APIs.</p>
     }
 
     const BLANK_DOM: &str = "<html><head></head><body></body></html>";
+
+    fn err(tier: &str, reason: &str, code: Option<&str>) -> RenderAttempt {
+        RenderAttempt {
+            result: crw_core::types::AttemptResult::Error,
+            code: code.map(str::to_string),
+            ..att(tier, Some(reason), None, None)
+        }
+    }
+
+    /// The prod chain for budget.ny.gov on 2026-12-17: the origin resets every
+    /// client, lightpanda settles on an empty page with no status.
+    fn reset_origin_chain() -> Vec<RenderAttempt> {
+        vec![
+            err("http", "httpError", None),
+            err("impersonated-http", "httpError", None),
+            att("lightpanda", Some("placeholderContent"), Some(0), Some(0)),
+            err("chrome", "rendererError", Some("ERR_CONNECTION_RESET")),
+            err(
+                "chrome_proxy",
+                "rendererError",
+                Some("ERR_TUNNEL_CONNECTION_FAILED"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_reset_on_every_tier_is_not_a_timeout() {
+        assert!(no_tier_reached_origin(&reset_origin_chain()));
+        // Skipped tiers say nothing either way.
+        let mut chain = reset_origin_chain();
+        chain.push(RenderAttempt {
+            result: crw_core::types::AttemptResult::Skipped,
+            ..att("camoufox", Some("budget"), None, None)
+        });
+        assert!(no_tier_reached_origin(&chain));
+    }
+
+    #[test]
+    fn any_sign_of_a_slow_origin_keeps_the_timeout() {
+        assert!(!no_tier_reached_origin(&[]));
+        // A browser tier timed out: the origin may just be slow.
+        let mut chain = reset_origin_chain();
+        chain[3] = err("chrome", "timeout", None);
+        assert!(!no_tier_reached_origin(&chain));
+        let mut chain = reset_origin_chain();
+        chain[3] = err("chrome", "rendererError", Some("ERR_TIMED_OUT"));
+        assert!(!no_tier_reached_origin(&chain));
+        // Some tier got a status or text back.
+        let mut chain = reset_origin_chain();
+        chain[2].status = Some(200);
+        assert!(!no_tier_reached_origin(&chain));
+        let mut chain = reset_origin_chain();
+        chain[2].text_len = Some(40);
+        assert!(!no_tier_reached_origin(&chain));
+        // The HTTP tier answered (empty body), so the origin is reachable.
+        let mut chain = reset_origin_chain();
+        chain[0] = att("http", Some("emptyBody"), Some(200), Some(0));
+        chain[1] = att("impersonated-http", Some("emptyBody"), Some(200), Some(0));
+        assert!(!no_tier_reached_origin(&chain));
+        // A slow origin: HTTP read timeouts record as httpError and a browser
+        // nav budget leaves a blank status-0 page, with no closed connection.
+        let chain = vec![
+            err("http", "httpError", None),
+            err("impersonated-http", "httpError", None),
+            att("chrome", Some("placeholderContent"), Some(0), Some(0)),
+        ];
+        assert!(!no_tier_reached_origin(&chain));
+        // Only the proxy tier's tunnel failed, which can be our own proxy.
+        let mut chain = reset_origin_chain();
+        chain[3] = att("chrome", Some("placeholderContent"), Some(0), Some(0));
+        assert!(!no_tier_reached_origin(&chain));
+        // HTTP timed out rather than failing to connect.
+        let mut chain = reset_origin_chain();
+        chain[0] = err("http", "timeout", None);
+        chain[1] = err("impersonated-http", "timeout", None);
+        assert!(!no_tier_reached_origin(&chain));
+    }
 
     #[test]
     fn an_empty_origin_is_an_empty_document() {
