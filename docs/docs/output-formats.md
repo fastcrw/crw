@@ -172,7 +172,7 @@ appends `/responses`; a complete endpoint URL is also accepted unchanged.
 A single-page app usually loads its data from an API after the page renders. Add `network` to `formats` and name the URLs you want in `networkUrls`, and the scrape returns those responses as the browser received them.
 
 ```bash
-curl -X POST https://fastcrw.com/api/v1/scrape \
+curl -X POST https://api.fastcrw.com/v1/scrape \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
