@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.58.0](https://github.com/fastcrw/crw/compare/v0.57.0...v0.58.0) (2026-12-17)
+
+
+### Features
+
+* **scrape:** add a network format that returns matched responses ([9ef077b](https://github.com/fastcrw/crw/commit/9ef077b08769c59e78c74b5940e383825b8c2385))
+
 ## [0.57.0](https://github.com/fastcrw/crw/compare/v0.56.3...v0.57.0) (2026-12-17)
 
 
