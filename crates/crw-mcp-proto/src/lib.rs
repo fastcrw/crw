@@ -1322,7 +1322,8 @@ fn strip_credit_fields_inner(value: &mut Value, in_results: bool) {
                 map.remove(*field);
             }
             for (key, v) in map.iter_mut() {
-                if key == "json" || (in_results && key == "data") {
+                // `jsonLd` is the page's own structured data, like `json`.
+                if key == "json" || key == "jsonLd" || (in_results && key == "data") {
                     continue;
                 }
                 strip_credit_fields_inner(v, key == "results");
@@ -2399,7 +2400,8 @@ mod tests {
             "json": { "plan": "pro", "creditCost": 19.99, "creditsUsed": 500 },
             "data": [
                 { "url": "https://e.com/1", "creditCost": 1,
-                  "json": { "creditCost": 4.5 } }
+                  "json": { "creditCost": 4.5 },
+                  "metadata": { "jsonLd": [{ "@type": "Offer", "creditCost": 3 }] } }
             ],
             "results": [
                 { "url": "https://e.com/2", "creditsUsed": 2,
@@ -2412,6 +2414,10 @@ mod tests {
         assert_eq!(value["json"]["creditCost"], json!(19.99));
         assert_eq!(value["json"]["creditsUsed"], json!(500));
         assert_eq!(value["data"][0]["json"]["creditCost"], json!(4.5));
+        assert_eq!(
+            value["data"][0]["metadata"]["jsonLd"][0]["creditCost"],
+            json!(3)
+        );
         assert_eq!(value["results"][0]["data"]["creditCost"], json!(7));
         assert_eq!(
             value["results"][0]["data"]["nested"]["creditsUsed"],
