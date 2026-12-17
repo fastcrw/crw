@@ -78,6 +78,14 @@ pub(crate) fn validate_renderer_pin(
 /// explicit `renderJs: true` on a crawl is rejected exactly like the same
 /// body on `/v1/scrape` instead of being silently coerced away.
 pub(crate) fn validate_crawl_renderer(req: &CrawlRequest, state: &AppState) -> CrwResult<()> {
+    if req
+        .formats
+        .contains(&crw_core::types::OutputFormat::Network)
+    {
+        return Err(CrwError::InvalidRequest(
+            crw_core::network::SCRAPE_ONLY_ERROR.into(),
+        ));
+    }
     if req.renderer == Some(RequestedRenderer::ImpersonatedHttp) && req.render_js == Some(true) {
         return Err(CrwError::InvalidRequest(
             "renderer 'impersonated-http' never executes JS; remove renderJs:true (or omit it)"

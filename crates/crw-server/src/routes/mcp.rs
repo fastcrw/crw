@@ -76,6 +76,13 @@ async fn call_tool_inner(state: &AppState, tool_name: &str, args: Value) -> Resu
         "crw_scrape" => {
             let mut req: ScrapeRequest =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            // Up to 5 MB of captured bodies would land in the agent's context.
+            if req
+                .formats
+                .contains(&crw_core::types::OutputFormat::Network)
+            {
+                return Err(crw_core::network::SCRAPE_ONLY_ERROR.to_string());
+            }
             // No page cache on this path. The MCP dispatcher carries no tenant
             // scope, so an entry written here would sit in the bucket shared
             // across callers, and on the hosted endpoint nothing may.

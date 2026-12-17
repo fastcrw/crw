@@ -144,6 +144,17 @@ pub async fn scrape_url(
     let actions = crw_core::actions::parse_actions(req.actions.as_ref(), req.wait_for)?;
     let actions_req: Option<std::sync::Arc<[crw_core::actions::ScrapeAction]>> =
         (!actions.is_empty()).then(|| actions.into());
+    // `REQUEST_NETWORK` carries the normalized `networkUrls` the same way.
+    let network_req: Option<std::sync::Arc<[String]>> =
+        if req.formats.contains(&OutputFormat::Network) {
+            Some(
+                crw_core::network::validate_patterns(&req.network_urls)
+                    .map_err(crw_core::error::CrwError::InvalidRequest)?
+                    .into(),
+            )
+        } else {
+            None
+        };
     // One cloak page per scrape: every cloak call below shares its sidecar
     // request id, byte ceiling and byte tally.
     let cloak_page = crw_renderer::CloakPage::new(req.cloak_max_bytes);
@@ -155,19 +166,23 @@ pub async fn scrape_url(
                         .scope(screenshot_req, async move {
                             crw_renderer::REQUEST_ACTIONS
                                 .scope(actions_req, async move {
-                                    crw_renderer::REQUEST_CLOAK_PAGE
-                                        .scope(cloak_page, async move {
-                                            scrape_url_inner(
-                                                req,
-                                                renderer,
-                                                llm_config,
-                                                extraction_cfg,
-                                                user_agent,
-                                                default_stealth,
-                                                render_js_default,
-                                                deadline,
-                                            )
-                                            .await
+                                    crw_renderer::REQUEST_NETWORK
+                                        .scope(network_req, async move {
+                                            crw_renderer::REQUEST_CLOAK_PAGE
+                                                .scope(cloak_page, async move {
+                                                    scrape_url_inner(
+                                                        req,
+                                                        renderer,
+                                                        llm_config,
+                                                        extraction_cfg,
+                                                        user_agent,
+                                                        default_stealth,
+                                                        render_js_default,
+                                                        deadline,
+                                                    )
+                                                    .await
+                                                })
+                                                .await
                                         })
                                         .await
                                 })
@@ -244,6 +259,31 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
             )));
         }
     }
+    // `network` and `networkUrls` come as a pair, and the capture needs a live
+    // Chrome page, the same as actions.
+    let wants_network = req.formats.contains(&OutputFormat::Network);
+    if wants_network {
+        crw_core::network::validate_patterns(&req.network_urls)
+            .map_err(crw_core::error::CrwError::InvalidRequest)?;
+        if req.render_js == Some(false) {
+            return Err(crw_core::error::CrwError::InvalidRequest(
+                "the network format captures from a browser; remove renderJs:false (or omit it)"
+                    .into(),
+            ));
+        }
+        if let Some(name) = req.renderer.and_then(|r| r.pinned_name())
+            && !crw_renderer::renderer_can_screenshot(name)
+        {
+            return Err(crw_core::error::CrwError::InvalidRequest(format!(
+                "renderer '{name}' cannot capture network responses; use chrome or \
+                 chrome_proxy, or omit 'renderer'"
+            )));
+        }
+    } else if !req.network_urls.is_empty() {
+        return Err(crw_core::error::CrwError::InvalidRequest(
+            "networkUrls needs \"network\" in formats".into(),
+        ));
+    }
     // A screenshot is captured via CDP and cannot be produced on the HTTP-only
     // path. An explicit `renderJs:false` + `screenshot` is contradictory: reject
     // it rather than silently return a null screenshot.
@@ -314,6 +354,8 @@ async fn scrape_url_inner(
     let wants_screenshot = req.formats.contains(&OutputFormat::Screenshot);
     // Browser actions force the same CDP path (scoped by `scrape_url`).
     let has_actions = crw_renderer::actions_requested();
+    // The `network` format captures from the CDP page, like a screenshot.
+    let wants_network = crw_renderer::network_requested();
 
     // Validate pinned renderer is available: fail fast with a 400 instead of
     // letting the request reach the dispatcher with a hard-pin to a missing
@@ -339,6 +381,13 @@ async fn scrape_url_inner(
     // request this deployment cannot serve: a 400 naming the fix, before any
     // fetch, rather than a 422 after one. Same predicate `/v1/capabilities`
     // reports for screenshots.
+    if wants_network && !renderer.supports_screenshot() {
+        return Err(crw_core::error::CrwError::InvalidRequest(
+            "the network format needs a Chrome renderer tier (chrome or chrome_proxy), and \
+             none is configured on this server"
+                .into(),
+        ));
+    }
     if has_actions && !renderer.supports_screenshot() {
         return Err(crw_core::error::CrwError::InvalidRequest(
             "'actions' need a Chrome renderer tier (chrome or chrome_proxy), and none is \
@@ -372,6 +421,8 @@ async fn scrape_url_inner(
         && !wants_screenshot
         // A page the caller's actions shaped is not the page.
         && !has_actions
+        // A cached fetch was not captured for this request's patterns.
+        && !wants_network
         // Change tracking diffs a LIVE fetch against the caller's previous
         // snapshot. Replaying a page would report `unchanged` for a page that
         // did change: a silent wrong answer, so it is keyed on the format the
@@ -465,6 +516,7 @@ async fn scrape_url_inner(
                 if effective_render_js == Some(false)
                     && !wants_screenshot
                     && !has_actions
+                    && !wants_network
                     && !is_impersonated_pin
                 {
                     // HTTP-only temp fetcher with per-request stealth. Honor REQUEST_PROXY
@@ -1004,6 +1056,9 @@ async fn scrape_url_inner(
                                 // Same for what the actions did: the swapped-in body is
                                 // the one they ran on.
                                 fetch_result.actions = js_fetch.actions.take();
+                                // Same for the matched responses: the discarded tier's
+                                // must not be returned.
+                                fetch_result.network = std::mem::take(&mut js_fetch.network);
                                 // Same for the body: `classify_block` below reads
                                 // `fetch_result.html`, and leaving the DISCARDED tier's
                                 // shell there means a challenge we just solved still
@@ -1135,7 +1190,9 @@ async fn scrape_url_inner(
         fetch_result.content_type.as_deref(),
         &fetch_result.html,
         data.markdown.as_deref(),
-        fetch_result.screenshot.is_some(),
+        // Captured responses are a result too: an SPA shell whose data came
+        // back is not a structural failure (never a vendor block).
+        fetch_result.screenshot.is_some() || !fetch_result.network.is_empty(),
         extraction_cfg.http_retry_threshold_bytes,
         &fetch_result.url,
         fetch_result.final_url.as_deref(),
@@ -1613,6 +1670,11 @@ async fn scrape_url_inner(
         .screenshot
         .as_ref()
         .map(|b| format!("data:image/png;base64,{b}"));
+    // `Some` (possibly empty) exactly when asked; a wall clears it later with
+    // the rest of the body (`ScrapeData::clear_body`).
+    if req.formats.contains(&OutputFormat::Network) {
+        data.network = Some(std::mem::take(&mut fetch_result.network));
+    }
 
     // ── Change tracking (monitor) ──────────────────────────────────────────
     // Activated by the `"changeTracking"` format string; options ride on the
@@ -3793,6 +3855,7 @@ limited to access to our extensive developer APIs.</p>
             budget_settled: false,
             deadline_exceeded: false,
             captured_responses: Vec::new(),
+            network: Vec::new(),
             screenshot: None,
             block: None,
             residential_bytes: None,

@@ -19,6 +19,10 @@ pub enum OutputFormat {
     Summary,
     ChangeTracking,
     Screenshot,
+    /// Background responses matching `ScrapeRequest.network_urls`. Accepted by
+    /// the `/v1` string deserializer only, never by [`Self::parse_loose`], so
+    /// the v2 surfaces keep rejecting it as an unknown format.
+    Network,
 }
 
 impl OutputFormat {
@@ -60,6 +64,9 @@ impl<'de> Deserialize<'de> for OutputFormat {
         D: serde::Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
+        if s == "network" {
+            return Ok(OutputFormat::Network);
+        }
         OutputFormat::parse_loose(&s).map_err(serde::de::Error::custom)
     }
 }
@@ -386,6 +393,10 @@ pub struct ScrapeRequest {
     /// it directly (`screenshotFullPage`), defaulting to viewport-only.
     #[serde(default, alias = "screenshot_full_page")]
     pub screenshot_full_page: bool,
+    /// URL patterns for the `network` format (`crw_core::network`). Required
+    /// with it and refused without it; `/v1/scrape` only.
+    #[serde(default, alias = "network_urls", skip_serializing_if = "Vec::is_empty")]
+    pub network_urls: Vec<String>,
     /// How old a cached copy of this fetch may be, in milliseconds. `None` is
     /// the published default (one hour), `0` always fetches, and anything above
     /// the 24 hour ceiling is clamped. Documented at `docs/docs/scraping.md`.
@@ -489,6 +500,7 @@ impl Default for ScrapeRequest {
     /// and rely on these matching.
     fn default() -> Self {
         Self {
+            network_urls: Vec::new(),
             url: String::new(),
             formats: default_formats(),
             only_main_content: None,
@@ -863,6 +875,10 @@ pub struct ScrapeData {
     /// once in `single.rs` (`FetchResult.screenshot` stays raw base64).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<String>,
+    /// Responses matching `networkUrls`; `Some` (possibly empty) only when
+    /// `formats` includes `"network"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Vec<crate::network::NetworkResponse>>,
     /// Why this document has no body: an anti-bot verdict stamped at the scrape
     /// choke (`single::scrape_url`), or — on the crawl and batch paths, which
     /// return documents rather than one envelope — `HTTP_ERROR_VENDOR` for an
@@ -1073,6 +1089,8 @@ impl ScrapeData {
             OutputFormat::PlainText => filled(self.plain_text.as_deref()),
             OutputFormat::Summary => filled(self.summary.as_deref()),
             OutputFormat::Screenshot => filled(self.screenshot.as_deref()),
+            // Like `links`: zero matches on a healthy page is a complete answer.
+            OutputFormat::Network => self.network.is_some(),
             // A collection that came back present-but-empty is a real answer:
             // "this page has no outbound links" is a complete result, unlike an
             // empty markdown body, which means the page never rendered. Presence
@@ -1112,6 +1130,7 @@ impl ScrapeData {
         self.basis = None;
         self.summary = None;
         self.chunks = None;
+        self.network = None;
     }
 
     /// Whether any page-content field survived. A document without a body is a
@@ -1433,6 +1452,7 @@ mod tests {
     /// A fully populated document, so each test can vary just the field it is about.
     fn blocked_fixture() -> ScrapeData {
         ScrapeData {
+            network: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -1569,6 +1589,32 @@ mod tests {
         // The same page without a verdict is still an ordinary origin error.
         walled.block = None;
         assert!(walled.http_error().is_some());
+    }
+
+    #[test]
+    fn network_format_is_a_v1_token_only() {
+        let f: OutputFormat = serde_json::from_value(serde_json::json!("network")).unwrap();
+        assert_eq!(f, OutputFormat::Network);
+        assert_eq!(
+            serde_json::to_value(f).unwrap(),
+            serde_json::json!("network")
+        );
+        // The v2 parser stays as it was: an unknown format.
+        assert!(OutputFormat::parse_loose("network").is_err());
+    }
+
+    #[test]
+    fn network_result_presence_is_the_answer_and_a_wall_clears_it() {
+        let mut d = ScrapeData::default();
+        assert!(d.has_no_content(&[OutputFormat::Network]));
+        d.network = Some(vec![]);
+        assert!(
+            !d.has_no_content(&[OutputFormat::Network]),
+            "zero matches on a healthy page is a complete answer"
+        );
+        d.clear_body();
+        assert!(d.network.is_none());
+        assert!(serde_json::to_value(&d).unwrap().get("network").is_none());
     }
 
     #[test]
@@ -1755,6 +1801,7 @@ mod tests {
     #[test]
     fn clear_body_drops_content_keeps_metadata_and_block() {
         let mut data = ScrapeData {
+            network: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -2197,6 +2244,7 @@ mod tests {
             truncated: false,
             cached: false,
             residential_bytes: None,
+            network: None,
         }
     }
 
@@ -5374,6 +5422,9 @@ pub struct FetchResult {
     /// renderer ran with network capture enabled. Used by extraction as a
     /// fallback content source when DOM-based extraction is low quality.
     pub captured_responses: Vec<CapturedNetworkResponse>,
+    /// Responses matching the request's `networkUrls`, for the `network`
+    /// format. Separate from `captured_responses`, which feeds extraction.
+    pub network: Vec<crate::network::NetworkResponse>,
     /// Raw base64 PNG captured via CDP `Page.captureScreenshot` when the
     /// request asked for the `screenshot` format. `None` for the HTTP /
     /// camoufox / lightpanda paths (they never capture). The `data:` URL

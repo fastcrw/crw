@@ -62,6 +62,7 @@ impl PageFetcher for ActionsTier {
             budget_settled: false,
             deadline_exceeded: false,
             captured_responses: Vec::new(),
+            network: Vec::new(),
             screenshot: None,
             block: None,
             residential_bytes: None,

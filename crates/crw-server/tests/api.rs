@@ -292,3 +292,72 @@ async fn v1_batch_cancel_flips_status_to_cancelled() {
     let again = s.delete(&format!("/v1/batch/scrape/{id}")).await;
     again.assert_status(axum::http::StatusCode::BAD_REQUEST);
 }
+
+/// The `network` format is `/v1/scrape` only: its field pairing is checked on
+/// scrape, and crawl, batch and search refuse it up front with one 400.
+#[tokio::test]
+async fn network_format_is_scrape_only_and_paired_with_network_urls() {
+    let s = test_app();
+    let err = |resp: axum_test::TestResponse| {
+        resp.assert_status(axum::http::StatusCode::BAD_REQUEST);
+        resp.json::<serde_json::Value>()["error"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let url = "https://example.com/";
+    let pat = json!(["https://api.example.com/*"]);
+
+    let e = err(s
+        .post("/v1/scrape")
+        .json(&json!({"url": url, "formats": ["network"]}))
+        .await);
+    assert!(e.contains("networkUrls must hold"), "{e}");
+    let e = err(s
+        .post("/v1/scrape")
+        .json(&json!({"url": url, "networkUrls": pat}))
+        .await);
+    assert!(e.contains("needs \"network\" in formats"), "{e}");
+    let e = err(s
+        .post("/v1/scrape")
+        .json(&json!({"url": url, "formats": ["network"], "networkUrls": ["ftp://x/*"]}))
+        .await);
+    assert!(e.contains("must start with http://"), "{e}");
+    let e = err(s
+        .post("/v1/scrape")
+        .json(&json!({"url": url, "formats": ["network"], "networkUrls": pat, "renderJs": false}))
+        .await);
+    assert!(e.contains("remove renderJs:false"), "{e}");
+
+    let scrape_only = "available on /v1/scrape only";
+    let e = err(s
+        .post("/v1/crawl")
+        .json(&json!({"url": url, "formats": ["network"]}))
+        .await);
+    assert!(e.contains(scrape_only), "{e}");
+    let e = err(s
+        .post("/v1/batch/scrape")
+        .json(&json!({"urls": [url], "formats": ["network"], "networkUrls": pat}))
+        .await);
+    assert!(e.contains(scrape_only), "{e}");
+    let e = err(s
+        .post("/v1/search")
+        .json(&json!({"query": "q", "scrapeOptions": {"formats": ["network"]}}))
+        .await);
+    assert!(e.contains(scrape_only), "{e}");
+}
+
+/// v2 never learned the token: its search keeps the unknown-format error.
+#[tokio::test]
+async fn v2_search_still_rejects_network_as_unknown_format() {
+    let s = test_app();
+    for path in ["/v2/search", "/firecrawl/v2/search"] {
+        let resp = s
+            .post(path)
+            .json(&json!({"query": "q", "scrapeOptions": {"formats": [{"type": "network"}]}}))
+            .await;
+        resp.assert_status(axum::http::StatusCode::BAD_REQUEST);
+        let body = resp.text();
+        assert!(body.contains("Unknown format 'network'"), "{path}: {body}");
+    }
+}

@@ -321,6 +321,7 @@ mod tests {
             budget_settled: false,
             deadline_exceeded: false,
             captured_responses: vec![],
+            network: Vec::new(),
             screenshot: None,
             block: None,
             residential_bytes: None,

@@ -389,6 +389,7 @@ impl PageFetcher for CloakRenderer {
                         budget_settled: false,
                         deadline_exceeded: deadline.remaining().is_zero(),
                         captured_responses: Vec::new(),
+                        network: Vec::new(),
                         screenshot: None,
                         block: None,
                         residential_bytes: metered,

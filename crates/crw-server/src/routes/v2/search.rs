@@ -142,6 +142,16 @@ pub async fn search(
 ) -> Result<Json<V2SearchResponse>, V2Error> {
     let Json(raw) = body.map_err(AppError::from)?;
     let normalized = normalize_search_body(raw);
+    // `network` is a `/v1` token; v2 keeps the unknown-format error it always
+    // gave (the shared string deserializer now accepts the token for v1).
+    if normalized
+        .pointer("/scrapeOptions/formats")
+        .and_then(Value::as_array)
+        .is_some_and(|f| f.iter().any(|t| t == "network"))
+    {
+        let msg = crw_core::types::OutputFormat::parse_loose("network").unwrap_err();
+        return Err(CrwError::InvalidRequest(format!("Invalid search request: {msg}")).into());
+    }
     let req: SearchRequest = serde_json::from_value(normalized)
         .map_err(|e| CrwError::InvalidRequest(format!("Invalid search request: {e}")))?;
 

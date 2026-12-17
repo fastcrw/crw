@@ -639,9 +639,10 @@
                             "json",
                             "summary",
                             "changeTracking",
-                            "screenshot"
+                            "screenshot",
+                            "network"
                           ],
-                          "description": "Output formats this build/config can actually produce. `screenshot` is listed only when a screenshot-capable renderer (chrome / chrome_proxy / playwright) is compiled in and configured."
+                          "description": "Output formats this build/config can actually produce. `screenshot` and `network` are listed only when a screenshot-capable renderer (chrome / chrome_proxy / playwright) is compiled in and configured."
                         },
                         "changeTrackingModes": {
                           "type": "array",
@@ -1721,6 +1722,14 @@
             "default": false,
             "description": "Capture the whole page rather than the viewport, for `formats: [\"screenshot\"]`."
           },
+          "networkUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "description": "URL patterns for `formats: [\"network\"]` (required with it): 1 to 10 whole-URL globs starting with `http://`, `https://` or `*://`, where `*` matches any run of characters. `/v1/scrape` only."
+          },
           "maxAge": {
             "type": "integer",
             "format": "int64",
@@ -1904,6 +1913,40 @@
               "screenshot": {
                 "type": "string",
                 "description": "PNG capture as a `data:image/png;base64,...` URL; present when `formats` includes `screenshot`."
+              },
+              "network": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "status",
+                    "body",
+                    "encoding"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "contentType": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    },
+                    "encoding": {
+                      "type": "string",
+                      "enum": [
+                        "utf8",
+                        "base64"
+                      ]
+                    }
+                  }
+                },
+                "description": "Background responses whose URL matched `networkUrls`; present (possibly empty) when `formats` includes `network`. At most 20 responses, 1 MB each, 5 MB in total."
               },
               "block": {
                 "type": "object",
@@ -2787,9 +2830,10 @@
           "json",
           "summary",
           "changeTracking",
-          "screenshot"
+          "screenshot",
+          "network"
         ],
-        "description": "Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
+        "description": "`network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
       },
       "CrawlOutputFormat": {
         "type": "string",
