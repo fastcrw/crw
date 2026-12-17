@@ -387,6 +387,11 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>PNG screenshot via Chrome/CDP, returned as a <code>data:image/png;base64,…</code> URL. Full page: set <code>screenshotFullPage: true</code> on <code>/v1</code>, or request <code>screenshot@fullPage</code> on <code>/v2</code></td>
 </tr>
 <tr>
+<td>Network</td>
+<td><code>network</code></td>
+<td>Background responses (XHR, fetch, any request the page made) whose URL matches your <code>networkUrls</code> patterns, returned next to the page. <code>/v1/scrape</code> only. See <a href="#network-responses">Network responses</a></td>
+</tr>
+<tr>
 <td>Extract</td>
 <td><code>extract</code></td>
 <td>Alias for <code>json</code> — accepted for Firecrawl compatibility</td>
@@ -531,6 +536,27 @@ max_tokens = 4096
 <p>For a Responses-compatible endpoint, set <code>provider = &quot;openai-responses&quot;</code> and
 use a versioned HTTPS API base such as <code>https://gateway.example.com/v1</code>. CRW
 appends <code>/responses</code>; a complete endpoint URL is also accepted unchanged.</p>
+<h2 id="network-responses">Network responses</h2>
+<p>A single-page app usually loads its data from an API after the page renders. Add <code>network</code> to <code>formats</code> and name the URLs you want in <code>networkUrls</code>, and the scrape returns those responses as the browser received them.</p>
+<pre data-lang="bash"><code class="language-bash">curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H &quot;Authorization: Bearer YOUR_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;url&quot;: &quot;https://hn.algolia.com/?q=rust&quot;,
+    &quot;formats&quot;: [&quot;markdown&quot;, &quot;network&quot;],
+    &quot;networkUrls&quot;: [&quot;https://*.algolia.net/*&quot;]
+  }'</code></pre>
+<p><code>data.network</code> is an array of <code>{ url, status, contentType, body, encoding }</code>. <code>encoding</code> is <code>utf8</code> for text and <code>base64</code> for a binary body. Every status is kept, so an API&#39;s 404 comes back too.</p>
+<ul>
+<li>Patterns are URL globs, matched against the whole URL: <code>*</code> matches any run of characters. The scheme, the host and the rest are matched separately, so a <code>*</code> in the host never reaches into the path. A pattern with no path (<code>https://api.example.com</code>) covers that whole host. 1 to 10 patterns, each starting with <code>http://</code>, <code>https://</code> or <code>*://</code>, up to 2048 characters.</li>
+<li>Write patterns the way the browser reports a URL: punycode hosts, percent-encoded paths, no <code>#fragment</code>. A default port (<code>:443</code>, <code>:80</code>) is dropped for you. URLs longer than 8 KB are not matched.</li>
+<li>Requests made by the page itself are captured; requests from a cross-origin iframe or a worker are not. CORS preflight requests are not captured either.</li>
+<li>At most 20 responses, 1 MB each and 5 MB in total per page. When a matched response is not returned (a limit, a cancelled load), <code>warnings</code> says so, so a missing body never looks like &quot;nothing matched&quot;.</li>
+<li><code>network</code> with zero matches returns <code>&quot;network&quot;: []</code>.</li>
+<li>The capture needs a Chrome tier, like <code>screenshot</code>: <code>renderJs: false</code> or a non-Chrome <code>renderer</code> is a 400. A network request is never answered from the page cache.</li>
+<li>Images, media, fonts and known tracker hosts may not be fetched by the browser at all, so they may not be captured.</li>
+<li><code>/v1/scrape</code> only. Crawl, batch scrape and search return a 400 for it.</li>
+</ul>
 <h2 id="response-shape">Response Shape</h2>
 <p>Each format populates a corresponding field in the response <code>data</code> object:</p>
 <table>
@@ -639,6 +665,11 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>changeTracking</code></td>
 <td><code>object / null</code></td>
 <td><code>formats</code> includes <code>changeTracking</code></td>
+</tr>
+<tr>
+<td><code>network</code></td>
+<td><code>object[] / null</code></td>
+<td><code>formats</code> includes <code>network</code>. See <a href="#network-responses">Network responses</a></td>
 </tr>
 <tr>
 <td><code>llmUsage</code></td>
@@ -891,6 +922,7 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <ul>
 <li><code>screenshot</code> — needs a browser tier that can capture: Chrome (<code>chrome</code>, <code>chrome_proxy</code>) or Playwright. LightPanda and Camoufox cannot capture, so an instance configured with only those refuses a screenshot request instead of returning an empty one. Sending <code>renderJs: false</code> together with <code>screenshot</code> is a 400 (a screenshot requires JS rendering). Check <code>screenshot.supported</code> on <code>GET /v1/capabilities</code> before requesting it.</li>
 <li><code>json</code> and <code>summary</code> — need an LLM: either a server-side key or a per-request <code>llmApiKey</code>. <code>GET /v1/capabilities</code> lists them under <code>formats.llmRequired</code>.</li>
+<li><code>network</code>: needs a Chrome tier, like <code>screenshot</code>, and <code>networkUrls</code>. Listed in <code>formats.supported</code> on <code>GET /v1/capabilities</code> when available. <code>/v1/scrape</code> only.</li>
 <li><code>actions</code>: browser steps (<code>wait</code>, <code>click</code>, <code>write</code>, <code>press</code>, <code>scroll</code>) need a Chrome tier, like <code>screenshot</code>. See <a href="/docs/scraping#browser-actions">Browser actions</a>.</li>
 </ul>
 </article>
