@@ -2,6 +2,19 @@
 
 All notable changes to CRW are documented here.
 
+## [0.57.0](https://github.com/fastcrw/crw/compare/v0.56.3...v0.57.0) (2026-12-17)
+
+
+### Features
+
+* **extract:** return JSON-LD and alternate links in page metadata ([4e68e59](https://github.com/fastcrw/crw/commit/4e68e59ada77ba4d45dca4a9d7f35e2b791554df))
+
+
+### Bug Fixes
+
+* **cli:** show the OS reason when the configured API is unreachable ([1fd11a3](https://github.com/fastcrw/crw/commit/1fd11a361b9339e1c05709d56bddf724942e0ebf))
+* **scrape:** report a connection closed on every tier, not a timeout ([66ff1e8](https://github.com/fastcrw/crw/commit/66ff1e8d7ec227853acabb48c717e37ab47d374a))
+
 ## [0.56.3](https://github.com/fastcrw/crw/compare/v0.56.2...v0.56.3) (2026-12-15)
 
 
