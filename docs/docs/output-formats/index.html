@@ -723,6 +723,16 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td>Canonical link</td>
 </tr>
 <tr>
+<td><code>jsonLd</code></td>
+<td><code>object[]</code></td>
+<td>The page&#39;s <code>&lt;script type=&quot;application/ld+json&quot;&gt;</code> blocks, parsed (a block holding an array adds its items). Malformed blocks are skipped. Up to 50 items and 64 KB of source. Omitted when the page has none. <code>/v1</code> only</td>
+</tr>
+<tr>
+<td><code>alternates</code></td>
+<td><code>object[]</code></td>
+<td><code>&lt;link rel=&quot;alternate&quot;&gt;</code> entries as <code>{href, hreflang?, type?, title?}</code>, <code>href</code> as written in the page; <code>rel=&quot;alternate stylesheet&quot;</code> and <code>rel=&quot;alternate icon&quot;</code> are not included. Up to 100 entries and 16 KB. Omitted when the page has none. <code>/v1</code> only</td>
+</tr>
+<tr>
 <td><code>sourceURL</code></td>
 <td><code>string</code></td>
 <td>Final URL after redirects</td>
