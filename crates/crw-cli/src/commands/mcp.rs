@@ -233,7 +233,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -249,7 +249,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -268,7 +268,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -284,7 +284,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -300,7 +300,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -316,7 +316,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -335,7 +335,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -354,7 +354,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -407,7 +407,7 @@ pub(crate) async fn proxy_call_tool(
                 .map_err(|e| {
                     format!(
                         "HTTP request failed: {}",
-                        crw_core::error::reqwest_message(e)
+                        crw_core::error::reqwest_error_chain(e)
                     )
                 })?;
             parse_response(resp).await
@@ -421,7 +421,7 @@ async fn parse_response(resp: reqwest::Response) -> Result<Value, String> {
     let body = resp.text().await.map_err(|e| {
         format!(
             "failed to read response: {}",
-            crw_core::error::reqwest_message(e)
+            crw_core::error::reqwest_error_chain(e)
         )
     })?;
 

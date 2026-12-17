@@ -344,7 +344,10 @@ async fn fetch_cloud_results(
         if error.is_timeout() {
             "the configured API timed out".to_string()
         } else {
-            "could not reach the configured API".to_string()
+            format!(
+                "could not reach the configured API: {}",
+                crw_core::error::reqwest_error_chain(error)
+            )
         }
     })?;
     let status = response.status();

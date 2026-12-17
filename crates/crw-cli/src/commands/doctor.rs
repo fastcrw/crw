@@ -591,12 +591,33 @@ async fn cloud_reachability_check(api_url: &str, api_key: Option<&str>) -> Check
             format!("{redacted} responded {}", resp.status()),
             "check [client].api_url and api_key, or https://fastcrw.com/dashboard for an outage",
         ),
-        Err(e) => CheckResult::fail(
-            "cloud.reachability",
-            format!("{redacted} unreachable: {e}"),
-            "check your network and [client].api_url",
-        ),
+        Err(e) => {
+            // The outer layer is only "error sending request"; the OS reason
+            // (refused, no route, DNS) lives in the source chain.
+            let cause = crw_core::error::reqwest_error_chain(e);
+            let fix = if is_local_network_denial(&cause, cfg!(target_os = "macos")) {
+                "if this server is on your local network, macOS Local Network privacy may \
+                 have blocked it: allow the app that launched crw in System Settings > \
+                 Privacy & Security > Local Network"
+            } else {
+                "check your network and [client].api_url"
+            };
+            CheckResult::fail(
+                "cloud.reachability",
+                format!("{redacted} unreachable: {cause}"),
+                fix,
+            )
+        }
     }
+}
+
+/// macOS 15+ Local Network privacy fails a LAN connect with EHOSTUNREACH
+/// (errno 65) when the launching app lacks the privilege; Terminal and sshd
+/// are exempt, which is why the same command can pass over `ssh localhost`.
+/// EHOSTUNREACH also has other causes (no route, VPN down), so the hint is
+/// worded as a possibility.
+fn is_local_network_denial(cause: &str, macos: bool) -> bool {
+    macos && cause.contains("os error 65")
 }
 
 /// `local_forced` is the caller's `CRW_LOCAL` reading, taken as an argument
@@ -825,6 +846,30 @@ mod tests {
         let result = proxy_reachability_check(&config).await;
         assert_eq!(result.status, Status::Warn);
         assert!(result.message.contains("unreachable"));
+    }
+
+    #[tokio::test]
+    async fn cloud_reachability_failure_names_the_os_reason() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let result = cloud_reachability_check(&format!("http://127.0.0.1:{port}"), None).await;
+        assert_eq!(result.status, Status::Fail);
+        // Was only "error sending request for url (...)", which hid the cause.
+        assert!(result.message.contains("os error"), "{}", result.message);
+    }
+
+    #[test]
+    fn local_network_hint_only_for_macos_no_route() {
+        let no_route = "error sending request: client error (Connect): tcp connect error: \
+                        No route to host (os error 65)";
+        assert!(is_local_network_denial(no_route, true));
+        assert!(!is_local_network_denial(no_route, false));
+        assert!(!is_local_network_denial(
+            "Connection refused (os error 61)",
+            true
+        ));
     }
 
     #[tokio::test]

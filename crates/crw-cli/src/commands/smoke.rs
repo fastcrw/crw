@@ -228,7 +228,10 @@ async fn remote_scrape_check(check_id: &'static str, url: &str, config: &AppConf
         ),
         Err(e) => CheckResult::fail(
             check_id,
-            format!("{redacted_api} unreachable: {e}"),
+            format!(
+                "{redacted_api} unreachable: {}",
+                crw_core::error::reqwest_error_chain(e)
+            ),
             "check your network and [client].api_url",
         ),
     }
