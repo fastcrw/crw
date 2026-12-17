@@ -227,6 +227,8 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `ogDescription` | `string / null` | Open Graph description |
 | `ogImage` | `string / null` | Open Graph image URL |
 | `canonicalUrl` | `string / null` | Canonical link |
+| `jsonLd` | `object[]` | The page's `<script type="application/ld+json">` blocks, parsed (a block holding an array adds its items). Malformed blocks are skipped. Up to 50 items and 64 KB of source. Omitted when the page has none. `/v1` only |
+| `alternates` | `object[]` | `<link rel="alternate">` entries as `{href, hreflang?, type?, title?}`, `href` as written in the page; `rel="alternate stylesheet"` and `rel="alternate icon"` are not included. Up to 100 entries and 16 KB. Omitted when the page has none. `/v1` only |
 | `sourceURL` | `string` | Final URL after redirects |
 | `language` | `string / null` | `<html lang>` value |
 | `statusCode` | `number` | Target HTTP status code |

@@ -473,7 +473,23 @@ pub fn extract_metadata(html: &str) -> ExtractedMetadata {
     // Extract language from <html lang="..."> attribute.
     let language = select_attr(&document, "html", "lang");
 
-    let extra = collect_meta_tags(&document);
+    let mut extra = collect_meta_tags(&document);
+    // Both keys belong to the parsed values: a page's own `<meta
+    // name="jsonLd">` or `<meta name="alternates">` never surfaces under them,
+    // even when the page has no block or link to fill them.
+    extra.remove("jsonLd");
+    extra.remove("alternates");
+    let json_ld = collect_json_ld(&document);
+    if !json_ld.is_empty() {
+        extra.insert("jsonLd".to_string(), serde_json::Value::Array(json_ld));
+    }
+    let alternates = collect_alternates(&document);
+    if !alternates.is_empty() {
+        extra.insert(
+            "alternates".to_string(),
+            serde_json::Value::Array(alternates),
+        );
+    }
 
     ExtractedMetadata {
         title,
@@ -529,6 +545,152 @@ fn collect_meta_tags(document: &Html) -> std::collections::BTreeMap<String, serd
             (k, v)
         })
         .collect()
+}
+
+/// Most JSON-LD items kept per page, and most source bytes parsed. A block that
+/// parses but would push the total past the byte cap is skipped and the next
+/// one tried; a malformed block costs nothing. Collection stops at the item
+/// cap. Never an error. The byte cap is low on
+/// purpose: metadata is not trimmed by MCP `maxLength`, so it lands in an
+/// agent's context whole.
+const JSON_LD_MAX_ITEMS: usize = 50;
+const JSON_LD_MAX_BYTES: usize = 64 * 1024;
+/// Most `<link rel="alternate">` entries kept per page, and most attribute
+/// bytes across them (metadata reaches an agent's context whole).
+const ALTERNATES_MAX: usize = 100;
+const ALTERNATES_MAX_BYTES: usize = 16 * 1024;
+
+/// The page's `<script type="application/ld+json">` blocks, parsed. A block
+/// holding a JSON array contributes its items; a malformed block is skipped.
+fn collect_json_ld(document: &Html) -> Vec<serde_json::Value> {
+    let Ok(sel) = Selector::parse("script[type]") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for el in document.select(&sel) {
+        let ty = el.value().attr("type").unwrap_or("");
+        // `application/ld+json`, also with a `; charset=...` parameter.
+        if !ty
+            .split(';')
+            .next()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/ld+json"))
+        {
+            continue;
+        }
+        let text: String = el.text().collect();
+        let text = strip_script_wrappers(&text);
+        if text.is_empty() || bytes + text.len() > JSON_LD_MAX_BYTES {
+            continue;
+        }
+        // Only a block that parses spends the budget, so a broken block
+        // cannot crowd out a good one after it.
+        match serde_json::from_str::<serde_json::Value>(text) {
+            // Only objects are JSON-LD nodes; a stray scalar or null is not.
+            Ok(serde_json::Value::Array(items)) => {
+                out.extend(items.into_iter().filter(serde_json::Value::is_object))
+            }
+            Ok(v @ serde_json::Value::Object(_)) => out.push(v),
+            Ok(_) | Err(_) => continue,
+        }
+        bytes += text.len();
+        if out.len() >= JSON_LD_MAX_ITEMS {
+            out.truncate(JSON_LD_MAX_ITEMS);
+            break;
+        }
+    }
+    out
+}
+
+/// A script body without the legacy `<!-- -->` and `<![CDATA[ ]]>` guards
+/// (bare or behind `//` / `/* */`) that older templates wrap JSON-LD in.
+fn strip_script_wrappers(text: &str) -> &str {
+    let mut t = text.trim();
+    loop {
+        let before = t;
+        for open in [
+            "//<!--",
+            "<!--",
+            "//<![CDATA[",
+            "/*<![CDATA[*/",
+            "<![CDATA[",
+        ] {
+            t = t.strip_prefix(open).unwrap_or(t).trim_start();
+        }
+        for close in ["//-->", "-->", "//]]>", "/*]]>*/", "]]>"] {
+            t = t.strip_suffix(close).unwrap_or(t).trim_end();
+        }
+        if t == before {
+            return t;
+        }
+    }
+}
+
+/// Longest `href`/`hreflang`/`type`/`title` value kept on an alternate, in
+/// bytes; a longer `href` drops the entry, a longer other attribute drops the
+/// attribute.
+const ALTERNATE_ATTR_MAX: usize = 2048;
+
+/// `<link rel="alternate">` entries as `{href, hreflang?, type?, title?}`.
+/// `href` is kept as written, like `canonicalUrl`.
+fn collect_alternates(document: &Html) -> Vec<serde_json::Value> {
+    let Ok(sel) = Selector::parse("link[rel][href]") else {
+        return Vec::new();
+    };
+    let mut bytes = 0usize;
+    let mut out = Vec::new();
+    for el in document.select(&sel) {
+        let attrs = el.value();
+        // `alternate stylesheet` and `alternate icon` are a style sheet and a
+        // favicon, not versions of the page.
+        let is_alternate = attrs.attr("rel").is_some_and(|r| {
+            let has = |w: &str| {
+                r.split_ascii_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case(w))
+            };
+            has("alternate") && !has("stylesheet") && !has("icon")
+        });
+        let href = attrs.attr("href").map(str::trim).unwrap_or("");
+        // A browser drops tabs and newlines inside a URL, so the scheme is
+        // read the same way.
+        let scheme: String = href
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
+            .take(11)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let scriptish = ["javascript:", "vbscript:", "data:"]
+            .iter()
+            .any(|p| scheme.starts_with(p));
+        if !is_alternate || href.is_empty() || href.len() > ALTERNATE_ATTR_MAX || scriptish {
+            continue;
+        }
+        let mut entry = serde_json::Map::new();
+        entry.insert("href".into(), href.into());
+        for key in ["hreflang", "type", "title"] {
+            if let Some(v) = attrs
+                .attr(key)
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.len() <= ALTERNATE_ATTR_MAX)
+            {
+                entry.insert(key.into(), v.into());
+            }
+        }
+        let size: usize = entry
+            .values()
+            .filter_map(|v| v.as_str())
+            .map(str::len)
+            .sum();
+        if bytes + size > ALTERNATES_MAX_BYTES {
+            continue;
+        }
+        bytes += size;
+        out.push(serde_json::Value::Object(entry));
+        if out.len() >= ALTERNATES_MAX {
+            break;
+        }
+    }
+    out
 }
 
 fn select_text(doc: &Html, selector: &str) -> Option<String> {
@@ -1261,6 +1423,236 @@ mod tests {
             Some("https://example.com/c/tvs")
         );
         assert_eq!(meta.og_title.as_deref(), Some("Padded"));
+    }
+
+    #[test]
+    fn metadata_json_ld_blocks_parsed_arrays_flattened_malformed_skipped() {
+        let html = r#"<html><head>
+            <script type="application/ld+json">{"@type":"Product","name":"Widget"}</script>
+            <script type="application/ld+json; charset=utf-8">[{"@type":"Organization"},{"@type":"WebSite"}]</script>
+            <script type="application/ld+json">{"@type": broken</script>
+            <script type="APPLICATION/LD+JSON">{"@context":"https://schema.org","@graph":[{"@type":"Article"}]}</script>
+            <script type="application/json">{"@type":"NotLd"}</script>
+            <meta name="jsonLd" content="shadow">
+        </head><body></body></html>"#;
+        let meta_only = extract_metadata(
+            r#"<html><head><meta name="jsonLd" content="x"><meta name="alternates" content="y"></head></html>"#,
+        );
+        assert!(!meta_only.extra.contains_key("jsonLd"));
+        assert!(!meta_only.extra.contains_key("alternates"));
+        let meta = extract_metadata(html);
+        let ld = meta.extra.get("jsonLd").and_then(|v| v.as_array()).unwrap();
+        let types: Vec<&str> = ld.iter().filter_map(|v| v["@type"].as_str()).collect();
+        assert_eq!(types, ["Product", "Organization", "WebSite"]);
+        assert_eq!(ld.len(), 4, "the @graph block is kept whole: {ld:?}");
+        assert_eq!(ld[3]["@graph"][0]["@type"], "Article");
+    }
+
+    #[test]
+    fn metadata_json_ld_capped_by_items_and_bytes() {
+        let many: String = (0..80)
+            .map(|i| format!(r#"<script type="application/ld+json">{{"i":{i}}}</script>"#))
+            .collect();
+        let meta = extract_metadata(&format!("<html><head>{many}</head></html>"));
+        let ld = meta.extra["jsonLd"].as_array().unwrap();
+        assert_eq!(ld.len(), JSON_LD_MAX_ITEMS);
+        assert_eq!(ld[0]["i"], 0);
+
+        let big = format!(r#"{{"pad":"{}"}}"#, "x".repeat(JSON_LD_MAX_BYTES));
+        let html = format!(
+            r#"<html><head><script type="application/ld+json">{big}</script>
+            <script type="application/ld+json">{{"@type":"Small"}}</script></head></html>"#
+        );
+        let meta = extract_metadata(&html);
+        let ld = meta.extra["jsonLd"].as_array().unwrap();
+        assert_eq!(
+            ld.len(),
+            1,
+            "the oversized block is skipped, the small one kept"
+        );
+        assert_eq!(ld[0]["@type"], "Small");
+
+        // The budget is cumulative: three valid 30 KB blocks, the third skipped.
+        let pad = "z".repeat(30 * 1024);
+        let three: String = (0..3)
+            .map(|i| {
+                format!(r#"<script type="application/ld+json">{{"i":{i},"p":"{pad}"}}</script>"#)
+            })
+            .collect();
+        let ld = extract_metadata(&format!("<html><head>{three}</head></html>")).extra["jsonLd"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            ld.iter().map(|v| v["i"].clone()).collect::<Vec<_>>(),
+            [0, 1]
+        );
+
+        // One array block past the item cap is cut to it.
+        let arr: String = (0..70)
+            .map(|i| format!(r#"{{"i":{i}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let html = format!(
+            r#"<html><head><script type="application/ld+json">[{arr}]</script></head></html>"#
+        );
+        let ld = extract_metadata(&html).extra["jsonLd"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(ld.len(), JSON_LD_MAX_ITEMS);
+
+        // A broken block spends nothing: the good one after it still fits.
+        let junk = format!("{{ broken {}", "x".repeat(JSON_LD_MAX_BYTES - 100));
+        let html = format!(
+            r#"<html><head><script type="application/ld+json">{junk}</script>
+            <script type="application/ld+json">{{"@type":"Product","pad":"{}"}}</script></head></html>"#,
+            "y".repeat(1000)
+        );
+        let ld = extract_metadata(&html).extra["jsonLd"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(ld.len(), 1);
+        assert_eq!(ld[0]["@type"], "Product");
+    }
+
+    #[test]
+    fn metadata_alternates_capped_by_total_bytes() {
+        let many: String = (0..100)
+            .map(|i| {
+                format!(
+                    r#"<link rel="alternate" hreflang="x{i}" href="/{i}/{}">"#,
+                    "p".repeat(1000)
+                )
+            })
+            .collect();
+        let meta = extract_metadata(&format!("<html><head>{many}</head></html>"));
+        let alts = meta.extra["alternates"].as_array().unwrap();
+        assert!(alts.len() < 20, "{} entries", alts.len());
+        let total: usize = alts
+            .iter()
+            .flat_map(|a| a.as_object().unwrap().values())
+            .filter_map(|v| v.as_str())
+            .map(str::len)
+            .sum();
+        assert!(total <= ALTERNATES_MAX_BYTES);
+
+        // A big entry over budget is skipped, the small ones after it kept.
+        let html = format!(
+            r#"<html><head><link rel="alternate" href="/a/{}">
+            <link rel="alternate" href="/b/{}">
+            <link rel="alternate" href="/c/{}">
+            <link rel="alternate" hreflang="de" href="/de"></head></html>"#,
+            "p".repeat(2000),
+            "p".repeat(2000),
+            "p".repeat(2000)
+        );
+        let meta = extract_metadata(&html);
+        assert!(
+            meta.extra["alternates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["hreflang"] == "de")
+        );
+    }
+
+    #[test]
+    fn metadata_alternates_capped_by_count_and_attribute_size() {
+        let many: String = (0..150)
+            .map(|i| format!(r#"<link rel="alternate" href="/{i}">"#))
+            .collect();
+        let meta = extract_metadata(&format!("<html><head>{many}</head></html>"));
+        assert_eq!(
+            meta.extra["alternates"].as_array().unwrap().len(),
+            ALTERNATES_MAX
+        );
+
+        let long = "q".repeat(ALTERNATE_ATTR_MAX + 1);
+        let html = format!(
+            r#"<html><head><link rel="alternate" href="/{long}">
+            <link rel="alternate" href="/ok" title="{long}" hreflang="fr">
+            <link rel="alternate stylesheet" href="/dark.css">
+            <link rel="alternate icon" type="image/png" href="/favicon.png"></head></html>"#
+        );
+        let meta = extract_metadata(&html);
+        let alts = meta.extra["alternates"].as_array().unwrap();
+        assert_eq!(
+            alts.len(),
+            1,
+            "long href drops the entry, stylesheet and icon skipped"
+        );
+        assert_eq!(alts[0]["href"], "/ok");
+        assert_eq!(alts[0]["hreflang"], "fr");
+        assert!(alts[0].get("title").is_none(), "long title dropped");
+    }
+
+    #[test]
+    fn metadata_json_ld_legacy_wrappers_stripped() {
+        let html = r#"<html><head>
+            <script type="application/ld+json">//<![CDATA[
+            {"@type":"Recipe"}
+            //]]></script>
+            <script type="application/ld+json"><!-- {"@type":"Event"} --></script>
+            <script type="application/ld+json">/*<![CDATA[*/{"@type":"Place"}/*]]>*/</script>
+            <script type="application/ld+json">//<!--
+            {"@type":"Person"}
+            //--></script>
+            <script type="application/ld+json">[null, 42, "text", {"@type":"Thing"}]</script>
+            <script type="application/ld+json">"just a string"</script>
+        </head></html>"#;
+        let meta = extract_metadata(html);
+        let types: Vec<&str> = meta.extra["jsonLd"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["@type"].as_str())
+            .collect();
+        assert_eq!(types, ["Recipe", "Event", "Place", "Person", "Thing"]);
+        assert!(
+            meta.extra["jsonLd"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.is_object())
+        );
+    }
+
+    #[test]
+    fn metadata_alternates_kept_as_written() {
+        let html = r#"<html><head>
+            <link rel="alternate" hreflang="de" href="/de/page">
+            <link rel="Alternate" hreflang="x-default" href="https://example.com/page">
+            <link rel="alternate" type="application/rss+xml" title="Feed" href="feed.xml">
+            <link rel="stylesheet" href="/style.css">
+            <link rel="alternate" href="  ">
+            <link rel="alternate" href="JavaScript:alert(1)">
+            <link rel="alternate" href="java&#9;script:alert(1)">
+            <link rel="alternate" href="vbscript:x">
+            <link rel="alternate" href="data:text/html,x">
+        </head><body></body></html>"#;
+        let meta = extract_metadata(html);
+        let alts = meta.extra["alternates"].as_array().unwrap();
+        assert_eq!(alts.len(), 3);
+        assert_eq!(
+            alts[0],
+            serde_json::json!({"href":"/de/page","hreflang":"de"})
+        );
+        assert_eq!(alts[1]["hreflang"], "x-default");
+        assert_eq!(
+            alts[2],
+            serde_json::json!({"href":"feed.xml","type":"application/rss+xml","title":"Feed"})
+        );
+    }
+
+    #[test]
+    fn metadata_without_json_ld_or_alternates_adds_no_keys() {
+        let meta = extract_metadata(
+            r#"<html><head><title>T</title><link rel="canonical" href="/c"></head></html>"#,
+        );
+        assert!(!meta.extra.contains_key("jsonLd"));
+        assert!(!meta.extra.contains_key("alternates"));
     }
 
     #[test]
