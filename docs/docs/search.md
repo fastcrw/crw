@@ -335,7 +335,7 @@ Good default: add one narrowing control at a time so you can see which one actua
 `date` limits results to pages published inside a fixed window, where `tbs` only rolls back from now:
 
 ```bash
-curl -X POST https://fastcrw.com/api/v1/search \
+curl -X POST https://api.fastcrw.com/v1/search \
   -H "Authorization: Bearer $CRW_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "federal reserve rate decision", "date": {"from": "2024-09-01", "to": "2024-09-30"}}'
