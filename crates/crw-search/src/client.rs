@@ -213,6 +213,33 @@ fn drop_off_domain(resp: &mut SearxngResponse, params: &SearxngParams) {
     }
 }
 
+/// Remove rows whose `publishedDate` falls outside the caller's `date` window.
+/// Only a value that starts with `YYYY-MM-DD` is read, as the calendar day the
+/// source wrote: no time zone shift, hence the documented one day either side.
+/// Relative or partial dates (`5 days ago`, `2017`) stay, because the managed
+/// backend already applied the window and a SearXNG row without a usable date
+/// cannot be judged. Infoboxes and answers carry no date, so they go.
+fn drop_off_window(resp: &mut SearxngResponse, params: &SearxngParams) {
+    let Some(window) = &params.date else {
+        return;
+    };
+    let before = resp.results.len();
+    resp.results.retain(|r| {
+        r.published_date
+            .as_deref()
+            .and_then(|p| p.get(..10))
+            .filter(|day| crw_core::types::days_from_date(day).is_some())
+            .is_none_or(|day| window.contains(day))
+    });
+    resp.infoboxes.clear();
+    resp.answers.clear();
+    // A filter that empties the set is a real zero-result, not an engine fault.
+    if before > 0 && resp.results.is_empty() {
+        resp.unresponsive_engines.clear();
+        resp.degraded = false;
+    }
+}
+
 /// Thin async client for SearXNG. One instance per server; reuse across
 /// requests so the underlying `reqwest::Client` connection pool is hot.
 #[derive(Debug, Clone)]
@@ -276,6 +303,14 @@ impl SearxngClient {
             if let Some(t) = &params.time_range {
                 q.append_pair("time_range", t);
             }
+            if let Some(d) = &params.date {
+                if let Some(f) = &d.from {
+                    q.append_pair("date_from", f);
+                }
+                if let Some(t) = &d.to {
+                    q.append_pair("date_to", t);
+                }
+            }
             if let Some(e) = &params.engines {
                 q.append_pair("engines", e);
             }
@@ -336,6 +371,7 @@ impl SearxngClient {
             drop_blocked(&mut resp, &safety::current(shared));
         }
         drop_off_domain(&mut resp, params);
+        drop_off_window(&mut resp, params);
         Ok(resp)
     }
 }
@@ -540,6 +576,85 @@ mod tests {
             q: q.to_string(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_sends_the_date_window_and_drops_rows_outside_it() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/search"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "results": [
+                        {"url": "https://in.com/", "publishedDate": "2024-09-12T08:00:00"},
+                        {"url": "https://edge.com/", "publishedDate": "2024-09-30"},
+                        {"url": "https://before.com/", "publishedDate": "2024-08-31T23:59:59"},
+                        {"url": "https://after.com/", "publishedDate": "2024-10-01T00:00:00+02:00"},
+                        {"url": "https://relative.com/", "publishedDate": "3 days ago"},
+                        {"url": "https://year.com/", "publishedDate": "2017"},
+                        {"url": "https://undated.com/"},
+                    ],
+                    "infoboxes": [{"infobox": "x"}],
+                    "answers": ["y"],
+                })),
+            )
+            .mount(&server)
+            .await;
+
+        let mut p = params("fed rate");
+        p.date = Some(crw_core::types::SearchDateRange {
+            from: Some("2024-09-01".into()),
+            to: Some("2024-09-30".into()),
+        });
+        let resp = test_client(&server.uri()).fetch(&p).await.unwrap();
+        let urls: Vec<&str> = resp
+            .results
+            .iter()
+            .filter_map(|r| r.url.as_deref())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://in.com/",
+                "https://edge.com/",
+                "https://relative.com/",
+                "https://year.com/",
+                "https://undated.com/"
+            ]
+        );
+        assert!(resp.infoboxes.is_empty() && resp.answers.is_empty());
+
+        let received = server.received_requests().await.unwrap();
+        let qp: std::collections::HashMap<String, String> =
+            received[0].url.query_pairs().into_owned().collect();
+        assert_eq!(qp.get("date_from").map(String::as_str), Some("2024-09-01"));
+        assert_eq!(qp.get("date_to").map(String::as_str), Some("2024-09-30"));
+    }
+
+    #[tokio::test]
+    async fn a_window_that_filters_every_row_away_is_a_real_zero_result() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/search"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "results": [{"url": "https://old.com/", "publishedDate": "2001-01-01"}],
+                    "unresponsive_engines": [["bing", "timeout"]],
+                })),
+            )
+            .mount(&server)
+            .await;
+        let mut p = params("q");
+        p.date = Some(crw_core::types::SearchDateRange {
+            from: Some("2024-01-01".into()),
+            to: None,
+        });
+        let resp = test_client(&server.uri()).fetch(&p).await.unwrap();
+        assert!(resp.results.is_empty());
+        assert!(
+            !resp.is_degraded(),
+            "filtered to empty must not read as a backend failure"
+        );
     }
 
     #[tokio::test]
@@ -763,6 +878,7 @@ mod tests {
             paid_rescue: true,
             include_domains: Vec::new(),
             exclude_domains: Vec::new(),
+            date: None,
         };
         test_client(&server.uri()).fetch(&full).await.unwrap();
 
@@ -779,6 +895,10 @@ mod tests {
         assert_eq!(qp.get("engines").map(String::as_str), Some("google,bing"));
         assert_eq!(qp.get("pageno").map(String::as_str), Some("2"));
         assert_eq!(qp.get("safesearch").map(String::as_str), Some("1"));
+        assert!(
+            !qp.contains_key("date_from") && !qp.contains_key("date_to"),
+            "no date window, no date params"
+        );
         assert_eq!(
             req.headers
                 .get(PAID_RESCUE_HEADER)

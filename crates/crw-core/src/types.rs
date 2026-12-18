@@ -4188,6 +4188,93 @@ mod tests {
     }
 
     #[test]
+    fn days_from_date_reads_only_real_calendar_dates() {
+        assert_eq!(days_from_date("1970-01-01"), Some(0));
+        assert_eq!(days_from_date("2000-03-01"), Some(11_017));
+        assert_eq!(days_from_date("2024-02-29"), Some(19_782));
+        assert_eq!(days_from_date("2024-03-01"), Some(19_783));
+        for bad in [
+            "0000-01-01",
+            "2025-02-29",
+            "1900-02-29",
+            "2024-13-01",
+            "2024-00-10",
+            "2024-04-31",
+            "2024-1-01",
+            "2024/01/01",
+            "+024-01-01",
+            "2024-01-01T00:00:00",
+            "２０２４-01-01",
+            "",
+        ] {
+            assert_eq!(days_from_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn search_date_range_validates_bounds_and_order() {
+        let r = |from: Option<&str>, to: Option<&str>| SearchDateRange {
+            from: from.map(str::to_string),
+            to: to.map(str::to_string),
+        };
+        assert!(r(Some("2024-09-01"), Some("2024-09-30")).validate().is_ok());
+        assert!(r(Some("2024-09-01"), Some("2024-09-01")).validate().is_ok());
+        assert!(r(Some("2024-09-01"), None).validate().is_ok());
+        assert!(r(None, Some("2024-09-30")).validate().is_ok());
+        assert!(
+            r(None, None)
+                .validate()
+                .unwrap_err()
+                .contains("at least one")
+        );
+        assert!(
+            r(Some("2024-09-31"), None)
+                .validate()
+                .unwrap_err()
+                .contains("date.from")
+        );
+        assert!(
+            r(None, Some("tomorrow"))
+                .validate()
+                .unwrap_err()
+                .contains("date.to")
+        );
+        assert!(
+            r(Some("2024-10-01"), Some("2024-09-30"))
+                .validate()
+                .unwrap_err()
+                .contains("after")
+        );
+
+        let w = r(Some("2024-09-01"), Some("2024-09-30"));
+        assert!(w.contains("2024-09-01") && w.contains("2024-09-30"));
+        assert!(!w.contains("2024-08-31") && !w.contains("2024-10-01"));
+        assert!(r(None, Some("2024-09-30")).contains("1999-01-01"));
+    }
+
+    #[test]
+    fn search_date_range_refuses_null_bounds_and_unknown_keys() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<SearchDateRange>(v);
+        assert!(parse(serde_json::json!({"from": null})).is_err());
+        assert!(parse(serde_json::json!({"from": "2024-01-01", "since": "x"})).is_err());
+        assert!(parse(serde_json::json!(["2024-01-01", "2024-02-01"])).is_err());
+        assert!(parse(serde_json::json!({"from": 20240101})).is_err());
+        assert!(
+            serde_json::from_value::<SearchRequest>(
+                serde_json::json!({"query": "q", "date": ["2024-01-01"]})
+            )
+            .is_err()
+        );
+        let plain: SearchRequest =
+            serde_json::from_value(serde_json::json!({"query": "q"})).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("date"));
+        assert_eq!(parse(serde_json::json!({})).unwrap().from, None);
+        let req: SearchRequest =
+            serde_json::from_value(serde_json::json!({"query": "q", "date": null})).unwrap();
+        assert_eq!(req.date, None);
+    }
+
+    #[test]
     fn search_scrape_options_defaults_from_empty_object() {
         let opts: SearchScrapeOptions = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(opts.formats, vec![OutputFormat::Markdown]);
@@ -5107,6 +5194,111 @@ impl SearchTimeFilter {
     }
 }
 
+/// `date: { from, to }` on `/v1/search`: an absolute, inclusive publish-date
+/// window. Each bound is a `YYYY-MM-DD` calendar date; at least one is set.
+/// Only a JSON object is read: a `null` bound, an unknown key or an array is
+/// refused rather than guessed at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "serde_json::Map<String, serde_json::Value>")]
+pub struct SearchDateRange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+impl TryFrom<serde_json::Map<String, serde_json::Value>> for SearchDateRange {
+    type Error = String;
+
+    fn try_from(m: serde_json::Map<String, serde_json::Value>) -> Result<Self, String> {
+        let mut r = SearchDateRange {
+            from: None,
+            to: None,
+        };
+        for (k, v) in m {
+            let slot = match k.as_str() {
+                "from" => &mut r.from,
+                "to" => &mut r.to,
+                _ => return Err(format!("date: unknown field {k:?}, expected from or to")),
+            };
+            let s = v
+                .as_str()
+                .ok_or_else(|| format!("date.{k} must be a string as YYYY-MM-DD"))?;
+            *slot = Some(s.to_string());
+        }
+        Ok(r)
+    }
+}
+
+impl SearchDateRange {
+    /// The caller-facing reason this range is unusable, if any.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.from.is_none() && self.to.is_none() {
+            return Err("date needs at least one of from or to".into());
+        }
+        for (name, v) in [("from", &self.from), ("to", &self.to)] {
+            if let Some(v) = v
+                && days_from_date(v).is_none()
+            {
+                let shown: String = v.chars().take(40).collect();
+                return Err(format!(
+                    "date.{name} must be a calendar date as YYYY-MM-DD (got {shown:?})"
+                ));
+            }
+        }
+        if let (Some(f), Some(t)) = (&self.from, &self.to)
+            && f > t
+        {
+            return Err(format!("date.from ({f}) is after date.to ({t})"));
+        }
+        Ok(())
+    }
+
+    /// True when a `YYYY-MM-DD` day lies inside the window. Validated bounds
+    /// compare as strings because the format is fixed-width.
+    pub fn contains(&self, day: &str) -> bool {
+        self.from.as_deref().is_none_or(|f| day >= f) && self.to.as_deref().is_none_or(|t| day <= t)
+    }
+}
+
+/// Days since 1970-01-01 for an exact `YYYY-MM-DD` calendar date, `None` for
+/// anything else (wrong shape, month 13, February 30).
+pub fn days_from_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        b[r.clone()]
+            .iter()
+            .all(u8::is_ascii_digit)
+            .then(|| s[r].parse().ok())?
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    if y == 0 {
+        return None;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_len = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if d < 1 || d > month_len {
+        return None;
+    }
+    // Days-from-civil (H. Hinnant), proleptic Gregorian.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
 /// `scrapeOptions` sub-object — a narrow projection of `ScrapeRequest` that
 /// we accept on every result from a search. Only the fields the SaaS exposes.
 ///
@@ -5151,6 +5343,9 @@ pub struct SearchRequest {
     /// Google-style time filter (`qdr:h|d|w|m|y`).
     #[serde(default)]
     pub tbs: Option<SearchTimeFilter>,
+    /// Absolute publish-date window. Cannot be combined with `tbs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<SearchDateRange>,
     /// When set, results are grouped under `web`/`news`/`images` keys.
     /// When unset, a flat array is returned.
     #[serde(default)]

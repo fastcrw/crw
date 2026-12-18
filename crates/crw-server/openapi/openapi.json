@@ -1119,6 +1119,24 @@
               "qdr:y"
             ]
           },
+          "date": {
+            "type": "object",
+            "description": "Absolute publish-date window, inclusive. Give from, to or both as YYYY-MM-DD. Cannot be combined with tbs.",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date",
+                "example": "2024-09-01"
+              },
+              "to": {
+                "type": "string",
+                "format": "date",
+                "example": "2024-09-30"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 1
+          },
           "sources": {
             "type": "array",
             "items": {
