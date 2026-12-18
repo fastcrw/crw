@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crw_core::error::{CrwError, CrwResult};
 use crw_core::log_url::{LogErr, LogUrl};
 use crw_core::network::{self, NetworkResponse};
-use crw_core::types::{CapturedNetworkResponse, FetchResult};
+use crw_core::types::{CapturedNetworkResponse, FetchResult, ScreenshotFormat};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -251,6 +251,216 @@ fn screenshot_max_height_px() -> f64 {
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| *v > 0.0)
         .unwrap_or(SCREENSHOT_MAX_HEIGHT_PX)
+}
+
+/// Ceiling on the `screenshotSelector` probe round trip.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Largest edge Chrome can encode as WebP; a taller capture fails to encode.
+const WEBP_MAX_DIMENSION_PX: f64 = 16_383.0;
+
+/// Height cap for a capture in `format`: the OOM cap, and WebP's encoder limit.
+fn capture_max_height(format: ScreenshotFormat) -> f64 {
+    let cap = screenshot_max_height_px();
+    match format {
+        ScreenshotFormat::Webp => cap.min(WEBP_MAX_DIMENSION_PX),
+        _ => cap,
+    }
+}
+
+/// What a screenshot attempt produced: the raw base64, and the warning when
+/// the caller's `screenshotSelector` gave nothing to capture.
+#[derive(Debug, Default)]
+struct ScreenshotOutcome {
+    data: Option<String>,
+    warning: Option<&'static str>,
+}
+
+/// The area a `Page.captureScreenshot` call covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ShotArea {
+    /// The visible viewport of a normal window.
+    Viewport,
+    /// The first desktop screen of the tall window.
+    TallWindowTop,
+    /// The whole page; `Some((w, h))` clips a page taller than the cap.
+    FullPage(Option<(f64, f64)>),
+    /// One element, see [`element_clip`].
+    Element(ElementClip),
+}
+
+/// An element's capture rectangle in document CSS px. `beyond` when any edge
+/// lies outside the window as scrolled, so Chrome must render past it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ElementClip {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    beyond: bool,
+}
+
+/// What [`element_probe_expression`] returns: the element box in document
+/// coordinates, the window's scroll offset and size (scrollbars excluded),
+/// and the document size.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+struct ElementBox {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    sx: f64,
+    sy: f64,
+    vw: f64,
+    vh: f64,
+    dw: f64,
+    dh: f64,
+}
+
+/// The box intersected with the document, rounded outward to whole CSS px,
+/// both edges clamped to `max_h` (a page sets its own width, so a 60000 px
+/// wide element must not become a 60000 px bitmap). `None` for an empty or
+/// unmeasurable box.
+fn element_clip(b: ElementBox, max_h: f64) -> Option<ElementClip> {
+    if !(b.w > 0.0 && b.h > 0.0) {
+        return None;
+    }
+    let x = b.x.floor().max(0.0);
+    let y = b.y.floor().max(0.0);
+    let width = ((b.x + b.w).ceil().min(b.dw.ceil()) - x).min(max_h);
+    // The pixel budget of a full-page shot (window width x height cap): a
+    // 15000x15000 element must not become a 225 Mpx bitmap.
+    let max_area = f64::from(CHROME_WINDOW_WIDTH) * max_h;
+    let height = ((b.y + b.h).ceil().min(b.dh.ceil()) - y)
+        .min(max_h)
+        .min((max_area / width.max(1.0)).floor());
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let beyond = x < b.sx || y < b.sy || x + width > b.sx + b.vw || y + height > b.sy + b.vh;
+    Some(ElementClip {
+        x,
+        y,
+        width,
+        height,
+        beyond,
+    })
+}
+
+/// `Runtime.evaluate` expression for `screenshotSelector`: find the element,
+/// scroll it to the middle of the window, give it two frames and its images
+/// up to 1.5 s, then report an [`ElementBox`]. `null` when nothing matches,
+/// `{invalid:true}` when the page refuses the selector. The selector goes in
+/// as a JSON string literal, never as code.
+fn element_probe_expression(selector: &str) -> String {
+    let sel = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"(async (sel) => {{
+    let el;
+    try {{ el = document.querySelector(sel); }} catch (e) {{ return {{ invalid: true }}; }}
+    if (!el) return null;
+    const seen = () => !el.checkVisibility || el.checkVisibility({{ visibilityProperty: true, opacityProperty: true }});
+    if (!seen()) return null;
+    el.scrollIntoView({{ block: "center", inline: "nearest", behavior: "instant" }});
+    await new Promise((r) => {{ requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 250); }});
+    const imgs = [el, ...el.querySelectorAll("img")].filter((i) => i instanceof HTMLImageElement && !i.complete);
+    if (imgs.length) await Promise.race([
+        Promise.all(imgs.map((i) => new Promise((r) => {{
+            i.addEventListener("load", r, {{ once: true }});
+            i.addEventListener("error", r, {{ once: true }});
+        }}))),
+        new Promise((r) => setTimeout(r, 1500)),
+    ]);
+    // The page may hide it while it scrolls into view.
+    if (!seen()) return null;
+    const b = el.getBoundingClientRect();
+    const d = document.documentElement, body = document.body;
+    return {{
+        x: b.left + scrollX, y: b.top + scrollY, w: b.width, h: b.height,
+        sx: scrollX, sy: scrollY, vw: d.clientWidth, vh: d.clientHeight,
+        dw: Math.max(d.scrollWidth, body ? body.scrollWidth : 0),
+        dh: Math.max(d.scrollHeight, body ? body.scrollHeight : 0),
+    }};
+}})({sel})"#
+    )
+}
+
+/// The full-page area for a measured content size. An unmeasurable page keeps
+/// the plain full-page shot (png/jpeg, as before), except webp: Chrome cannot
+/// encode a WebP taller than 16383 px and the page height is unknown, so it is
+/// bounded to the window width and the webp cap instead of failing silently.
+fn full_page_area(size: Option<(f64, f64)>, format: ScreenshotFormat, max_h: f64) -> ShotArea {
+    match size {
+        // WebP's 16383 px limit is on both edges: a page wider than that is
+        // clipped too, or the encode fails.
+        // and every measured webp keeps the full-page pixel budget (window
+        // width x cap), so a wide page cannot ask for a 245 Mpx bitmap.
+        Some((w, h)) if format == ScreenshotFormat::Webp => {
+            let cw = w.min(WEBP_MAX_DIMENSION_PX);
+            let budget = (f64::from(CHROME_WINDOW_WIDTH) * max_h / cw.max(1.0)).floor();
+            let ch = h.min(max_h).min(budget);
+            if cw < w || ch < h {
+                ShotArea::FullPage(Some((cw, ch)))
+            } else {
+                ShotArea::FullPage(None)
+            }
+        }
+        Some((w, h)) => ShotArea::FullPage(screenshot_clip(w, h, max_h)),
+        None if format == ScreenshotFormat::Webp => {
+            ShotArea::FullPage(Some((f64::from(CHROME_WINDOW_WIDTH), max_h)))
+        }
+        None => ShotArea::FullPage(None),
+    }
+}
+
+/// `Page.captureScreenshot` params. On png with no quality every non-element
+/// area sends exactly the params it sent before formats existed.
+fn screenshot_params(
+    area: ShotArea,
+    format: ScreenshotFormat,
+    quality: Option<u8>,
+) -> serde_json::Value {
+    let fmt = format.as_str();
+    let mut params = match area {
+        ShotArea::FullPage(Some((w, h))) => serde_json::json!({
+            "format": fmt,
+            "fromSurface": true,
+            "captureBeyondViewport": true,
+            "clip": { "x": 0, "y": 0, "width": w, "height": h, "scale": 1 },
+        }),
+        ShotArea::FullPage(None) => serde_json::json!({
+            "format": fmt,
+            "captureBeyondViewport": true,
+            "fromSurface": true,
+        }),
+        ShotArea::TallWindowTop => serde_json::json!({
+            "format": fmt,
+            "captureBeyondViewport": false,
+            "fromSurface": true,
+            "clip": {
+                "x": 0,
+                "y": 0,
+                "width": CHROME_WINDOW_WIDTH,
+                "height": SCREENSHOT_VIEWPORT_HEIGHT,
+                "scale": 1,
+            },
+        }),
+        ShotArea::Viewport => serde_json::json!({
+            "format": fmt,
+            "captureBeyondViewport": false,
+            "fromSurface": true,
+        }),
+        ShotArea::Element(c) => serde_json::json!({
+            "format": fmt,
+            "captureBeyondViewport": c.beyond,
+            "fromSurface": true,
+            "clip": { "x": c.x, "y": c.y, "width": c.width, "height": c.height, "scale": 1 },
+        }),
+    };
+    if let Some(q) = quality.filter(|_| format != ScreenshotFormat::Png) {
+        params["quality"] = q.into();
+    }
+    params
 }
 
 /// JavaScript injected via `Page.addScriptToEvaluateOnNewDocument` before every
@@ -2955,6 +3165,14 @@ impl CdpRenderer {
         crate::check_landing(url, final_url.as_deref(), &deadline).await?;
         let budget_warning = self.budget_warning(truncated, settled);
         let net_warning = captures.missed_warning();
+        // The selector warning leads, so a screenshot-only miss names it.
+        let warnings = screenshot
+            .warning
+            .map(str::to_string)
+            .into_iter()
+            .chain(budget_warning.clone())
+            .chain(net_warning)
+            .collect();
         Ok(FetchResult {
             url: url.to_string(),
             final_url,
@@ -2967,13 +3185,13 @@ impl CdpRenderer {
             warning: budget_warning.clone(),
             render_decision: None,
             credit_cost: 0,
-            warnings: budget_warning.into_iter().chain(net_warning).collect(),
+            warnings,
             truncated,
             budget_settled: truncated && settled,
             deadline_exceeded: deadline.remaining().is_zero(),
             captured_responses: captures.responses,
             network: captures.network,
-            screenshot,
+            screenshot: screenshot.data,
             block: None,
             residential_bytes: None,
             actions,
@@ -3172,6 +3390,14 @@ impl CdpRenderer {
         crate::check_landing(url, final_url.as_deref(), &deadline).await?;
         let budget_warning = self.budget_warning(truncated, settled);
         let net_warning = captures.missed_warning();
+        // The selector warning leads, so a screenshot-only miss names it.
+        let warnings = screenshot
+            .warning
+            .map(str::to_string)
+            .into_iter()
+            .chain(budget_warning.clone())
+            .chain(net_warning)
+            .collect();
         Ok(FetchResult {
             url: url.to_string(),
             final_url,
@@ -3184,13 +3410,13 @@ impl CdpRenderer {
             warning: budget_warning.clone(),
             render_decision: None,
             credit_cost: 0,
-            warnings: budget_warning.into_iter().chain(net_warning).collect(),
+            warnings,
             truncated,
             budget_settled: truncated && settled,
             deadline_exceeded: deadline.remaining().is_zero(),
             captured_responses: captures.responses,
             network: captures.network,
-            screenshot,
+            screenshot: screenshot.data,
             block: None,
             residential_bytes: None,
             actions,
@@ -3684,7 +3910,7 @@ impl CdpRenderer {
         bool,
         Option<String>,
         CdpCaptures,
-        Option<String>,
+        ScreenshotOutcome,
         String,
         Option<crw_core::actions::ActionsOutcome>,
     )> {
@@ -4364,10 +4590,10 @@ impl CdpRenderer {
             // partial-snapshot branch above uses it too.
             let screenshot = match crate::current_screenshot_req() {
                 Some(req) => {
-                    self.capture_screenshot(conn, &session_id, req.full_page, tall_window)
+                    self.capture_screenshot(conn, &session_id, &req, tall_window)
                         .await
                 }
-                None => None,
+                None => ScreenshotOutcome::default(),
             };
             // A page the caller's actions drove is left busy: the clicks loaded
             // more, and its scripts and WebGL keep running. On the software-GL
@@ -4867,12 +5093,9 @@ impl CdpRenderer {
         Ok(html)
     }
 
-    /// Measure the content box (Page.getLayoutMetrics) and decide whether a
-    /// full-page capture must be clipped. `None` => page fits, take the plain
-    /// full-page shot. `Some((w,h))` => clip to these CSS-px dims. On measure
-    /// failure returns None (degrade to today's behavior).
-    // ponytail: getLayoutMetrics-fail => plain full-page path (rare; unmeasurable pages behave exactly as before the fix)
-    async fn full_page_clip(&self, conn: &CdpConnection, session_id: &str) -> Option<(f64, f64)> {
+    /// Measure the content box (Page.getLayoutMetrics) in CSS px. `None` when
+    /// it cannot be measured; [`full_page_area`] decides what that means.
+    async fn content_size(&self, conn: &CdpConnection, session_id: &str) -> Option<(f64, f64)> {
         let m = conn
             .send_recv(
                 "Page.getLayoutMetrics",
@@ -4886,90 +5109,169 @@ impl CdpRenderer {
         let size = m.get("cssContentSize").or_else(|| m.get("contentSize"))?;
         let w = size.get("width").and_then(|v| v.as_f64())?;
         let h = size.get("height").and_then(|v| v.as_f64())?;
-        let clip = screenshot_clip(w, h, screenshot_max_height_px());
-        if clip.is_some() {
-            tracing::warn!(
-                content_height = h,
-                cap = screenshot_max_height_px(),
-                "full-page screenshot clipped to height cap (#161 OOM guard)"
-            );
-        }
-        clip
+        Some((w, h))
     }
 
-    /// Capture a PNG via CDP `Page.captureScreenshot` with its OWN timeout,
+    /// Locate `screenshotSelector` on the page and turn its box into a clip.
+    /// `Err(Some(warning))` when the selector gives nothing to capture,
+    /// `Err(None)` when the probe itself failed (logged, no warning).
+    async fn element_area(
+        &self,
+        conn: &CdpConnection,
+        session_id: &str,
+        selector: &str,
+        max_h: f64,
+    ) -> Result<ElementClip, Option<&'static str>> {
+        // The probe runs in an isolated world: the page's own JS cannot see the
+        // selector or replace `querySelector` to falsify the box.
+        // One budget for the three round trips: the script bounds itself to
+        // ~1.75 s, and a page whose main thread never yields must not hold the
+        // scrape for a full page timeout.
+        let started = Instant::now();
+        let left = || {
+            PROBE_TIMEOUT
+                .min(self.page_timeout)
+                .saturating_sub(started.elapsed())
+        };
+        let context_id = self.isolated_world(conn, session_id, left).await;
+        if context_id.is_none() {
+            tracing::warn!("screenshotSelector: no isolated world, probe skipped");
+            return Err(None);
+        }
+        let resp = conn
+            .send_recv(
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "expression": element_probe_expression(selector),
+                    "awaitPromise": true,
+                    "returnByValue": true,
+                    "contextId": context_id,
+                }),
+                Some(session_id),
+                left(),
+            )
+            .await
+            .map_err(|e| {
+                tracing::warn!("screenshotSelector probe failed: {e}");
+                None
+            })?;
+        if let Some(ex) = resp.get("exceptionDetails") {
+            // The probe threw inside the page (a DOM error, a page that tore
+            // its document down):
+            // not the caller's selector, so no selector warning.
+            tracing::warn!("screenshotSelector probe threw: {ex}");
+            return Err(None);
+        }
+        let value = resp.pointer("/result/value");
+        if value.and_then(|v| v.get("invalid")).is_some() {
+            return Err(Some(crate::SCREENSHOT_SELECTOR_INVALID));
+        }
+        value
+            .and_then(|v| serde_json::from_value::<ElementBox>(v.clone()).ok())
+            .and_then(|b| element_clip(b, max_h))
+            .ok_or(Some(crate::SCREENSHOT_SELECTOR_NO_MATCH))
+    }
+
+    /// A fresh isolated world in the page's main frame, for the selector probe.
+    async fn isolated_world(
+        &self,
+        conn: &CdpConnection,
+        session_id: &str,
+        left: impl Fn() -> Duration,
+    ) -> Option<i64> {
+        let tree = conn
+            .send_recv(
+                "Page.getFrameTree",
+                serde_json::json!({}),
+                Some(session_id),
+                left(),
+            )
+            .await
+            .ok()?;
+        let frame_id = tree.pointer("/frameTree/frame/id")?.as_str()?.to_string();
+        let world = conn
+            .send_recv(
+                "Page.createIsolatedWorld",
+                serde_json::json!({ "frameId": frame_id, "worldName": "crw-screenshot" }),
+                Some(session_id),
+                left(),
+            )
+            .await
+            .ok()?;
+        world.get("executionContextId")?.as_i64()
+    }
+
+    /// Capture via CDP `Page.captureScreenshot` with its OWN timeout,
     /// independent of the page-load `nav_budget`. This MUST run outside the
     /// nav-budget race: a full-page capture of a heavy/tall page can take
     /// several seconds, and if it competes with (and is cancelled by) the
     /// budget the in-flight WS request dies ("WS closed") and the screenshot is
-    /// silently dropped. Best-effort: returns `None` (and logs) on failure so
+    /// silently dropped. Best-effort: no data (and a log line) on failure so
     /// the scrape still returns its content. Raw base64 is kept undecoded;
     /// `single.rs` wraps the `data:` URL prefix.
     async fn capture_screenshot(
         &self,
         conn: &CdpConnection,
         session_id: &str,
-        full_page: bool,
+        req: &crate::ScreenshotReq,
         tall_window: bool,
-    ) -> Option<String> {
-        if full_page && tall_window {
-            // Shrink the layout viewport to one desktop screen first: the
-            // measured content size is never smaller than the viewport, so a
-            // short page would otherwise come out padded to the tall window.
-            let _ = conn
-                .send_recv(
-                    "Emulation.setDeviceMetricsOverride",
-                    serde_json::json!({
-                        "width": CHROME_WINDOW_WIDTH,
-                        "height": SCREENSHOT_VIEWPORT_HEIGHT,
-                        "deviceScaleFactor": 1,
-                        "mobile": false,
-                        "screenWidth": CHROME_SCREEN_WIDTH,
-                        "screenHeight": CHROME_SCREEN_HEIGHT,
-                    }),
-                    Some(session_id),
-                    self.page_timeout,
-                )
-                .await;
-        }
-        let params = if full_page {
-            match self.full_page_clip(conn, session_id).await {
-                Some((w, h)) => serde_json::json!({
-                    "format": "png",
-                    "fromSurface": true,
-                    "captureBeyondViewport": true,
-                    "clip": { "x": 0, "y": 0, "width": w, "height": h, "scale": 1 },
-                }),
-                None => serde_json::json!({
-                    "format": "png",
-                    "captureBeyondViewport": true,
-                    "fromSurface": true,
-                }),
+    ) -> ScreenshotOutcome {
+        let max_h = capture_max_height(req.format);
+        let area = if let Some(selector) = req.selector.as_deref() {
+            // One outer bound on the whole probe, socket writes included.
+            let probe = tokio::time::timeout(
+                PROBE_TIMEOUT.min(self.page_timeout),
+                self.element_area(conn, session_id, selector, max_h),
+            );
+            match probe.await.unwrap_or(Err(None)) {
+                Ok(clip) => ShotArea::Element(clip),
+                Err(warning) => {
+                    return ScreenshotOutcome {
+                        data: None,
+                        warning,
+                    };
+                }
             }
+        } else if req.full_page {
+            if tall_window {
+                // Shrink the layout viewport to one desktop screen first: the
+                // measured content size is never smaller than the viewport, so a
+                // short page would otherwise come out padded to the tall window.
+                let _ = conn
+                    .send_recv(
+                        "Emulation.setDeviceMetricsOverride",
+                        serde_json::json!({
+                            "width": CHROME_WINDOW_WIDTH,
+                            "height": SCREENSHOT_VIEWPORT_HEIGHT,
+                            "deviceScaleFactor": 1,
+                            "mobile": false,
+                            "screenWidth": CHROME_SCREEN_WIDTH,
+                            "screenHeight": CHROME_SCREEN_HEIGHT,
+                        }),
+                        Some(session_id),
+                        self.page_timeout,
+                    )
+                    .await;
+            }
+            let size = self.content_size(conn, session_id).await;
+            let area = full_page_area(size, req.format, max_h);
+            if let (Some((_, h)), ShotArea::FullPage(Some(_))) = (size, area) {
+                tracing::warn!(
+                    content_height = h,
+                    cap = max_h,
+                    "full-page screenshot clipped to height cap (#161 OOM guard)"
+                );
+            }
+            area
         } else if tall_window {
-            serde_json::json!({
-                "format": "png",
-                "captureBeyondViewport": false,
-                "fromSurface": true,
-                "clip": {
-                    "x": 0,
-                    "y": 0,
-                    "width": CHROME_WINDOW_WIDTH,
-                    "height": SCREENSHOT_VIEWPORT_HEIGHT,
-                    "scale": 1,
-                },
-            })
+            ShotArea::TallWindowTop
         } else {
-            serde_json::json!({
-                "format": "png",
-                "captureBeyondViewport": false,
-                "fromSurface": true,
-            })
+            ShotArea::Viewport
         };
-        match conn
+        let data = match conn
             .send_recv(
                 "Page.captureScreenshot",
-                params,
+                screenshot_params(area, req.format, req.quality),
                 Some(session_id),
                 self.page_timeout,
             )
@@ -4983,6 +5285,10 @@ impl CdpRenderer {
                 tracing::warn!("Page.captureScreenshot failed: {e}");
                 None
             }
+        };
+        ScreenshotOutcome {
+            data,
+            warning: None,
         }
     }
 }
@@ -6158,6 +6464,273 @@ mod tests {
     #[test]
     fn screenshot_clip_zero_cap_clips_any_positive_height() {
         assert_eq!(screenshot_clip(1280.0, 1.0, 0.0), Some((1280.0, 0.0)));
+    }
+
+    // --- screenshot_params / element_clip -------------------------------------
+
+    use super::{ElementBox, ElementClip, ShotArea, element_clip, screenshot_params};
+    use crw_core::types::ScreenshotFormat;
+
+    /// png with no quality must send exactly what each branch sent before
+    /// `screenshotFormat` existed: same keys, same value types, same bytes.
+    #[test]
+    fn screenshot_params_png_defaults_are_byte_identical() {
+        let before = [
+            (
+                ShotArea::Viewport,
+                serde_json::json!({
+                    "format": "png",
+                    "captureBeyondViewport": false,
+                    "fromSurface": true,
+                }),
+            ),
+            (
+                ShotArea::TallWindowTop,
+                serde_json::json!({
+                    "format": "png",
+                    "captureBeyondViewport": false,
+                    "fromSurface": true,
+                    "clip": {
+                        "x": 0,
+                        "y": 0,
+                        "width": super::CHROME_WINDOW_WIDTH,
+                        "height": super::SCREENSHOT_VIEWPORT_HEIGHT,
+                        "scale": 1,
+                    },
+                }),
+            ),
+            (
+                ShotArea::FullPage(Some((1280.0, 15000.0))),
+                serde_json::json!({
+                    "format": "png",
+                    "fromSurface": true,
+                    "captureBeyondViewport": true,
+                    "clip": { "x": 0, "y": 0, "width": 1280.0, "height": 15000.0, "scale": 1 },
+                }),
+            ),
+            (
+                ShotArea::FullPage(None),
+                serde_json::json!({
+                    "format": "png",
+                    "captureBeyondViewport": true,
+                    "fromSurface": true,
+                }),
+            ),
+        ];
+        for (area, want) in before {
+            let got = screenshot_params(area, ScreenshotFormat::Png, None);
+            assert_eq!(got.to_string(), want.to_string(), "{area:?}");
+        }
+    }
+
+    #[test]
+    fn screenshot_params_format_and_quality() {
+        let p = screenshot_params(ShotArea::Viewport, ScreenshotFormat::Jpeg, Some(40));
+        assert_eq!(p["format"], "jpeg");
+        assert_eq!(p["quality"], 40);
+        let p = screenshot_params(ShotArea::FullPage(None), ScreenshotFormat::Webp, Some(90));
+        assert_eq!(p["format"], "webp");
+        assert_eq!(p["quality"], 90);
+        assert_eq!(p["captureBeyondViewport"], true);
+        let p = screenshot_params(ShotArea::TallWindowTop, ScreenshotFormat::Webp, None);
+        assert_eq!(p["format"], "webp");
+        assert!(p.get("quality").is_none());
+        // png never carries a quality, even if one slipped past validation.
+        let p = screenshot_params(ShotArea::Viewport, ScreenshotFormat::Png, Some(40));
+        assert!(p.get("quality").is_none());
+    }
+
+    #[test]
+    fn screenshot_params_element_clip() {
+        let clip = ElementClip {
+            x: 10.0,
+            y: 4000.0,
+            width: 300.0,
+            height: 200.0,
+            beyond: false,
+        };
+        let p = screenshot_params(ShotArea::Element(clip), ScreenshotFormat::Jpeg, Some(80));
+        assert_eq!(p["captureBeyondViewport"], false);
+        assert_eq!(p["fromSurface"], true);
+        assert_eq!(p["clip"]["x"], 10.0);
+        assert_eq!(p["clip"]["y"], 4000.0);
+        assert_eq!(p["clip"]["width"], 300.0);
+        assert_eq!(p["clip"]["height"], 200.0);
+        assert_eq!(p["clip"]["scale"], 1);
+        assert_eq!(p["quality"], 80);
+        let tall = ElementClip {
+            beyond: true,
+            ..clip
+        };
+        let p = screenshot_params(ShotArea::Element(tall), ScreenshotFormat::Png, None);
+        assert_eq!(p["captureBeyondViewport"], true);
+    }
+
+    fn el(x: f64, y: f64, w: f64, h: f64) -> ElementBox {
+        ElementBox {
+            x,
+            y,
+            w,
+            h,
+            sx: 0.0,
+            sy: 0.0,
+            vw: 1280.0,
+            vh: 2400.0,
+            dw: 1280.0,
+            dh: 9000.0,
+        }
+    }
+
+    #[test]
+    fn element_clip_uses_document_coordinates_and_rounds_outward() {
+        let mut b = el(10.0, 4000.0, 300.0, 200.0);
+        b.sy = 3000.0;
+        let c = element_clip(b, 15000.0).unwrap();
+        assert_eq!((c.x, c.y, c.width, c.height), (10.0, 4000.0, 300.0, 200.0));
+        assert!(!c.beyond);
+        // Fractional box: rounded outward so no edge pixel is lost.
+        let c = element_clip(el(10.4, 99.6, 100.2, 50.1), 15000.0).unwrap();
+        assert_eq!((c.x, c.y, c.width, c.height), (10.0, 99.0, 101.0, 51.0));
+    }
+
+    #[test]
+    fn element_clip_intersects_the_document() {
+        // Hangs off the left and the bottom of the document.
+        let c = element_clip(el(-50.0, 8900.0, 200.0, 300.0), 15000.0).unwrap();
+        assert_eq!((c.x, c.y, c.width, c.height), (0.0, 8900.0, 150.0, 100.0));
+        // Wider than the layout: clamped to its width.
+        let c = element_clip(el(0.0, 0.0, 5000.0, 10.0), 15000.0).unwrap();
+        assert_eq!(c.width, 1280.0);
+        // Entirely outside the document.
+        assert_eq!(element_clip(el(0.0, 9500.0, 100.0, 100.0), 15000.0), None);
+        // A page as wide as its element: the width takes the same cap.
+        let mut b = el(0.0, 0.0, 60000.0, 100.0);
+        b.dw = 60000.0;
+        assert_eq!(element_clip(b, 16383.0).unwrap().width, 16383.0);
+        // A huge square keeps the full-page pixel budget, not width x cap.
+        let mut b = el(0.0, 0.0, 15000.0, 15000.0);
+        b.dw = 15000.0;
+        b.dh = 15000.0;
+        let c = element_clip(b, 15000.0).unwrap();
+        assert_eq!((c.width, c.height), (15000.0, 1280.0));
+        assert!(c.width * c.height <= 1280.0 * 15000.0);
+    }
+
+    #[test]
+    fn element_clip_height_cap_and_window_fit() {
+        // Taller than the cap: clamped, and taller than the window.
+        let mut b = el(0.0, 0.0, 800.0, 8000.0);
+        b.dh = 20000.0;
+        let c = element_clip(b, 5000.0).unwrap();
+        assert_eq!(c.height, 5000.0);
+        assert!(c.beyond);
+        // Exactly the window height still fits.
+        let c = element_clip(el(0.0, 0.0, 1280.0, 2400.0), 15000.0).unwrap();
+        assert!(!c.beyond);
+        let c = element_clip(el(0.0, 0.0, 1280.0, 2401.0), 15000.0).unwrap();
+        assert!(c.beyond);
+    }
+
+    #[test]
+    fn element_clip_beyond_checks_all_four_edges_of_the_scrolled_window() {
+        // Scrolled to it and inside: no render past the viewport.
+        let mut b = el(40.0, 4000.0, 300.0, 200.0);
+        b.sy = 3000.0;
+        assert!(!element_clip(b, 15000.0).unwrap().beyond);
+        // Below the scrolled window.
+        b.sy = 0.0;
+        assert!(element_clip(b, 15000.0).unwrap().beyond);
+        // Above it.
+        let mut b = el(40.0, 100.0, 300.0, 200.0);
+        b.sy = 3000.0;
+        assert!(element_clip(b, 15000.0).unwrap().beyond);
+        // Wider than the window (1600x300 in 1280): past the right edge.
+        let mut b = el(0.0, 100.0, 1600.0, 300.0);
+        b.dw = 1600.0;
+        let c = element_clip(b, 15000.0).unwrap();
+        assert_eq!((c.width, c.height), (1600.0, 300.0));
+        assert!(c.beyond);
+        // Fits the width but sits off to the right of a page that cannot scroll there.
+        let mut b = el(1300.0, 100.0, 300.0, 50.0);
+        b.dw = 2000.0;
+        assert!(element_clip(b, 15000.0).unwrap().beyond);
+        // Off to the left of a horizontally scrolled window.
+        let mut b = el(10.0, 100.0, 300.0, 50.0);
+        b.sx = 200.0;
+        assert!(element_clip(b, 15000.0).unwrap().beyond);
+    }
+
+    #[test]
+    fn full_page_area_bounds_only_unmeasured_webp() {
+        use super::full_page_area;
+        // A page wider than WebP can encode is clipped on width as well.
+        assert!(matches!(
+            full_page_area(Some((20000.0, 500.0)), ScreenshotFormat::Webp, 16383.0),
+            ShotArea::FullPage(Some((w, h))) if w == 16383.0 && h == 500.0
+        ));
+        // Exactly the webp edge wide: the budget still applies.
+        assert!(matches!(
+            full_page_area(Some((16383.0, 15000.0)), ScreenshotFormat::Webp, 15000.0),
+            ShotArea::FullPage(Some((w, h))) if w == 16383.0 && h == 1171.0
+        ));
+        // A huge square page keeps the full-page pixel budget.
+        assert!(matches!(
+            full_page_area(Some((20000.0, 20000.0)), ScreenshotFormat::Webp, 15000.0),
+            ShotArea::FullPage(Some((w, h))) if w == 16383.0 && h == 1171.0
+        ));
+        // Measured: as before, for every format.
+        for f in [
+            ScreenshotFormat::Png,
+            ScreenshotFormat::Jpeg,
+            ScreenshotFormat::Webp,
+        ] {
+            assert_eq!(
+                full_page_area(Some((1265.0, 5000.0)), f, 15000.0),
+                ShotArea::FullPage(None)
+            );
+            assert_eq!(
+                full_page_area(Some((1265.0, 40000.0)), f, 15000.0),
+                ShotArea::FullPage(Some((1265.0, 15000.0)))
+            );
+        }
+        // Unmeasured: png/jpeg keep the plain shot, webp gets a bounded clip.
+        assert_eq!(
+            full_page_area(None, ScreenshotFormat::Png, 15000.0),
+            ShotArea::FullPage(None)
+        );
+        assert_eq!(
+            full_page_area(None, ScreenshotFormat::Jpeg, 15000.0),
+            ShotArea::FullPage(None)
+        );
+        assert_eq!(
+            full_page_area(None, ScreenshotFormat::Webp, 15000.0),
+            ShotArea::FullPage(Some((1280.0, 15000.0)))
+        );
+    }
+
+    #[test]
+    fn element_clip_zero_or_nan_box_is_a_miss() {
+        assert_eq!(element_clip(el(10.5, 10.5, 0.0, 20.0), 15000.0), None);
+        assert_eq!(element_clip(el(10.0, 10.0, 20.0, 0.0), 15000.0), None);
+        assert_eq!(element_clip(el(10.0, 10.0, f64::NAN, 20.0), 15000.0), None);
+    }
+
+    #[test]
+    fn capture_max_height_clamps_webp_only() {
+        use super::capture_max_height;
+        let _g = SCREENSHOT_ENV_GUARD.lock().unwrap();
+        unsafe { std::env::set_var(SCREENSHOT_ENV_VAR, "20000") };
+        assert_eq!(capture_max_height(ScreenshotFormat::Png), 20000.0);
+        assert_eq!(capture_max_height(ScreenshotFormat::Jpeg), 20000.0);
+        assert_eq!(capture_max_height(ScreenshotFormat::Webp), 16383.0);
+        unsafe { std::env::remove_var(SCREENSHOT_ENV_VAR) };
+        assert_eq!(capture_max_height(ScreenshotFormat::Webp), 15000.0);
+    }
+
+    #[test]
+    fn element_probe_passes_the_selector_as_a_string_literal() {
+        let js = super::element_probe_expression("a\"); alert(1); (\"");
+        assert!(js.contains(r#"("a\"); alert(1); (\"")"#), "{js}");
     }
 
     #[test]

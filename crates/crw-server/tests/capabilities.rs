@@ -128,6 +128,20 @@ async fn screenshot_matches_the_renderers_actually_constructed() {
         json!(capable),
         "fullPage capture has the same gate as screenshot capture"
     );
+    assert_eq!(
+        body["screenshot"]["selector"],
+        json!(capable),
+        "selector capture has the same gate as screenshot capture"
+    );
+    let formats = if capable {
+        json!(["png", "jpeg", "webp"])
+    } else {
+        json!([])
+    };
+    assert_eq!(
+        body["screenshot"]["formats"], formats,
+        "the image formats screenshotFormat accepts, only when it can capture"
+    );
 
     // The formats list must agree with the screenshot gate.
     let formats: Vec<String> =
@@ -175,6 +189,8 @@ ws_url = "ws://127.0.0.1:9222"
     );
     assert_eq!(body["screenshot"]["supported"], json!(false));
     assert_eq!(body["screenshot"]["fullPage"], json!(false));
+    assert_eq!(body["screenshot"]["selector"], json!(false));
+    assert_eq!(body["screenshot"]["formats"], json!([]));
 
     let formats: Vec<String> =
         serde_json::from_value(body["formats"]["supported"].clone()).unwrap();

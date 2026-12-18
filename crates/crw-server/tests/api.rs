@@ -228,6 +228,57 @@ async fn v1_batch_all_invalid_urls_400() {
 }
 
 #[tokio::test]
+async fn screenshot_options_400_on_scrape_and_batch() {
+    // validate_scrape_template runs before any URL check or fetch, so every
+    // case is offline: the batch URL is unparseable and never looked up.
+    let s = test_app();
+    let cases = [
+        (
+            json!({"formats": ["markdown"], "screenshotSelector": "#a"}),
+            "need 'screenshot' in formats",
+        ),
+        (
+            json!({"formats": ["markdown"], "screenshotFormat": "png"}),
+            "need 'screenshot' in formats",
+        ),
+        (
+            json!({"formats": ["screenshot"], "screenshotSelector": "#a", "screenshotFullPage": true}),
+            "screenshotFullPage",
+        ),
+        (
+            json!({"formats": ["screenshot"], "screenshotSelector": ""}),
+            "screenshotSelector must not be empty",
+        ),
+        (
+            json!({"formats": ["screenshot"], "screenshotSelector": "a".repeat(2049)}),
+            "2048",
+        ),
+        (
+            json!({"formats": ["screenshot"], "screenshotFormat": "jpeg", "screenshotQuality": 0}),
+            "between 1 and 100",
+        ),
+        (
+            json!({"formats": ["screenshot"], "screenshotQuality": 80}),
+            "jpeg and webp only",
+        ),
+    ];
+    for (body, needle) in cases {
+        let mut batch = body.clone();
+        batch["urls"] = json!(["not-a-url"]);
+        let r = s.post("/v1/batch/scrape").json(&batch).await;
+        r.assert_status(axum::http::StatusCode::BAD_REQUEST);
+        let err = r.json::<serde_json::Value>()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "batch {body}: {err:?} lacks {needle:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn v1_batch_exceeds_cap_400() {
     let config: AppConfig = toml::from_str("[crawler]\nmax_batch_urls = 2\n").unwrap();
     let state = AppState::new(config).expect("AppState::new failed");

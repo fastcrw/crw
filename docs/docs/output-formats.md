@@ -15,7 +15,7 @@ Request multiple formats in a single scrape call.
 | JSON | `json` | LLM structured extraction with JSON schema validation |
 | Summary | `summary` | LLM-generated prose summary of the page |
 | Change Tracking | `changeTracking` | Diff-based change detection against a prior snapshot |
-| Screenshot | `screenshot` | PNG screenshot via Chrome/CDP, returned as a `data:image/png;base64,…` URL. Full page: set `screenshotFullPage: true` on `/v1`, or request `screenshot@fullPage` on `/v2` |
+| Screenshot | `screenshot` | Screenshot via Chrome/CDP, returned as a `data:image/png;base64,…` URL. Full page: set `screenshotFullPage: true` on `/v1`, or request `screenshot@fullPage` on `/v2`. On `/v1`, one element and jpeg/webp too: see [Screenshot](#screenshot) |
 | Network | `network` | Background responses (XHR, fetch, any request the page made) whose URL matches your `networkUrls` patterns, returned next to the page. `/v1/scrape` only. See [Network responses](#network-responses) |
 | Emails | `emails` | Email addresses on the whole page, deduplicated. `/v1` only, no model call |
 | Phone Numbers | `phoneNumbers` | Phone numbers on the whole page, as E.164 (`+14155550199`). `/v1` only, no model call |
@@ -125,6 +125,47 @@ add `markdown` to `formats` or set `renderJs: true`.
 ```
 
 The response is trimmed to the two fields; `metadata` and the other usual fields are there too.
+
+## Screenshot
+
+`formats: ["screenshot"]` returns `data.screenshot` as a `data:` URL. By default it is a PNG of the first 1280x800 of the page; `screenshotFullPage: true` captures the whole page (height capped at 15,000 px).
+
+On `/v1/scrape` and `/v1/batch/scrape` three more fields shape the capture:
+
+| Field | Values | Effect |
+|-------|--------|--------|
+| `screenshotSelector` | CSS selector, up to 2048 characters | Captures the first matching element at its own size instead of the viewport. It is scrolled into view and its images get up to 1.5 s to load first. Cannot be combined with `screenshotFullPage: true`. |
+| `screenshotFormat` | `png` (default), `jpeg`, `webp` | Image encoding. The data URL's MIME follows it: `data:image/jpeg;base64,…`. |
+| `screenshotQuality` | 1 to 100 | Compression for `jpeg` and `webp`. Rejected with `png`. |
+
+```bash
+curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H "Authorization: Bearer $CRW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+    "formats": ["screenshot"],
+    "screenshotSelector": ".infobox",
+    "screenshotFormat": "jpeg",
+    "screenshotQuality": 70
+  }'
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "screenshot": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD...",
+    "metadata": { "statusCode": 200, "renderedWith": "chrome" }
+  }
+}
+```
+
+That image decodes to the infobox alone: 310x969 px, about 51 KB (the browser reported the box as 309.75x968; edges are rounded outward to whole pixels).
+
+Each of these is a 400 before anything is fetched: one of the three fields without `screenshot` in `formats`, a selector together with `screenshotFullPage: true`, an empty or over-long selector, and a quality outside 1 to 100 or with `png`. A selector that matches no visible element, or that the page's browser refuses, is not an error: the scrape returns its other formats with the warning `screenshotSelector matched no visible element` (or `screenshotSelector is not a valid CSS selector`). When `screenshot` was the only format, nothing usable came back: `/v1/scrape` answers `success: false` with `errorCode: "no_usable_content"` and an error naming the selector problem, and in a batch the page carries a `block` and counts as failed. Neither is billed.
+
+`/v2/scrape` and `/firecrawl/v2/scrape` keep the Firecrawl-compatible screenshot options (`screenshot`, `screenshot@fullPage`).
 
 ## Summary (LLM)
 
