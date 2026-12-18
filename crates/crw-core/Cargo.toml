@@ -38,6 +38,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 config = { workspace = true }
+publicsuffix = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }

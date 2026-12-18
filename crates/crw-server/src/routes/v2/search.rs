@@ -152,8 +152,11 @@ pub async fn search(
         let msg = crw_core::types::OutputFormat::parse_loose("network").unwrap_err();
         return Err(CrwError::InvalidRequest(format!("Invalid search request: {msg}")).into());
     }
-    let req: SearchRequest = serde_json::from_value(normalized)
-        .map_err(|e| CrwError::InvalidRequest(format!("Invalid search request: {e}")))?;
+    // v2 takes the v2 format set: a `/v1`-only token stays an unknown format,
+    // with the error main always gave.
+    let req: SearchRequest =
+        crw_core::types::with_v2_formats(|| serde_json::from_value(normalized))
+            .map_err(|e| CrwError::InvalidRequest(format!("Invalid search request: {e}")))?;
 
     let resp = search_inner(&state, req).await?;
     // Destructure rather than reshaping in place: `SearchResponseData` carries

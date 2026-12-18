@@ -541,6 +541,15 @@ fn build_scrape_data(
         None
     };
 
+    // Contacts come from the converted text. An empty conversion (a failed
+    // document, or a scan with no text layer) delivers nothing, so a
+    // contacts-only request stays unbilled as a markdown-only one would.
+    let (emails, phone_numbers) = if extract.markdown.trim().is_empty() {
+        (None, None)
+    } else {
+        crw_extract::contact_fields(formats, &extract.markdown, true, &mut warnings)
+    };
+
     ScrapeData {
         network: None,
         markdown: if want_markdown {
@@ -561,6 +570,8 @@ fn build_scrape_data(
         links,
         // PDFs carry no HTML <img>/meta image sources.
         images: None,
+        emails,
+        phone_numbers,
         json: None,
         summary: None,
         llm_usage: None,
@@ -993,6 +1004,31 @@ mod tests {
         assert!(data.plain_text.is_none());
         assert!(data.links.is_none());
         assert_eq!(data.metadata.elapsed_ms, 42);
+    }
+
+    #[test]
+    fn build_scrape_data_contacts_come_from_text_and_never_from_an_empty_conversion() {
+        let req = ScrapeRequest {
+            formats: vec![OutputFormat::Emails, OutputFormat::PhoneNumbers],
+            ..Default::default()
+        };
+        let mut with_contacts = sample_extract();
+        with_contacts.markdown = "Contact sales@example.com or +44 20 7946 0958.".into();
+        let data = build_scrape_data(with_contacts, &req, &test_source(), 0);
+        assert_eq!(data.emails, Some(vec!["sales@example.com".to_string()]));
+        assert_eq!(data.phone_numbers, Some(vec!["+442079460958".to_string()]));
+        assert!(data.markdown.is_none(), "markdown was not requested");
+        assert!(!data.has_no_content(&req.formats));
+
+        // A readable document without contacts is a complete answer.
+        let data = build_scrape_data(sample_extract(), &req, &test_source(), 0);
+        assert_eq!(data.emails, Some(vec![]));
+        assert!(!data.has_no_content(&req.formats));
+
+        // A failed conversion (or a scan with no text layer) delivers nothing.
+        let data = empty_pdf_scrape_data(&req, &test_source(), 0);
+        assert!(data.emails.is_none() && data.phone_numbers.is_none());
+        assert!(data.has_no_content(&req.formats));
     }
 
     #[test]

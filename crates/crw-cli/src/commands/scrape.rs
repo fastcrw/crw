@@ -18,6 +18,8 @@ pub enum Format {
     Text,
     Links,
     Images,
+    Emails,
+    PhoneNumbers,
 }
 
 #[derive(Args)]
@@ -234,6 +236,8 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             Format::Text => vec![OutputFormat::PlainText],
             Format::Links => vec![OutputFormat::Links],
             Format::Images => vec![OutputFormat::Images],
+            Format::Emails => vec![OutputFormat::Emails],
+            Format::PhoneNumbers => vec![OutputFormat::PhoneNumbers],
         }
     };
 
@@ -536,6 +540,8 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
         Format::Rawhtml => data.raw_html.unwrap_or_default(),
         Format::Text => data.plain_text.unwrap_or_default(),
         Format::Links => data.links.unwrap_or_default().join("\n"),
+        Format::Emails => data.emails.unwrap_or_default().join("\n"),
+        Format::PhoneNumbers => data.phone_numbers.unwrap_or_default().join("\n"),
         Format::Images => data
             .images
             .unwrap_or_default()
@@ -718,6 +724,8 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
             Format::Links => vec![OutputFormat::Links],
             // PDFs carry no HTML image sources; request it anyway (returns empty).
             Format::Images => vec![OutputFormat::Images],
+            Format::Emails => vec![OutputFormat::Emails],
+            Format::PhoneNumbers => vec![OutputFormat::PhoneNumbers],
         }
     };
 
@@ -778,6 +786,8 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
             }
             Format::Text => data.plain_text.unwrap_or_default(),
             Format::Links => data.links.unwrap_or_default().join("\n"),
+            Format::Emails => data.emails.unwrap_or_default().join("\n"),
+            Format::PhoneNumbers => data.phone_numbers.unwrap_or_default().join("\n"),
             Format::Images => data
                 .images
                 .unwrap_or_default()
@@ -1015,12 +1025,20 @@ mod tests {
     }
 
     #[test]
-    fn format_has_exactly_the_seven_known_variants() {
+    fn format_has_exactly_the_known_variants() {
         let names: Vec<String> = Format::value_variants().iter().map(format_name).collect();
         assert_eq!(
             names,
             vec![
-                "markdown", "json", "html", "rawhtml", "text", "links", "images"
+                "markdown",
+                "json",
+                "html",
+                "rawhtml",
+                "text",
+                "links",
+                "images",
+                "emails",
+                "phone-numbers"
             ]
         );
     }

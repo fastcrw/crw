@@ -407,6 +407,8 @@ mod tests {
     fn fake_doc(url: &str) -> ScrapeData {
         ScrapeData {
             network: None,
+            emails: None,
+            phone_numbers: None,
             markdown: Some("# hi".to_string()),
             source_hash: None,
             html: None,

@@ -154,6 +154,8 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         Format::Text => OutputFormat::PlainText,
         Format::Links => OutputFormat::Links,
         Format::Images => OutputFormat::Images,
+        Format::Emails => OutputFormat::Emails,
+        Format::PhoneNumbers => OutputFormat::PhoneNumbers,
     };
 
     let crawl_req = CrawlRequest {
@@ -335,6 +337,8 @@ fn page_content(format: &Format, data: &ScrapeData) -> String {
         Format::Rawhtml => data.raw_html.clone().unwrap_or_default(),
         Format::Text => data.plain_text.clone().unwrap_or_default(),
         Format::Links => data.links.clone().unwrap_or_default().join("\n"),
+        Format::Emails => data.emails.clone().unwrap_or_default().join("\n"),
+        Format::PhoneNumbers => data.phone_numbers.clone().unwrap_or_default().join("\n"),
         Format::Images => data
             .images
             .clone()
@@ -367,7 +371,9 @@ fn file_extension(format: &Format) -> &'static str {
         Format::Markdown => "md",
         Format::Json => "json",
         Format::Html | Format::Rawhtml => "html",
-        Format::Text | Format::Links | Format::Images => "txt",
+        Format::Text | Format::Links | Format::Images | Format::Emails | Format::PhoneNumbers => {
+            "txt"
+        }
     }
 }
 
