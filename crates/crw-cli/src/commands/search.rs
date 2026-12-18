@@ -166,6 +166,7 @@ pub async fn run(args: SearchArgs) {
                 paid_rescue: false,
                 include_domains: Vec::new(),
                 exclude_domains: Vec::new(),
+                date: None,
             };
             match client.fetch(&params).await {
                 Ok(response) => transform_flat(&response, args.limit),

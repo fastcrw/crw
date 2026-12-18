@@ -82,6 +82,11 @@ fn flatten_typed_entries(v: &mut Value, key: &str) {
 /// `json` schema to `jsonSchema`) before deserializing into `SearchRequest`.
 /// Object-form `sources` / `categories` are flattened the same way.
 fn normalize_search_body(mut v: Value) -> Value {
+    // `date` is a native /v1 field. The deprecated v2 shape keeps ignoring it,
+    // as it did before /v1 learned it.
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("date");
+    }
     flatten_typed_entries(&mut v, "sources");
     flatten_typed_entries(&mut v, "categories");
     if let Some(opts) = v.get_mut("scrapeOptions").and_then(Value::as_object_mut)
@@ -268,6 +273,20 @@ mod tests {
             wire.get("llmUsage").is_none(),
             "a search with no LLM leg must not grow the key"
         );
+    }
+
+    #[test]
+    fn v2_search_keeps_ignoring_date() {
+        // The v2 shape is frozen: `date` (even an invalid one) changes nothing there.
+        for date in [
+            serde_json::json!({"from": "2024-09-01"}),
+            serde_json::json!({"from": "nope", "to": null}),
+        ] {
+            let body = serde_json::json!({"query": "q", "tbs": "qdr:w", "date": date});
+            let req: SearchRequest = serde_json::from_value(normalize_search_body(body)).unwrap();
+            assert_eq!(req.date, None);
+            assert_eq!(req.tbs, Some(SearchTimeFilter::Week));
+        }
     }
 
     #[test]

@@ -448,13 +448,14 @@ pub async fn search_inner(
     // For `<relation> of <entity>` queries the obscure-entity long tail web
     // search can't surface, resolve the fact via Wikidata and PIN it first.
     // 3s-bounded + cached; any miss/error leaves the normal path untouched.
-    // Not with a domain filter: the pinned fact comes from Wikidata, whatever
-    // domains the caller asked for.
-    let domain_filtered = req.include_domains.as_ref().is_some_and(|d| !d.is_empty())
-        || req.exclude_domains.as_ref().is_some_and(|d| !d.is_empty());
+    // Not with a domain or date filter: the pinned fact comes from Wikidata,
+    // whatever domains or dates the caller asked for.
+    let filtered = req.include_domains.as_ref().is_some_and(|d| !d.is_empty())
+        || req.exclude_domains.as_ref().is_some_and(|d| !d.is_empty())
+        || req.date.is_some();
     if state.config.search.wikidata_lookup
         && llm_path
-        && !domain_filtered
+        && !filtered
         && let Some(f) = crw_search::wikidata::lookup(&req.query).await
     {
         let md = f.to_markdown();
@@ -1338,6 +1339,14 @@ fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError>
         )));
     }
     validate_domains(req)?;
+    if let Some(d) = &req.date {
+        if req.tbs.is_some() {
+            return Err(CrwError::InvalidRequest(
+                "date and tbs cannot be combined; use one of them".into(),
+            ));
+        }
+        d.validate().map_err(CrwError::InvalidRequest)?;
+    }
     if let Some(l) = req.lang.as_deref().map(str::trim)
         && !l.is_empty()
         && (l.chars().count() > MAX_LANG_CHARS || !is_valid_lang(l))
@@ -1745,7 +1754,7 @@ fn apply_scrape_to_result(slot: &mut SearchResult, data: ScrapeData, formats: &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crw_core::types::SearchSource;
+    use crw_core::types::{SearchSource, SearchTimeFilter};
 
     fn blank_slot(url: &str) -> SearchResult {
         SearchResult {
@@ -1952,6 +1961,28 @@ mod tests {
     }
 
     #[test]
+    fn validate_date_window() {
+        let with = |date: serde_json::Value| {
+            let mut r = req("q");
+            r.date = Some(serde_json::from_value(date).unwrap());
+            r
+        };
+        assert!(validate_request(&with(serde_json::json!({"from": "2024-09-01"})), 20).is_ok());
+        let msg = |r: &SearchRequest| validate_request(r, 20).unwrap_err().to_string();
+        assert!(msg(&with(serde_json::json!({}))).contains("at least one"));
+        assert!(msg(&with(serde_json::json!({"to": "2024-02-30"}))).contains("date.to"));
+        assert!(
+            msg(&with(
+                serde_json::json!({"from": "2024-09-02", "to": "2024-09-01"})
+            ))
+            .contains("after")
+        );
+        let mut both = with(serde_json::json!({"from": "2024-09-01"}));
+        both.tbs = Some(SearchTimeFilter::Week);
+        assert!(msg(&both).contains("cannot be combined"));
+    }
+
+    #[test]
     fn validate_domain_lists() {
         let with = |inc: &[&str], exc: &[&str]| {
             let mut r = req("q");
@@ -2024,6 +2055,7 @@ mod tests {
             paid_rescue: false,
             include_domains: None,
             exclude_domains: None,
+            date: None,
         }
     }
 

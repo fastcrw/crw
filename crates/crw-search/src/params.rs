@@ -7,7 +7,9 @@
 //! [`SearchRequest`]: crw_core::types::SearchRequest
 
 use crw_core::config::SearchConfig;
-use crw_core::types::{SearchCategory, SearchRequest, SearchSource};
+use crw_core::types::{
+    SearchCategory, SearchDateRange, SearchRequest, SearchSource, days_from_date,
+};
 
 /// Owned representation of the SearXNG query parameters we send. The client
 /// constructs the URL-encoded form from these fields; this struct stays
@@ -37,6 +39,10 @@ pub struct SearxngParams {
     pub include_domains: Vec<String>,
     /// Normalized `excludeDomains`, same handling.
     pub exclude_domains: Vec<String>,
+    /// Absolute publish-date window. Sent as `date_from` / `date_to` (a SearXNG
+    /// instance ignores them, the managed backend applies them) and enforced on
+    /// the rows the client receives.
+    pub date: Option<SearchDateRange>,
 }
 
 /// Map the public [`SearchRequest`] to SearXNG query parameters.
@@ -136,7 +142,14 @@ pub fn map_to_searxng_params(req: &SearchRequest, config: &SearchConfig) -> Sear
         Some(category_names.join(","))
     };
 
-    let time_range = req.tbs.map(|t| t.searxng_time_range().to_string());
+    let time_range = match &req.date {
+        Some(d) => d
+            .from
+            .as_deref()
+            .and_then(days_from_date)
+            .and_then(|from| covering_time_range(from, today_utc_days())),
+        None => req.tbs.map(|t| t.searxng_time_range().to_string()),
+    };
     // Pin language to "en" when the request omits it (or sends empty), so
     // SearXNG doesn't fall back to a locale-mixed result set that pollutes the
     // re-rank pool. An explicit per-request language is always honored.
@@ -161,7 +174,27 @@ pub fn map_to_searxng_params(req: &SearchRequest, config: &SearchConfig) -> Sear
         paid_rescue: req.paid_rescue,
         include_domains: domain_list(req.include_domains.as_deref()),
         exclude_domains: domain_list(req.exclude_domains.as_deref()),
+        date: req.date.clone(),
     }
+}
+
+/// The narrowest SearXNG `time_range` that still reaches back to the start of
+/// day `from` (UTC). SearXNG windows roll back from now, so `from` = today needs
+/// one day, yesterday a week. Older than a year: no bucket, the row filter alone
+/// applies. A month is taken as 28 days so a short month cannot cut the start.
+fn covering_time_range(from: i64, today: i64) -> Option<String> {
+    let need = today - from + 1;
+    [(1, "day"), (7, "week"), (28, "month"), (365, "year")]
+        .into_iter()
+        .find(|(n, _)| need <= *n)
+        .map(|(_, b)| b.to_string())
+}
+
+fn today_utc_days() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    (secs / 86_400) as i64
 }
 
 /// Normalized, de-duplicated list. Invalid entries were refused by request
@@ -218,6 +251,7 @@ mod tests {
             paid_rescue: false,
             include_domains: None,
             exclude_domains: None,
+            date: None,
         }
     }
 
@@ -385,6 +419,65 @@ mod tests {
         r.tbs = Some(SearchTimeFilter::Year);
         let p = map_to_searxng_params(&r, &cfg());
         assert_eq!(p.time_range.as_deref(), Some("year"));
+    }
+
+    #[test]
+    fn covering_time_range_never_cuts_the_first_day() {
+        let today = 20_000;
+        assert_eq!(covering_time_range(today, today).as_deref(), Some("day"));
+        assert_eq!(
+            covering_time_range(today - 1, today).as_deref(),
+            Some("week")
+        );
+        assert_eq!(
+            covering_time_range(today - 6, today).as_deref(),
+            Some("week")
+        );
+        assert_eq!(
+            covering_time_range(today - 7, today).as_deref(),
+            Some("month")
+        );
+        assert_eq!(
+            covering_time_range(today - 27, today).as_deref(),
+            Some("month")
+        );
+        assert_eq!(
+            covering_time_range(today - 28, today).as_deref(),
+            Some("year")
+        );
+        assert_eq!(
+            covering_time_range(today - 364, today).as_deref(),
+            Some("year")
+        );
+        assert_eq!(covering_time_range(today - 365, today), None);
+        // A future `from` still fits the smallest bucket.
+        assert_eq!(
+            covering_time_range(today + 3, today).as_deref(),
+            Some("day")
+        );
+    }
+
+    #[test]
+    fn date_range_travels_and_replaces_the_rolling_window() {
+        let mut r = req("rust");
+        r.date = Some(SearchDateRange {
+            from: Some("2001-01-01".into()),
+            to: Some("2001-12-31".into()),
+        });
+        let p = map_to_searxng_params(&r, &cfg());
+        assert_eq!(p.date, r.date);
+        assert_eq!(p.time_range, None, "older than a year: no bucket");
+
+        r.date = Some(SearchDateRange {
+            from: None,
+            to: Some("2001-12-31".into()),
+        });
+        assert_eq!(map_to_searxng_params(&r, &cfg()).time_range, None);
+
+        let mut r = req("rust");
+        r.tbs = Some(SearchTimeFilter::Week);
+        let p = map_to_searxng_params(&r, &cfg());
+        assert_eq!((p.time_range.as_deref(), p.date), (Some("week"), None));
     }
 
     #[test]

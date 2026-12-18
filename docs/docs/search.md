@@ -166,6 +166,7 @@ those four fields as siblings inside `data`. Portable clients should read
 | `limit` | number | `5` | Maximum results per source (max `20`) |
 | `lang` | string | -- | Result language hint such as `"en"` or `"tr"` |
 | `tbs` | string | -- | Recency filter: `qdr:h`, `qdr:d`, `qdr:w`, `qdr:m`, `qdr:y` |
+| `date` | object | -- | Absolute publish-date window: `{"from": "2024-09-01", "to": "2024-09-30"}`. Each bound is a `YYYY-MM-DD` date and is inclusive; give one or both. Cannot be combined with `tbs`. See [Date ranges](#date-ranges) |
 | `sources` | string[] | -- | Result groups such as `"web"`, `"news"`, `"images"` |
 | `categories` | string[] | -- | Curated filters (`"github"`, `"research"`, `"pdf"`) **plus** any native search-backend category (`"science"`, `"it"`, `"news"`, `"files"`, …) passed straight through. Max 5 entries. See [Curated vs. passthrough categories](#curated-vs-passthrough-categories) |
 | `includeDomains` | string[] | none | Only results under these entries, at most 10. Each is a domain, which takes its subdomains too (`example.com`), a domain with a path prefix (`linkedin.com/in` takes `/in` and `/in/...`, never `/insights`), or a suffix with its leading dot (`.gov`, `.co.uk`). `*.example.com` reads as `example.com`; a full URL keeps its path, so `https://www.example.com/docs` means `example.com/docs`. |
@@ -323,11 +324,29 @@ Same per-request key pattern as `/v1/scrape`: send `llmApiKey` / `llmProvider` /
 
 ## Freshness, sources, and categories
 
-- Use `tbs` when freshness matters more than broad recall.
+- Use `tbs` when freshness matters more than broad recall, and `date` when you need a fixed period.
 - Use `sources` when you want different result groups such as `web`, `news`, or `images`.
 - Use `categories` to narrow the query domain without rewriting the query itself.
 
 Good default: add one narrowing control at a time so you can see which one actually improved the results.
+
+### Date ranges
+
+`date` limits results to pages published inside a fixed window, where `tbs` only rolls back from now:
+
+```bash
+curl -X POST https://fastcrw.com/api/v1/search \
+  -H "Authorization: Bearer $CRW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "federal reserve rate decision", "date": {"from": "2024-09-01", "to": "2024-09-30"}}'
+```
+
+- `from` alone means "on or after", `to` alone means "on or before".
+- Bounds are whole days. The search index decides which calendar day a page belongs to, so a page near midnight can sit one day either side of the edge.
+- A refused range answers `400`: a date that is not `YYYY-MM-DD` or not on the calendar, `from` after `to`, an empty object, or `date` together with `tbs`.
+- On fastCRW cloud, `date` cannot be combined with `categories: ["research"]` (or `"science"`): that index files papers by year, not by day, so the request answers `400` instead of returning undated papers.
+- `/v2/search` and `/firecrawl/v2/search` do not take `date`; send it to `/v1/search`.
+- Self-hosted: a plain search backend has no absolute date filter. CRW asks it for the nearest rolling window that still covers `from` and then drops every result whose published date falls outside the range. Results that carry no published date are kept.
 
 ### Curated vs. passthrough categories
 
@@ -373,7 +392,8 @@ For reference (and when debugging a self-hosted backend directly), this is how t
 | `categories` | `sources` + passthrough `categories` | Comma-joined union, de-duplicated. `web`→`general`, `news`→`news`, `images`→`images`, plus any passthrough value. |
 | `engines` | curated `categories` | Comma-joined engines for `github`/`research` (from config). Omitted when no curated category is set. |
 | `language` | `lang` | Defaults to `en` when omitted/empty so results aren't locale-mixed. |
-| `time_range` | `tbs` | `qdr:h`/`qdr:d`→`day`, `qdr:w`→`week`, `qdr:m`→`month`, `qdr:y`→`year`. |
+| `time_range` | `tbs` or `date` | `qdr:h`/`qdr:d`→`day`, `qdr:w`→`week`, `qdr:m`→`month`, `qdr:y`→`year`. With `date`: the smallest of `day`, `week`, `month`, `year` that reaches back to `date.from`, none beyond a year. |
+| `date_from`, `date_to` | `date` | The window's bounds, sent as given. A plain search backend ignores them. |
 | `format` | — | Always `json` (the sidecar enables the JSON formatter; HTML stays on for debugging). |
 
 `safesearch` is available on the low-level `crw search` CLI but is not exposed on `/v1/search`.

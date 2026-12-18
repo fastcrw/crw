@@ -82,6 +82,7 @@ async fn searxng_papers(
         paid_rescue: false,
         include_domains: Vec::new(),
         exclude_domains: Vec::new(),
+        date: None,
     };
     let Ok(resp) = client.fetch(&params).await else {
         return Vec::new();
@@ -293,6 +294,7 @@ pub async fn github(
         paid_rescue: false,
         include_domains: Vec::new(),
         exclude_domains: Vec::new(),
+        date: None,
     };
     let resp = client.fetch(&params).await.map_err(|e| {
         super::search::map_search_error(e, state.config.search.timeout_ms, client.base_url())
