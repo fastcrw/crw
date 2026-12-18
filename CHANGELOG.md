@@ -2,6 +2,15 @@
 
 All notable changes to CRW are documented here.
 
+## [0.59.0](https://github.com/fastcrw/crw/compare/v0.58.0...v0.59.0) (2026-12-18)
+
+
+### Features
+
+* **extract:** add emails and phoneNumbers scrape formats ([ebc36db](https://github.com/fastcrw/crw/commit/ebc36db980d4eb7273c344a4c65958db6755b50c))
+* **scrape:** add screenshot selector, format and quality options ([aef702b](https://github.com/fastcrw/crw/commit/aef702b70e8d7aca1cfc7186365cd9058da441b9))
+* **search:** absolute date range on /v1/search ([2c01211](https://github.com/fastcrw/crw/commit/2c0121160d1cb3f547f86e706735a8ddf38d916d))
+
 ## [0.58.0](https://github.com/fastcrw/crw/compare/v0.57.0...v0.58.0) (2026-12-17)
 
 
