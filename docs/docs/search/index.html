@@ -475,6 +475,12 @@ those four fields as siblings inside `data`. Portable clients should read
 <td>Recency filter: <code>qdr:h</code>, <code>qdr:d</code>, <code>qdr:w</code>, <code>qdr:m</code>, <code>qdr:y</code></td>
 </tr>
 <tr>
+<td><code>date</code></td>
+<td>object</td>
+<td>--</td>
+<td>Absolute publish-date window: <code>{&quot;from&quot;: &quot;2024-09-01&quot;, &quot;to&quot;: &quot;2024-09-30&quot;}</code>. Each bound is a <code>YYYY-MM-DD</code> date and is inclusive; give one or both. Cannot be combined with <code>tbs</code>. See <a href="#date-ranges">Date ranges</a></td>
+</tr>
+<tr>
 <td><code>sources</code></td>
 <td>string[]</td>
 <td>--</td>
@@ -713,11 +719,25 @@ with nothing to report are omitted, not emitted as <code>null</code> or <code>[]
 <p>Same per-request key pattern as <code>/v1/scrape</code>: send <code>llmApiKey</code> / <code>llmProvider</code> / <code>llmModel</code> / <code>baseUrl</code> in the request body, or configure <code>[extraction.llm]</code> in <code>config.toml</code>.</p>
 <h2 id="freshness-sources-and-categories">Freshness, sources, and categories</h2>
 <ul>
-<li>Use <code>tbs</code> when freshness matters more than broad recall.</li>
+<li>Use <code>tbs</code> when freshness matters more than broad recall, and <code>date</code> when you need a fixed period.</li>
 <li>Use <code>sources</code> when you want different result groups such as <code>web</code>, <code>news</code>, or <code>images</code>.</li>
 <li>Use <code>categories</code> to narrow the query domain without rewriting the query itself.</li>
 </ul>
 <p>Good default: add one narrowing control at a time so you can see which one actually improved the results.</p>
+<h3 id="date-ranges">Date ranges</h3>
+<p><code>date</code> limits results to pages published inside a fixed window, where <code>tbs</code> only rolls back from now:</p>
+<pre data-lang="bash"><code class="language-bash">curl -X POST https://api.fastcrw.com/v1/search \
+  -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;query&quot;: &quot;federal reserve rate decision&quot;, &quot;date&quot;: {&quot;from&quot;: &quot;2024-09-01&quot;, &quot;to&quot;: &quot;2024-09-30&quot;}}'</code></pre>
+<ul>
+<li><code>from</code> alone means &quot;on or after&quot;, <code>to</code> alone means &quot;on or before&quot;.</li>
+<li>Bounds are whole days. The search index decides which calendar day a page belongs to, so a page near midnight can sit one day either side of the edge.</li>
+<li>A refused range answers <code>400</code>: a date that is not <code>YYYY-MM-DD</code> or not on the calendar, <code>from</code> after <code>to</code>, an empty object, or <code>date</code> together with <code>tbs</code>.</li>
+<li>On fastCRW cloud, <code>date</code> cannot be combined with <code>categories: [&quot;research&quot;]</code> (or <code>&quot;science&quot;</code>): that index files papers by year, not by day, so the request answers <code>400</code> instead of returning undated papers.</li>
+<li><code>/v2/search</code> and <code>/firecrawl/v2/search</code> do not take <code>date</code>; send it to <code>/v1/search</code>.</li>
+<li>Self-hosted: a plain search backend has no absolute date filter. CRW asks it for the nearest rolling window that still covers <code>from</code> and then drops every result whose published date falls outside the range. Results that carry no published date are kept.</li>
+</ul>
 <h3 id="curated-vs-passthrough-categories">Curated vs. passthrough categories</h3>
 <p><code>categories</code> accepts two kinds of values, and you can mix them freely (up to 5 entries):</p>
 <table>
@@ -792,8 +812,13 @@ with nothing to report are omitted, not emitted as <code>null</code> or <code>[]
 </tr>
 <tr>
 <td><code>time_range</code></td>
-<td><code>tbs</code></td>
-<td><code>qdr:h</code>/<code>qdr:d</code>→<code>day</code>, <code>qdr:w</code>→<code>week</code>, <code>qdr:m</code>→<code>month</code>, <code>qdr:y</code>→<code>year</code>.</td>
+<td><code>tbs</code> or <code>date</code></td>
+<td><code>qdr:h</code>/<code>qdr:d</code>→<code>day</code>, <code>qdr:w</code>→<code>week</code>, <code>qdr:m</code>→<code>month</code>, <code>qdr:y</code>→<code>year</code>. With <code>date</code>: the smallest of <code>day</code>, <code>week</code>, <code>month</code>, <code>year</code> that reaches back to <code>date.from</code>, none beyond a year.</td>
+</tr>
+<tr>
+<td><code>date_from</code>, <code>date_to</code></td>
+<td><code>date</code></td>
+<td>The window&#39;s bounds, sent as given. A plain search backend ignores them.</td>
 </tr>
 <tr>
 <td><code>format</code></td>
