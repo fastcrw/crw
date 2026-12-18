@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Output Formats — CRW Docs</title>
-  <meta name="description" content="crw supports 9 output formats. Request multiple formats in a single scrape call.">
+  <meta name="description" content="Request multiple formats in a single scrape call.">
   <meta name="keywords" content="web scraper, web crawler, firecrawl alternative, crawl4ai alternative, self-hosted scraper, rust web scraper, mcp server, ai web scraping, rag pipeline, llm extraction, open source crawler, headless browser scraper">
   <link rel="canonical" href="https://docs.fastcrw.com/output-formats">
   <link rel="icon" href="/favicon.png?v=2" type="image/png">
@@ -15,13 +15,13 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://docs.fastcrw.com/output-formats">
   <meta property="og:title" content="Output Formats — CRW | Web Scraper in Rust">
-  <meta property="og:description" content="crw supports 9 output formats. Request multiple formats in a single scrape call.">
+  <meta property="og:description" content="Request multiple formats in a single scrape call.">
   <meta property="og:site_name" content="CRW">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Output Formats — CRW Docs">
-  <meta name="twitter:description" content="crw supports 9 output formats. Request multiple formats in a single scrape call.">
+  <meta name="twitter:description" content="Request multiple formats in a single scrape call.">
 
   <!-- Structured Data (JSON-LD) -->
   <script type="application/ld+json">
@@ -326,7 +326,7 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 
     <main class="content" id="content">
       <article id="article" role="main"><h1 id="output-formats">Output Formats</h1>
-<p>crw supports 9 output formats. Request multiple formats in a single scrape call.</p>
+<p>Request multiple formats in a single scrape call.</p>
 <h2 id="formats">Formats</h2>
 <table>
 <thead>
@@ -390,6 +390,16 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>Network</td>
 <td><code>network</code></td>
 <td>Background responses (XHR, fetch, any request the page made) whose URL matches your <code>networkUrls</code> patterns, returned next to the page. <code>/v1/scrape</code> only. See <a href="#network-responses">Network responses</a></td>
+</tr>
+<tr>
+<td>Emails</td>
+<td><code>emails</code></td>
+<td>Email addresses on the whole page, deduplicated. <code>/v1</code> only, no model call</td>
+</tr>
+<tr>
+<td>Phone Numbers</td>
+<td><code>phoneNumbers</code></td>
+<td>Phone numbers on the whole page, as E.164 (<code>+14155550199</code>). <code>/v1</code> only, no model call</td>
 </tr>
 <tr>
 <td>Extract</td>
@@ -457,6 +467,48 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <h2 id="links">Links</h2>
 <p>Extracts all anchor hrefs from the page. Useful for site mapping and link analysis.</p>
 <p>Excluded: <code>#</code> fragment-only links and <code>javascript:</code> URLs.</p>
+<h2 id="emails-and-phone-numbers">Emails and Phone Numbers</h2>
+<p><code>emails</code> and <code>phoneNumbers</code> read contact details from the whole page (headers and footers included, whatever
+<code>onlyMainContent</code> says) with no model call:</p>
+<ul>
+<li><code>mailto:</code> and <code>tel:</code> links, including <code>tel:...;phone-context=+44</code> and <code>00</code> prefixes;</li>
+<li>addresses hidden by Cloudflare&#39;s email protection;</li>
+<li><code>email</code> and <code>telephone</code> values in JSON-LD (<code>&lt;script type=&quot;application/ld+json&quot;&gt;</code>);</li>
+<li>visible text. Scripts, styles, <code>&lt;code&gt;</code> and <code>&lt;pre&gt;</code> are never read.</li>
+</ul>
+<p>An email must end in a known public suffix (<code>logo@2x.png</code> and <code>git@github.com:org/repo</code> are not addresses).
+Phone numbers come back in E.164 and must carry a country code with a valid national number length for that
+country, or be a formatted North American number (<code>(415) 555-0199</code>, <code>415-555-0199</code>). A national number with no
+country code, such as <code>020 7946 0999</code>, is skipped rather than guessed. Dates, IP addresses, version strings,
+ISBNs and digits inside URLs are ignored.</p>
+<p>Each list is deduplicated in page order (values inside one JSON-LD block come in key order) and capped at 100
+entries; a capped list adds a warning such as
+<code>emails truncated at 100</code>. An empty list means the page was read and holds none. Both formats work on
+<code>/v1/scrape</code>, <code>/v1/batch/scrape</code> and <code>/v1/crawl</code>, and on PDFs and office documents. <code>/v1/search</code> rejects them
+in <code>scrapeOptions</code>, and the <code>/v2</code> surfaces do not accept them.</p>
+<p>They do not by themselves trigger a browser render. When a page fills its contact details in with JavaScript,
+add <code>markdown</code> to <code>formats</code> or set <code>renderJs: true</code>.</p>
+<pre data-lang="json"><code class="language-json">{
+  &quot;url&quot;: &quot;https://www.apple.com/contact/&quot;,
+  &quot;formats&quot;: [&quot;emails&quot;, &quot;phoneNumbers&quot;]
+}</code></pre>
+<pre data-lang="json"><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;data&quot;: {
+    &quot;emails&quot;: [],
+    &quot;phoneNumbers&quot;: [
+      &quot;+18006927753&quot;,
+      &quot;+18008543680&quot;,
+      &quot;+18774127753&quot;,
+      &quot;+18774182573&quot;,
+      &quot;+18008002775&quot;,
+      &quot;+18005389696&quot;,
+      &quot;+14089961010&quot;,
+      &quot;+18002752273&quot;
+    ]
+  }
+}</code></pre>
+<p>The response is trimmed to the two fields; <code>metadata</code> and the other usual fields are there too.</p>
 <h2 id="summary-llm">Summary (LLM)</h2>
 <p>Sends the scraped markdown to an LLM and returns a short prose digest of the page in <code>data.summary</code>. Token usage is reported in <code>data.llmUsage</code>.</p>
 <pre data-lang="json"><code class="language-json">{
@@ -650,6 +702,16 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>links</code></td>
 <td><code>string[] / null</code></td>
 <td><code>formats</code> includes <code>links</code></td>
+</tr>
+<tr>
+<td><code>emails</code></td>
+<td><code>string[] / null</code></td>
+<td><code>formats</code> includes <code>emails</code></td>
+</tr>
+<tr>
+<td><code>phoneNumbers</code></td>
+<td><code>string[] / null</code></td>
+<td><code>formats</code> includes <code>phoneNumbers</code></td>
 </tr>
 <tr>
 <td><code>json</code></td>
