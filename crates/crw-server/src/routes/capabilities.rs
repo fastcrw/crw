@@ -193,6 +193,10 @@ pub struct ScreenshotCapabilities {
     /// Full-page capture (`screenshot@fullPage` / `screenshotFullPage`). Same
     /// gate as `supported`: the CDP capture path serves both.
     pub full_page: bool,
+    /// Element capture (`screenshotSelector`). Same gate as `supported`.
+    pub selector: bool,
+    /// Values `screenshotFormat` accepts; empty when `supported` is false.
+    pub formats: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -314,6 +318,12 @@ pub async fn capabilities(State(state): State<AppState>) -> Json<Capabilities> {
         screenshot: ScreenshotCapabilities {
             supported: screenshot_supported,
             full_page: screenshot_supported,
+            selector: screenshot_supported,
+            formats: if screenshot_supported {
+                vec!["png", "jpeg", "webp"]
+            } else {
+                Vec::new()
+            },
         },
         renderers: RendererCapabilities {
             available: state

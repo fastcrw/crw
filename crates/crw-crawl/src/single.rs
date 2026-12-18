@@ -4,8 +4,8 @@ use crw_core::error::CrwResult;
 use crw_core::log_url::{LogErr, LogUrl};
 use crw_core::types::{
     BlockOutcome, ChangeTrackingMode, FetchResult, OutputFormat, RenderAttempt, RequestedRenderer,
-    STRUCTURAL_FAILURE_VENDOR, ScrapeData, ScrapeRequest, resolve_pinned_renderer,
-    resolve_render_js,
+    STRUCTURAL_FAILURE_VENDOR, ScrapeData, ScrapeRequest, ScreenshotFormat,
+    resolve_pinned_renderer, resolve_render_js,
 };
 use crw_renderer::FallbackRenderer;
 use crw_renderer::http_only::HttpFetcher;
@@ -134,8 +134,11 @@ pub async fn scrape_url(
     let screenshot_req =
         req.formats
             .contains(&OutputFormat::Screenshot)
-            .then_some(crw_renderer::ScreenshotReq {
+            .then(|| crw_renderer::ScreenshotReq {
                 full_page: req.screenshot_full_page,
+                selector: req.screenshot_selector.as_deref().map(Arc::from),
+                format: req.screenshot_format.unwrap_or_default(),
+                quality: req.screenshot_quality,
             });
     // `REQUEST_ACTIONS` carries the validated browser actions the same way, so
     // the CDP tier runs them and the ladder keeps the request on a tier that
@@ -292,6 +295,7 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
             "screenshot format requires JS rendering; remove renderJs:false (or omit it)".into(),
         ));
     }
+    validate_screenshot_options(req)?;
     // The impersonated tier executes no JS and has no DOM to capture, so an
     // explicit pin on it is contradictory with both JS-rendering requests.
     // Mirrors the renderJs:false + screenshot rejection just above.
@@ -310,6 +314,100 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
         }
     }
     Ok(())
+}
+
+/// `screenshotSelector` / `screenshotFormat` / `screenshotQuality` faults.
+/// The selector is not parsed here: Chrome accepts selectors a static parser
+/// refuses, so one the page rejects comes back as a warning instead.
+fn validate_screenshot_options(req: &ScrapeRequest) -> CrwResult<()> {
+    let invalid = |m: &str| Err(crw_core::error::CrwError::InvalidRequest(m.into()));
+    let any_set = req.screenshot_selector.is_some()
+        || req.screenshot_format.is_some()
+        || req.screenshot_quality.is_some();
+    if any_set && !req.formats.contains(&OutputFormat::Screenshot) {
+        return invalid(
+            "screenshotSelector, screenshotFormat and screenshotQuality need 'screenshot' in formats",
+        );
+    }
+    if let Some(selector) = req.screenshot_selector.as_deref() {
+        if req.screenshot_full_page {
+            return invalid(
+                "screenshotSelector cannot be combined with screenshotFullPage: true; drop one",
+            );
+        }
+        if selector.trim().is_empty() {
+            return invalid("screenshotSelector must not be empty");
+        }
+        if selector.chars().count() > 2048 {
+            return invalid("screenshotSelector must be at most 2048 characters");
+        }
+    }
+    if let Some(quality) = req.screenshot_quality {
+        if !(1..=100).contains(&quality) {
+            return invalid("screenshotQuality must be between 1 and 100");
+        }
+        if req.screenshot_format.unwrap_or_default() == ScreenshotFormat::Png {
+            return invalid(
+                "screenshotQuality applies to jpeg and webp only; set screenshotFormat or drop it",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The `data:` URL a raw base64 screenshot is returned as.
+fn screenshot_data_url(format: ScreenshotFormat, b64: &str) -> String {
+    format!("data:image/{};base64,{b64}", format.as_str())
+}
+
+/// A capture ran: an image came back, or the caller's selector matched
+/// nothing to capture. Either way the near-empty structural heuristic must
+/// not fire on the screenshot's account (see [`classify_block`]).
+fn screenshot_attempted(screenshot_present: bool, warnings: &[String]) -> bool {
+    screenshot_present
+        || warnings.iter().any(|w| {
+            w == crw_renderer::SCREENSHOT_SELECTOR_NO_MATCH
+                || w == crw_renderer::SCREENSHOT_SELECTOR_INVALID
+        })
+}
+
+/// Reason for a `screenshotSelector` capture that failed without a selector
+/// warning (a probe the page broke, a timeout, a CDP capture error).
+const SCREENSHOT_CAPTURE_FAILED: &str = "screenshotSelector capture failed";
+
+/// A scrape that delivered nothing it was asked for because `screenshotSelector`
+/// gave nothing to capture (a screenshot-only request, in practice). Stamped as
+/// `structural_failure` with the selector warning as its reason, so `/v1/scrape`
+/// answers `no_usable_content` and batch counts the page in `blocked` (unbilled),
+/// and the error names the selector whatever else sits in `warning`/`warnings`.
+/// With a selector set, a failure with no selector warning is stamped too, so
+/// no failed selector capture is billed. A wall or an origin error status
+/// keeps precedence: it is the real reason.
+fn screenshot_selector_miss(
+    data: &ScrapeData,
+    formats: &[OutputFormat],
+    selector: bool,
+) -> Option<BlockOutcome> {
+    if !selector
+        || data.block.is_some()
+        || data.http_error().is_some()
+        || !data.has_no_content(formats)
+    {
+        return None;
+    }
+    let reason = data
+        .warnings
+        .iter()
+        .find(|w| {
+            *w == crw_renderer::SCREENSHOT_SELECTOR_NO_MATCH
+                || *w == crw_renderer::SCREENSHOT_SELECTOR_INVALID
+        })
+        .cloned()
+        .unwrap_or_else(|| SCREENSHOT_CAPTURE_FAILED.to_string());
+    Some(BlockOutcome {
+        vendor: STRUCTURAL_FAILURE_VENDOR.to_string(),
+        reason,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1192,7 +1290,8 @@ async fn scrape_url_inner(
         data.markdown.as_deref(),
         // Captured responses are a result too: an SPA shell whose data came
         // back is not a structural failure (never a vendor block).
-        fetch_result.screenshot.is_some() || !fetch_result.network.is_empty(),
+        screenshot_attempted(fetch_result.screenshot.is_some(), &data.warnings)
+            || !fetch_result.network.is_empty(),
         extraction_cfg.http_retry_threshold_bytes,
         &fetch_result.url,
         fetch_result.final_url.as_deref(),
@@ -1663,13 +1762,13 @@ async fn scrape_url_inner(
     // must not be labelled partial. Display only.
     data.truncated &= !fetch_result.budget_settled;
 
-    // Wrap the raw base64 screenshot in a `data:image/png;base64,` URL exactly
-    // once, here, so both v1 and v2 responses are identical (D8). FetchResult
-    // keeps the raw b64.
+    // Wrap the raw base64 screenshot in a `data:image/<format>;base64,` URL
+    // exactly once, here, so both v1 and v2 responses are identical (D8).
+    // FetchResult keeps the raw b64.
     data.screenshot = fetch_result
         .screenshot
-        .as_ref()
-        .map(|b| format!("data:image/png;base64,{b}"));
+        .as_deref()
+        .map(|b| screenshot_data_url(req.screenshot_format.unwrap_or_default(), b));
     // `Some` (possibly empty) exactly when asked; a wall clears it later with
     // the rest of the body (`ScrapeData::clear_body`).
     if req.formats.contains(&OutputFormat::Network) {
@@ -1841,6 +1940,12 @@ async fn scrape_url_inner(
         }
 
         data.change_tracking = Some(result);
+    }
+
+    if let Some(miss) =
+        screenshot_selector_miss(&data, &req.formats, req.screenshot_selector.is_some())
+    {
+        data.block = Some(miss);
     }
 
     Ok(data)
@@ -3863,21 +3968,243 @@ limited to access to our extensive developer APIs.</p>
         }
     }
 
-    /// The raw base64 in `FetchResult.screenshot` is wrapped into a
-    /// `data:image/png;base64,` URL exactly once when building `ScrapeData`.
+    /// The raw base64 in `FetchResult.screenshot` is wrapped into a `data:`
+    /// URL exactly once when building `ScrapeData`, its MIME following the
+    /// requested format.
     #[test]
     fn screenshot_wrapped_as_data_url() {
-        let mut fetch = sample_fetch(200, "<html><body>hi</body></html>");
-        fetch.screenshot = Some("AAAQ".to_string());
-        let wrapped = fetch
-            .screenshot
-            .as_ref()
-            .map(|b| format!("data:image/png;base64,{b}"));
-        assert_eq!(
-            wrapped.as_deref(),
-            Some("data:image/png;base64,AAAQ"),
-            "raw b64 must be prefixed with the data URL scheme exactly once"
+        for (format, want) in [
+            (ScreenshotFormat::Png, "data:image/png;base64,AAAQ"),
+            (ScreenshotFormat::Jpeg, "data:image/jpeg;base64,AAAQ"),
+            (ScreenshotFormat::Webp, "data:image/webp;base64,AAAQ"),
+        ] {
+            assert_eq!(screenshot_data_url(format, "AAAQ"), want);
+        }
+    }
+
+    #[test]
+    fn screenshot_options_validation_table() {
+        let shot = |f: fn(&mut ScrapeRequest)| {
+            let mut r = ScrapeRequest {
+                url: "https://example.com".into(),
+                formats: vec![OutputFormat::Screenshot],
+                ..Default::default()
+            };
+            f(&mut r);
+            validate_scrape_template(&r)
+        };
+        type Edit = fn(&mut ScrapeRequest);
+        let rejected: [(Edit, &str); 10] = [
+            (
+                |r| {
+                    r.formats = vec![OutputFormat::Markdown];
+                    r.screenshot_selector = Some("#a".into());
+                },
+                "need 'screenshot' in formats",
+            ),
+            (
+                |r| {
+                    r.formats = vec![OutputFormat::Markdown];
+                    r.screenshot_format = Some(ScreenshotFormat::Png);
+                },
+                "need 'screenshot' in formats",
+            ),
+            (
+                |r| {
+                    r.formats = vec![OutputFormat::Markdown];
+                    r.screenshot_format = Some(ScreenshotFormat::Jpeg);
+                    r.screenshot_quality = Some(50);
+                },
+                "need 'screenshot' in formats",
+            ),
+            (
+                |r| {
+                    r.screenshot_selector = Some("#a".into());
+                    r.screenshot_full_page = true;
+                },
+                "screenshotFullPage",
+            ),
+            (
+                |r| r.screenshot_selector = Some(String::new()),
+                "screenshotSelector must not be empty",
+            ),
+            (
+                |r| r.screenshot_selector = Some("   ".into()),
+                "screenshotSelector must not be empty",
+            ),
+            (|r| r.screenshot_selector = Some("a".repeat(2049)), "2048"),
+            (
+                |r| {
+                    r.screenshot_format = Some(ScreenshotFormat::Jpeg);
+                    r.screenshot_quality = Some(0);
+                },
+                "between 1 and 100",
+            ),
+            (
+                |r| {
+                    r.screenshot_format = Some(ScreenshotFormat::Webp);
+                    r.screenshot_quality = Some(101);
+                },
+                "between 1 and 100",
+            ),
+            (
+                |r| {
+                    r.screenshot_format = Some(ScreenshotFormat::Png);
+                    r.screenshot_quality = Some(80);
+                },
+                "jpeg and webp only",
+            ),
+        ];
+        for (i, (f, needle)) in rejected.into_iter().enumerate() {
+            match shot(f) {
+                Err(crw_core::error::CrwError::InvalidRequest(m)) => {
+                    assert!(m.contains(needle), "case {i}: {m:?} lacks {needle:?}")
+                }
+                other => panic!("case {i}: expected a 400, got {other:?}"),
+            }
+        }
+        // Quality with no format means png.
+        assert!(shot(|r| r.screenshot_quality = Some(80)).is_err());
+
+        let accepted: [Edit; 7] = [
+            |_| {},
+            |r| r.screenshot_selector = Some("#readme".into()),
+            |r| r.screenshot_selector = Some("a".repeat(2048)),
+            // Chrome accepts state pseudo-classes a static parser refuses.
+            |r| r.screenshot_selector = Some("a:hover, input:checked".into()),
+            |r| r.screenshot_format = Some(ScreenshotFormat::Png),
+            |r| {
+                r.screenshot_format = Some(ScreenshotFormat::Jpeg);
+                r.screenshot_quality = Some(1);
+            },
+            |r| {
+                r.screenshot_selector = Some(".infobox".into());
+                r.screenshot_format = Some(ScreenshotFormat::Webp);
+                r.screenshot_quality = Some(100);
+            },
+        ];
+        for (i, f) in accepted.into_iter().enumerate() {
+            assert!(shot(f).is_ok(), "accepted case {i} was rejected");
+        }
+        // Full page alone, and a plain non-screenshot request, are untouched.
+        assert!(shot(|r| r.screenshot_full_page = true).is_ok());
+        assert!(
+            validate_scrape_template(&ScrapeRequest {
+                url: "https://example.com".into(),
+                ..Default::default()
+            })
+            .is_ok()
         );
+    }
+
+    #[test]
+    fn screenshot_only_selector_miss_is_nothing_usable_and_names_the_selector() {
+        let shot_only = [OutputFormat::Screenshot];
+        let miss = |status: u16| {
+            let mut d = ScrapeData::default();
+            d.metadata.status_code = status;
+            // Both warning fields carry something else; the selector still wins.
+            d.warning = Some("Target returned 404".into());
+            d.warnings = vec![
+                "redirected_to: https://example.com/x".into(),
+                crw_renderer::SCREENSHOT_SELECTOR_NO_MATCH.into(),
+            ];
+            d
+        };
+        let b = screenshot_selector_miss(&miss(200), &shot_only, true).expect("a miss");
+        assert_eq!(b.vendor, STRUCTURAL_FAILURE_VENDOR);
+        assert_eq!(b.reason, crw_renderer::SCREENSHOT_SELECTOR_NO_MATCH);
+        assert_eq!(
+            b.message(),
+            "No usable content could be extracted (screenshotSelector matched no visible element)"
+        );
+        let mut d = miss(200);
+        d.warnings = vec![crw_renderer::SCREENSHOT_SELECTOR_INVALID.into()];
+        assert_eq!(
+            screenshot_selector_miss(&d, &shot_only, true)
+                .unwrap()
+                .reason,
+            crw_renderer::SCREENSHOT_SELECTOR_INVALID
+        );
+        // Screenshot-only on a 404: no body to judge the error page by, so the
+        // selector is the reason given.
+        assert!(screenshot_selector_miss(&miss(404), &shot_only, true).is_some());
+        // With a measured (empty) body the origin's error status keeps its own
+        // verdict, as on every other scrape.
+        let mut d = miss(404);
+        d.markdown = Some(String::new());
+        let md_shot = [OutputFormat::Markdown, OutputFormat::Screenshot];
+        assert!(d.http_error().is_some());
+        assert!(screenshot_selector_miss(&d, &md_shot, true).is_none());
+        // An existing wall verdict is kept.
+        let mut d = miss(200);
+        d.block = Some(BlockOutcome {
+            vendor: "cloudflare".into(),
+            reason: "challenge".into(),
+        });
+        assert!(screenshot_selector_miss(&d, &shot_only, true).is_none());
+        // Another requested format delivered: a warning, not a failure.
+        let mut d = miss(200);
+        d.markdown = Some("Real page text.".into());
+        assert!(
+            screenshot_selector_miss(
+                &d,
+                &[OutputFormat::Markdown, OutputFormat::Screenshot],
+                true
+            )
+            .is_none()
+        );
+        // A capture that came back, or no selector warning: nothing to stamp.
+        let mut d = miss(200);
+        d.screenshot = Some("data:image/png;base64,AA".into());
+        assert!(screenshot_selector_miss(&d, &shot_only, true).is_none());
+        // A selector capture that failed with no selector warning (the page
+        // broke the probe, a CDP error) is still a failure, never billed.
+        let mut d = miss(200);
+        d.warnings.clear();
+        assert_eq!(
+            screenshot_selector_miss(&d, &shot_only, true)
+                .unwrap()
+                .reason,
+            SCREENSHOT_CAPTURE_FAILED
+        );
+        // No selector: the existing screenshot path is untouched.
+        assert!(screenshot_selector_miss(&miss(200), &shot_only, false).is_none());
+    }
+
+    /// A selector that matched nothing still counts as a capture for the
+    /// near-empty structural heuristic, so the miss alone cannot turn a sparse
+    /// page into `structural_failure`.
+    #[test]
+    fn screenshot_selector_miss_does_not_flip_a_sparse_page_to_structural_failure() {
+        let sparse = "<html><body><div id=\"app\"></div></body></html>";
+        let classify = |shot: bool| {
+            classify_block(
+                200,
+                Some("text/html"),
+                sparse,
+                Some(""),
+                shot,
+                THRESH,
+                "https://example.com/",
+                None,
+            )
+        };
+        // Without a capture the page is structural_failure, as today.
+        assert!(classify(false).is_some());
+        for miss in [
+            crw_renderer::SCREENSHOT_SELECTOR_NO_MATCH,
+            crw_renderer::SCREENSHOT_SELECTOR_INVALID,
+        ] {
+            let warnings = vec!["redirected_to: x".to_string(), miss.to_string()];
+            assert!(screenshot_attempted(false, &warnings));
+            assert!(classify(screenshot_attempted(false, &warnings)).is_none());
+        }
+        assert!(screenshot_attempted(true, &[]));
+        assert!(!screenshot_attempted(
+            false,
+            &["summary failed: x".to_string()]
+        ));
     }
 
     #[test]

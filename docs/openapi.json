@@ -703,7 +703,9 @@
                       "type": "object",
                       "required": [
                         "supported",
-                        "fullPage"
+                        "fullPage",
+                        "selector",
+                        "formats"
                       ],
                       "properties": {
                         "supported": {
@@ -713,6 +715,22 @@
                         "fullPage": {
                           "type": "boolean",
                           "description": "Full-page capture (screenshot@fullPage / screenshotFullPage). Same gate as supported."
+                        },
+                        "selector": {
+                          "type": "boolean",
+                          "description": "Element capture (screenshotSelector). Same gate as supported."
+                        },
+                        "formats": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Values screenshotFormat accepts; empty when supported is false.",
+                          "example": [
+                            "png",
+                            "jpeg",
+                            "webp"
+                          ]
                         }
                       }
                     },
@@ -1730,6 +1748,28 @@
             "maxItems": 10,
             "description": "URL patterns for `formats: [\"network\"]` (required with it): 1 to 10 whole-URL globs starting with `http://`, `https://` or `*://`, where `*` matches any run of characters. `/v1/scrape` only."
           },
+          "screenshotSelector": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "CSS selector of one element to capture instead of the viewport, for `formats: [\"screenshot\"]`. The first match is scrolled into view and captured at its own size. Cannot be combined with `screenshotFullPage: true`. A selector that matches no visible element returns no screenshot and a warning."
+          },
+          "screenshotFormat": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png",
+            "description": "Image encoding of the screenshot. `data.screenshot` is a `data:image/<format>;base64,...` URL."
+          },
+          "screenshotQuality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Compression quality for `jpeg` and `webp`. Rejected with `png`."
+          },
           "maxAge": {
             "type": "integer",
             "format": "int64",
@@ -1926,7 +1966,7 @@
               },
               "screenshot": {
                 "type": "string",
-                "description": "PNG capture as a `data:image/png;base64,...` URL; present when `formats` includes `screenshot`."
+                "description": "Capture as a `data:image/<screenshotFormat>;base64,...` URL (png by default); present when `formats` includes `screenshot`."
               },
               "network": {
                 "type": "array",

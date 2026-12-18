@@ -1623,6 +1623,9 @@ async fn enrich_with_scrape(
                 judge_enabled: None,
                 parsers: None,
                 screenshot_full_page: false,
+                screenshot_selector: None,
+                screenshot_format: None,
+                screenshot_quality: None,
                 // Search enrichment takes the published cache default like any
                 // other scrape: a SERP URL fetched twice in a minute is the
                 // same page. Its short per-URL budget is recorded with the

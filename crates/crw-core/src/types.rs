@@ -427,6 +427,16 @@ pub struct ScrapeRequest {
     /// with it and refused without it; `/v1/scrape` only.
     #[serde(default, alias = "network_urls", skip_serializing_if = "Vec::is_empty")]
     pub network_urls: Vec<String>,
+    /// Capture the first element matching this CSS selector instead of the
+    /// viewport (`screenshotSelector`). Needs `screenshot` in `formats`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_selector: Option<String>,
+    /// Image encoding of the screenshot (`screenshotFormat`). `None` is png.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_format: Option<ScreenshotFormat>,
+    /// jpeg/webp quality, 1 to 100 (`screenshotQuality`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_quality: Option<u8>,
     /// How old a cached copy of this fetch may be, in milliseconds. `None` is
     /// the published default (one hour), `0` always fetches, and anything above
     /// the 24 hour ceiling is clamped. Documented at `docs/docs/scraping.md`.
@@ -518,6 +528,27 @@ impl<'de> serde::Deserialize<'de> for ParserSpec {
     }
 }
 
+/// Image encoding of a screenshot. Each value is both the CDP
+/// `Page.captureScreenshot` format and the `image/<value>` MIME subtype.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl ScreenshotFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScreenshotFormat::Png => "png",
+            ScreenshotFormat::Jpeg => "jpeg",
+            ScreenshotFormat::Webp => "webp",
+        }
+    }
+}
+
 fn default_formats() -> Vec<OutputFormat> {
     vec![OutputFormat::Markdown]
 }
@@ -571,6 +602,9 @@ impl Default for ScrapeRequest {
             judge_enabled: None,
             parsers: None,
             screenshot_full_page: false,
+            screenshot_selector: None,
+            screenshot_format: None,
+            screenshot_quality: None,
             max_age: None,
             store_in_cache: None,
             cache_scope: None,
@@ -2874,6 +2908,58 @@ mod tests {
     fn scrape_request_requires_url_field() {
         let result: Result<ScrapeRequest, _> = serde_json::from_value(serde_json::json!({}));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn screenshot_options_round_trip_camel_case() {
+        let req: ScrapeRequest = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com",
+            "formats": ["screenshot"],
+            "screenshotSelector": "#readme",
+            "screenshotFormat": "jpeg",
+            "screenshotQuality": 70
+        }))
+        .unwrap();
+        assert_eq!(req.screenshot_selector.as_deref(), Some("#readme"));
+        assert_eq!(req.screenshot_format, Some(ScreenshotFormat::Jpeg));
+        assert_eq!(req.screenshot_quality, Some(70));
+        let back = serde_json::to_value(&req).unwrap();
+        assert_eq!(back["screenshotSelector"], "#readme");
+        assert_eq!(back["screenshotFormat"], "jpeg");
+        assert_eq!(back["screenshotQuality"], 70);
+        for (wire, format) in [
+            ("png", ScreenshotFormat::Png),
+            ("jpeg", ScreenshotFormat::Jpeg),
+            ("webp", ScreenshotFormat::Webp),
+        ] {
+            let f: ScreenshotFormat = serde_json::from_value(serde_json::json!(wire)).unwrap();
+            assert_eq!(f, format);
+            assert_eq!(f.as_str(), wire);
+        }
+        assert!(serde_json::from_value::<ScreenshotFormat>(serde_json::json!("gif")).is_err());
+        assert!(serde_json::from_value::<ScreenshotFormat>(serde_json::json!("PNG")).is_err());
+    }
+
+    #[test]
+    fn screenshot_options_absent_leave_the_request_as_before() {
+        let req: ScrapeRequest =
+            serde_json::from_value(serde_json::json!({ "url": "https://example.com" })).unwrap();
+        assert_eq!(req.screenshot_selector, None);
+        assert_eq!(req.screenshot_format, None);
+        assert_eq!(req.screenshot_quality, None);
+        let def = ScrapeRequest::default();
+        assert_eq!(def.screenshot_selector, None);
+        assert_eq!(def.screenshot_format, None);
+        assert_eq!(def.screenshot_quality, None);
+        let back = serde_json::to_value(&req).unwrap();
+        for key in [
+            "screenshotSelector",
+            "screenshotFormat",
+            "screenshotQuality",
+        ] {
+            assert!(back.get(key).is_none(), "{key} must stay off the wire");
+        }
+        assert_eq!(ScreenshotFormat::default(), ScreenshotFormat::Png);
     }
 
     #[test]

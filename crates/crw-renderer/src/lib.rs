@@ -124,14 +124,24 @@ tokio::task_local! {
 
 /// Per-request screenshot capture parameters. Carried via a task-local rather
 /// than the `PageFetcher::fetch` signature (mirrors [`REQUEST_PROXY`]) so the
-/// trait + its ~30 call sites stay untouched. `Some` ⇒ capture a PNG via CDP
+/// trait + its ~30 call sites stay untouched. `Some` ⇒ capture via CDP
 /// `Page.captureScreenshot` after the wait window; `None` ⇒ no screenshot.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct ScreenshotReq {
     /// Capture the full scrollable page (`captureBeyondViewport`) vs. just the
     /// current viewport.
     pub full_page: bool,
+    /// Capture the first element matching this CSS selector instead.
+    pub selector: Option<Arc<str>>,
+    pub format: crw_core::types::ScreenshotFormat,
+    /// jpeg/webp quality, 1 to 100.
+    pub quality: Option<u8>,
 }
+
+/// Warning when `screenshotSelector` found no element with a visible box.
+pub const SCREENSHOT_SELECTOR_NO_MATCH: &str = "screenshotSelector matched no visible element";
+/// Warning when the page's `querySelector` refused `screenshotSelector`.
+pub const SCREENSHOT_SELECTOR_INVALID: &str = "screenshotSelector is not a valid CSS selector";
 
 tokio::task_local! {
     /// Resolved screenshot request for the current scrape. Set by the
@@ -330,7 +340,7 @@ pub fn current_cloak_page() -> Option<Arc<CloakPage>> {
 
 /// The resolved screenshot params for the current task, if any.
 pub fn current_screenshot_req() -> Option<ScreenshotReq> {
-    REQUEST_SCREENSHOT.try_with(|s| *s).ok().flatten()
+    REQUEST_SCREENSHOT.try_with(Clone::clone).ok().flatten()
 }
 
 /// Map a renderer's name string to the closed `RendererKind` enum.
@@ -9634,7 +9644,7 @@ mod tests {
         // arm. Passing None exercises that promotion together with the guard.
         let err = REQUEST_SCREENSHOT
             .scope(
-                Some(ScreenshotReq { full_page: false }),
+                Some(ScreenshotReq::default()),
                 r.fetch(
                     "https://example.com",
                     &HashMap::new(),
@@ -14141,19 +14151,44 @@ mod tests {
     #[tokio::test]
     async fn screenshot_state_true_inside_a_some_scope() {
         REQUEST_SCREENSHOT
-            .scope(Some(ScreenshotReq { full_page: true }), async {
-                assert!(screenshot_requested());
-                let req = current_screenshot_req().expect("expected Some");
-                assert!(req.full_page);
-            })
+            .scope(
+                Some(ScreenshotReq {
+                    full_page: true,
+                    ..Default::default()
+                }),
+                async {
+                    assert!(screenshot_requested());
+                    let req = current_screenshot_req().expect("expected Some");
+                    assert!(req.full_page);
+                },
+            )
             .await;
     }
 
     #[tokio::test]
     async fn screenshot_state_full_page_false_is_preserved() {
         REQUEST_SCREENSHOT
-            .scope(Some(ScreenshotReq { full_page: false }), async {
+            .scope(Some(ScreenshotReq::default()), async {
                 let req = current_screenshot_req().expect("expected Some");
+                assert!(!req.full_page);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn screenshot_state_carries_selector_format_and_quality() {
+        let req = ScreenshotReq {
+            selector: Some(Arc::from("#readme")),
+            format: crw_core::types::ScreenshotFormat::Webp,
+            quality: Some(60),
+            ..Default::default()
+        };
+        REQUEST_SCREENSHOT
+            .scope(Some(req), async {
+                let req = current_screenshot_req().expect("expected Some");
+                assert_eq!(req.selector.as_deref(), Some("#readme"));
+                assert_eq!(req.format, crw_core::types::ScreenshotFormat::Webp);
+                assert_eq!(req.quality, Some(60));
                 assert!(!req.full_page);
             })
             .await;
