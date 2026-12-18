@@ -602,6 +602,8 @@ mod tests {
         use crw_core::types::{PageMetadata, ScrapeData};
         let data = ScrapeData {
             network: None,
+            emails: None,
+            phone_numbers: None,
             markdown: Some("# hi".into()),
             source_hash: None,
             html: None,

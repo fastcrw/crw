@@ -245,6 +245,9 @@ const BASE_FORMATS: &[&str] = &[
     "json",
     "summary",
     "changeTracking",
+    // `/v1` only; deterministic, no model call.
+    "emails",
+    "phoneNumbers",
 ];
 
 /// Formats that additionally need an LLM (server key or per-request BYOK key).

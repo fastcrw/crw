@@ -20,9 +20,9 @@
 
 use crw_core::types::{FailoverErrorKind, RendererKind};
 use moka::future::Cache;
-use publicsuffix::{List, Psl};
+use publicsuffix::Psl;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Maximum number of failures we remember per host (sliding window cap).
@@ -299,15 +299,8 @@ impl Default for HostPreferences {
 
 // ── Host normalization ────────────────────────────────────────────────
 
-static PSL: OnceLock<List> = OnceLock::new();
-
-pub(crate) fn psl() -> &'static List {
-    PSL.get_or_init(|| {
-        // Embedded snapshot ships with publicsuffix.
-        include_str!("public_suffix_list.dat")
-            .parse()
-            .expect("embedded PSL must parse")
-    })
+pub(crate) fn psl() -> &'static publicsuffix::List {
+    crw_core::psl::list()
 }
 
 /// Normalize a host for cache keying:

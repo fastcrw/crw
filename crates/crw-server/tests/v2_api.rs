@@ -397,3 +397,70 @@ async fn v1_scrape_names_the_supported_types_for_a_firecrawl_output_action() {
         "got: {body}"
     );
 }
+
+/// `emails` and `phoneNumbers` are `/v1` formats. Every v2 surface, on both
+/// mounts, keeps answering exactly as before they existed: the error for a
+/// `/v1`-only token is the error for any unknown token, and an unrelated
+/// unknown token ahead of it still wins.
+#[tokio::test]
+async fn v2_refuses_the_contact_formats_with_the_unknown_format_error() {
+    let unknown = |t: &str| crw_core::types::OutputFormat::parse_loose(t).unwrap_err();
+    for mount in ["/v2", "/firecrawl/v2"] {
+        for (formats, first_bad) in [
+            (json!(["emails"]), "emails"),
+            (json!([{"type": "phoneNumbers"}]), "phoneNumbers"),
+            (json!(["markdown", "bogus", "emails"]), "bogus"),
+            (json!(["phoneNumbers", "bogus"]), "phoneNumbers"),
+        ] {
+            // A fresh server per case keeps the default rate limit out of it.
+            let s = test_app();
+            let r = s
+                .post(&format!("{mount}/search"))
+                .json(&json!({"query": "q", "scrapeOptions": {"formats": formats}}))
+                .await;
+            r.assert_status(StatusCode::BAD_REQUEST);
+            let body: Value = r.json();
+            assert_eq!(
+                body["error"].as_str().unwrap(),
+                format!(
+                    "Invalid request: Invalid search request: {}",
+                    unknown(first_bad)
+                ),
+                "{mount}/search {formats}"
+            );
+            let r = s
+                .post(&format!("{mount}/scrape"))
+                .json(&json!({"url": "https://example.com", "formats": formats}))
+                .await;
+            r.assert_status(StatusCode::BAD_REQUEST);
+            let body: Value = r.json();
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("'{first_bad}'")),
+                "{mount}/scrape {formats}: {body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn v1_search_refuses_the_contact_formats() {
+    let s = test_app();
+    for f in ["emails", "phoneNumbers"] {
+        let r = s
+            .post("/v1/search")
+            .json(&json!({"query": "q", "scrapeOptions": {"formats": [f]}}))
+            .await;
+        r.assert_status(StatusCode::BAD_REQUEST);
+        let body: Value = r.json();
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("emails or phoneNumbers"),
+            "{body}"
+        );
+    }
+}

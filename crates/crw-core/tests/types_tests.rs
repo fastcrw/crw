@@ -186,6 +186,8 @@ fn map_request_defaults() {
 fn scrape_data_skip_serializing_none() {
     let data = ScrapeData {
         network: None,
+        emails: None,
+        phone_numbers: None,
         markdown: Some("# Hello".into()),
         source_hash: None,
         html: None,
@@ -353,6 +355,8 @@ fn debug_extraction_camel_case_wire_format() {
 fn scrape_data_serializes_debug_extraction_as_camel_case() {
     let mut data = ScrapeData {
         network: None,
+        emails: None,
+        phone_numbers: None,
         markdown: None,
         source_hash: None,
         html: None,

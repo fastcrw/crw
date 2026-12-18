@@ -1887,6 +1887,20 @@
               "images": {
                 "$ref": "#/components/schemas/ScrapedImages"
               },
+              "emails": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Present when `formats` includes `emails`: addresses from `mailto:` links, Cloudflare-protected addresses, JSON-LD and visible text of the whole page, deduplicated, at most 100. `/v1` only."
+              },
+              "phoneNumbers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Present when `formats` includes `phoneNumbers`: E.164 numbers (`+14155550199`) from `tel:` links, JSON-LD and visible text, deduplicated, at most 100. A national number with no country code is returned only when it is a formatted North American number. `/v1` only."
+              },
               "summary": {
                 "type": "string",
                 "description": "LLM summary; present when `formats` includes `summary`."
@@ -2831,7 +2845,9 @@
           "summary",
           "changeTracking",
           "screenshot",
-          "network"
+          "network",
+          "emails",
+          "phoneNumbers"
         ],
         "description": "`network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
       },
@@ -2844,7 +2860,9 @@
           "plainText",
           "links",
           "images",
-          "json"
+          "json",
+          "emails",
+          "phoneNumbers"
         ],
         "description": "The crawl path runs extraction and the optional LLM `json` pass. It does not produce `summary`, `screenshot` or inline `changeTracking`; use `/v1/scrape` for those."
       },

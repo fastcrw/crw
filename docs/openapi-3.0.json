@@ -1023,7 +1023,9 @@
                 "summary",
                 "changeTracking",
                 "screenshot",
-                "network"
+                "network",
+                "emails",
+                "phoneNumbers"
               ]
             },
             "default": [
@@ -1114,6 +1116,20 @@
                   "type": "string",
                   "format": "uri"
                 }
+              },
+              "emails": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Present when `formats` includes `emails`. `/v1` only."
+              },
+              "phoneNumbers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Present when `formats` includes `phoneNumbers`, as E.164. `/v1` only."
               },
               "json": {
                 "type": "object",

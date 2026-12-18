@@ -23,6 +23,12 @@ pub enum OutputFormat {
     /// the `/v1` string deserializer only, never by [`Self::parse_loose`], so
     /// the v2 surfaces keep rejecting it as an unknown format.
     Network,
+    /// Email addresses on the page (`crw_extract::contacts`). Accepted by the
+    /// `/v1` string deserializer only, never by [`Self::parse_loose`], so the
+    /// v2 surfaces keep rejecting it as an unknown format.
+    Emails,
+    /// Phone numbers on the page, as E.164. `/v1` only, like [`Self::Emails`].
+    PhoneNumbers,
 }
 
 impl OutputFormat {
@@ -58,16 +64,40 @@ impl OutputFormat {
     }
 }
 
+thread_local! {
+    static V2_FORMATS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with format strings parsed as the v2 surfaces parse them
+/// ([`OutputFormat::parse_loose`] only), for a v2 route that deserializes
+/// straight into a native request type. Synchronous on purpose: the flag is
+/// per thread and never held across an `.await`.
+pub fn with_v2_formats<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            V2_FORMATS.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(V2_FORMATS.with(|c| c.replace(true)));
+    f()
+}
+
 impl<'de> Deserialize<'de> for OutputFormat {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
-        if s == "network" {
-            return Ok(OutputFormat::Network);
+        let v1 = !V2_FORMATS.with(std::cell::Cell::get);
+        match s.as_str() {
+            "network" => Ok(OutputFormat::Network),
+            "emails" if v1 => Ok(OutputFormat::Emails),
+            "phoneNumbers" if v1 => Ok(OutputFormat::PhoneNumbers),
+            // The error text stays `parse_loose`'s: `/v2/search` deserializes
+            // through this impl and its messages must not change.
+            _ => OutputFormat::parse_loose(&s).map_err(serde::de::Error::custom),
         }
-        OutputFormat::parse_loose(&s).map_err(serde::de::Error::custom)
     }
 }
 
@@ -879,6 +909,14 @@ pub struct ScrapeData {
     /// `formats` includes `"network"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Vec<crate::network::NetworkResponse>>,
+    /// Email addresses found on the page; `Some` (possibly empty) only when
+    /// `formats` includes `"emails"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emails: Option<Vec<String>>,
+    /// Phone numbers found on the page, E.164; `Some` (possibly empty) only
+    /// when `formats` includes `"phoneNumbers"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_numbers: Option<Vec<String>>,
     /// Why this document has no body: an anti-bot verdict stamped at the scrape
     /// choke (`single::scrape_url`), or — on the crawl and batch paths, which
     /// return documents rather than one envelope — `HTTP_ERROR_VENDOR` for an
@@ -1021,7 +1059,13 @@ impl ScrapeData {
         if status < 400 {
             return None;
         }
-        if !unrenderable_pdf && self.rendered_text_len()? >= ERROR_PAGE_MAX_TEXT {
+        // Contact lists read from an error page are that page's footer, not the
+        // page that was asked for; with no text field to measure, they count as
+        // an error page.
+        let text_len = self
+            .rendered_text_len()
+            .or_else(|| (self.emails.is_some() || self.phone_numbers.is_some()).then_some(0));
+        if !unrenderable_pdf && text_len? >= ERROR_PAGE_MAX_TEXT {
             return None;
         }
         Some(
@@ -1097,6 +1141,8 @@ impl ScrapeData {
             // is the measurement; emptiness is a legitimate value of it.
             OutputFormat::Links => self.links.is_some(),
             OutputFormat::Images => self.images.is_some(),
+            OutputFormat::Emails => self.emails.is_some(),
+            OutputFormat::PhoneNumbers => self.phone_numbers.is_some(),
             // An extraction that returns `{}` or `[]` found none of the schema's
             // fields; a bare number or bool is still a real answer.
             OutputFormat::Json => self.json.as_ref().is_some_and(|v| match v {
@@ -1126,6 +1172,8 @@ impl ScrapeData {
         self.plain_text = None;
         self.links = None;
         self.images = None;
+        self.emails = None;
+        self.phone_numbers = None;
         self.json = None;
         self.basis = None;
         self.summary = None;
@@ -1147,6 +1195,8 @@ impl ScrapeData {
             || self.plain_text.is_some()
             || self.links.is_some()
             || self.images.is_some()
+            || self.emails.is_some()
+            || self.phone_numbers.is_some()
             || self.json.is_some()
             || self.summary.is_some()
             || self.chunks.is_some()
@@ -1453,6 +1503,8 @@ mod tests {
     fn blocked_fixture() -> ScrapeData {
         ScrapeData {
             network: None,
+            emails: None,
+            phone_numbers: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -1615,6 +1667,77 @@ mod tests {
         d.clear_body();
         assert!(d.network.is_none());
         assert!(serde_json::to_value(&d).unwrap().get("network").is_none());
+    }
+
+    #[test]
+    fn contact_formats_are_v1_tokens_only() {
+        for (token, f) in [
+            ("emails", OutputFormat::Emails),
+            ("phoneNumbers", OutputFormat::PhoneNumbers),
+        ] {
+            let parsed: OutputFormat = serde_json::from_value(serde_json::json!(token)).unwrap();
+            assert_eq!(parsed, f);
+            assert_eq!(serde_json::to_value(f).unwrap(), serde_json::json!(token));
+            // The v2 parser, and the v2 mode of the shared deserializer, keep
+            // giving main's unknown-format error.
+            let v2 = OutputFormat::parse_loose(token).unwrap_err();
+            let err = with_v2_formats(|| {
+                serde_json::from_value::<OutputFormat>(serde_json::json!(token)).unwrap_err()
+            });
+            assert_eq!(err.to_string(), v2);
+        }
+        // The mode ends with the call.
+        let after: OutputFormat = serde_json::from_value(serde_json::json!("emails")).unwrap();
+        assert_eq!(after, OutputFormat::Emails);
+        // An unrelated unknown token reads the same in both modes.
+        let v1 = serde_json::from_value::<OutputFormat>(serde_json::json!("bogus")).unwrap_err();
+        let v2 = with_v2_formats(|| {
+            serde_json::from_value::<OutputFormat>(serde_json::json!("bogus")).unwrap_err()
+        });
+        assert_eq!(v1.to_string(), v2.to_string());
+        assert_eq!(
+            v1.to_string(),
+            OutputFormat::parse_loose("bogus").unwrap_err()
+        );
+    }
+
+    #[test]
+    fn contacts_read_from_an_origin_error_page_are_an_error() {
+        let mut d = ScrapeData::default();
+        d.metadata.status_code = 404;
+        d.warning = Some("Target returned 404 Not Found".into());
+        d.emails = Some(vec!["webmaster@example.com".into()]);
+        assert_eq!(
+            d.http_error().as_deref(),
+            Some("Target returned 404 Not Found")
+        );
+        d.metadata.status_code = 200;
+        assert!(d.http_error().is_none());
+        // `links` alone keeps its behaviour.
+        let mut l = ScrapeData::default();
+        l.metadata.status_code = 404;
+        l.links = Some(vec![]);
+        assert!(l.http_error().is_none());
+    }
+
+    #[test]
+    fn contact_lists_present_but_empty_are_an_answer_and_a_wall_clears_them() {
+        let mut d = ScrapeData::default();
+        let formats = [OutputFormat::Emails, OutputFormat::PhoneNumbers];
+        assert!(d.has_no_content(&formats));
+        assert!(!d.has_body());
+        d.emails = Some(vec![]);
+        assert!(!d.has_no_content(&[OutputFormat::Emails]));
+        assert!(d.has_no_content(&[OutputFormat::PhoneNumbers]));
+        d.phone_numbers = Some(vec!["+14155550199".into()]);
+        assert!(d.has_body());
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["emails"], serde_json::json!([]));
+        assert_eq!(v["phoneNumbers"], serde_json::json!(["+14155550199"]));
+        d.clear_body();
+        assert!(d.emails.is_none() && d.phone_numbers.is_none());
+        let v = serde_json::to_value(&d).unwrap();
+        assert!(v.get("emails").is_none() && v.get("phoneNumbers").is_none());
     }
 
     #[test]
@@ -1802,6 +1925,8 @@ mod tests {
     fn clear_body_drops_content_keeps_metadata_and_block() {
         let mut data = ScrapeData {
             network: None,
+            emails: None,
+            phone_numbers: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -2215,6 +2340,8 @@ mod tests {
 
     fn min_scrape_data() -> ScrapeData {
         ScrapeData {
+            emails: None,
+            phone_numbers: None,
             markdown: None,
             source_hash: None,
             html: None,

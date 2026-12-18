@@ -1,6 +1,6 @@
 # Output Formats
 
-crw supports 9 output formats. Request multiple formats in a single scrape call.
+Request multiple formats in a single scrape call.
 
 ## Formats
 
@@ -17,6 +17,8 @@ crw supports 9 output formats. Request multiple formats in a single scrape call.
 | Change Tracking | `changeTracking` | Diff-based change detection against a prior snapshot |
 | Screenshot | `screenshot` | PNG screenshot via Chrome/CDP, returned as a `data:image/png;base64,…` URL. Full page: set `screenshotFullPage: true` on `/v1`, or request `screenshot@fullPage` on `/v2` |
 | Network | `network` | Background responses (XHR, fetch, any request the page made) whose URL matches your `networkUrls` patterns, returned next to the page. `/v1/scrape` only. See [Network responses](#network-responses) |
+| Emails | `emails` | Email addresses on the whole page, deduplicated. `/v1` only, no model call |
+| Phone Numbers | `phoneNumbers` | Phone numbers on the whole page, as E.164 (`+14155550199`). `/v1` only, no model call |
 | Extract | `extract` | Alias for `json` — accepted for Firecrawl compatibility |
 
 ## Which Format Should You Choose?
@@ -70,6 +72,59 @@ Returns cleaned HTML after the extraction pipeline:
 Extracts all anchor hrefs from the page. Useful for site mapping and link analysis.
 
 Excluded: `#` fragment-only links and `javascript:` URLs.
+
+## Emails and Phone Numbers
+
+`emails` and `phoneNumbers` read contact details from the whole page (headers and footers included, whatever
+`onlyMainContent` says) with no model call:
+
+- `mailto:` and `tel:` links, including `tel:...;phone-context=+44` and `00` prefixes;
+- addresses hidden by Cloudflare's email protection;
+- `email` and `telephone` values in JSON-LD (`<script type="application/ld+json">`);
+- visible text. Scripts, styles, `<code>` and `<pre>` are never read.
+
+An email must end in a known public suffix (`logo@2x.png` and `git@github.com:org/repo` are not addresses).
+Phone numbers come back in E.164 and must carry a country code with a valid national number length for that
+country, or be a formatted North American number (`(415) 555-0199`, `415-555-0199`). A national number with no
+country code, such as `020 7946 0999`, is skipped rather than guessed. Dates, IP addresses, version strings,
+ISBNs and digits inside URLs are ignored.
+
+Each list is deduplicated in page order (values inside one JSON-LD block come in key order) and capped at 100
+entries; a capped list adds a warning such as
+`emails truncated at 100`. An empty list means the page was read and holds none. Both formats work on
+`/v1/scrape`, `/v1/batch/scrape` and `/v1/crawl`, and on PDFs and office documents. `/v1/search` rejects them
+in `scrapeOptions`, and the `/v2` surfaces do not accept them.
+
+They do not by themselves trigger a browser render. When a page fills its contact details in with JavaScript,
+add `markdown` to `formats` or set `renderJs: true`.
+
+```json
+{
+  "url": "https://www.apple.com/contact/",
+  "formats": ["emails", "phoneNumbers"]
+}
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "emails": [],
+    "phoneNumbers": [
+      "+18006927753",
+      "+18008543680",
+      "+18774127753",
+      "+18774182573",
+      "+18008002775",
+      "+18005389696",
+      "+14089961010",
+      "+18002752273"
+    ]
+  }
+}
+```
+
+The response is trimmed to the two fields; `metadata` and the other usual fields are there too.
 
 ## Summary (LLM)
 
@@ -232,6 +287,8 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `rawHtml` | `string / null` | `formats` includes `rawHtml` |
 | `plainText` | `string / null` | `formats` includes `plainText` |
 | `links` | `string[] / null` | `formats` includes `links` |
+| `emails` | `string[] / null` | `formats` includes `emails` |
+| `phoneNumbers` | `string[] / null` | `formats` includes `phoneNumbers` |
 | `json` | `object / null` | `formats` includes `json` AND `jsonSchema` provided AND LLM configured |
 | `summary` | `string / null` | `formats` includes `summary` AND LLM configured |
 | `changeTracking` | `object / null` | `formats` includes `changeTracking` |

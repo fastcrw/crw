@@ -28,6 +28,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod network;
 pub mod proxy;
+pub mod psl;
 pub mod research_types;
 pub mod reserved_sem;
 pub mod scrape_class;

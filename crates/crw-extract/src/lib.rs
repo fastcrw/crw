@@ -18,6 +18,7 @@ mod basis;
 pub use basis::reject_reason as basis_reject_reason;
 pub mod chunking;
 pub mod clean;
+pub mod contacts;
 pub mod dom_features;
 pub mod dom_util;
 pub mod filter;
@@ -1020,6 +1021,10 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         None
     };
 
+    // Contacts read the whole page, not the main-content cut: they live in
+    // headers and footers. A non-HTML body is read as text.
+    let (emails, phone_numbers) = contact_fields(formats, raw_html, treat_as_plain, &mut warnings);
+
     // JSON extraction is handled asynchronously in scrape_url after extract() returns.
     let json = None;
 
@@ -1051,6 +1056,8 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         plain_text: plain,
         links,
         images,
+        emails,
+        phone_numbers,
         json,
         summary: None,
         llm_usage: None,
@@ -1100,6 +1107,31 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         unclearable_wall: false,
         truncated: false,
     })
+}
+
+/// `emails` / `phoneNumbers` for the requested formats: `Some` (possibly
+/// empty) only when asked for, with a warning when a list hit its cap.
+pub fn contact_fields(
+    formats: &[OutputFormat],
+    body: &str,
+    as_text: bool,
+    warnings: &mut Vec<String>,
+) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    let (emails, phones) = contacts::extract_contacts(
+        body,
+        as_text,
+        formats.contains(&OutputFormat::Emails),
+        formats.contains(&OutputFormat::PhoneNumbers),
+    );
+    let mut take = |found: contacts::Found, name: &str| {
+        if found.truncated {
+            warnings.push(format!("{name} truncated at {}", contacts::MAX_CONTACTS));
+        }
+        found.items
+    };
+    let emails = emails.map(|f| take(f, "emails"));
+    let phones = phones.map(|f| take(f, "phoneNumbers"));
+    (emails, phones)
 }
 
 /// One clean + select pass of [`extract`] at a given clean depth.

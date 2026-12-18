@@ -1366,6 +1366,13 @@ fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError>
                      rawHtml, links."
                 )));
             }
+            if matches!(f, OutputFormat::Emails | OutputFormat::PhoneNumbers) {
+                return Err(CrwError::InvalidRequest(
+                    "scrapeOptions.formats does not support emails or phoneNumbers on \
+                     /v1/search; use /v1/scrape. Allowed: markdown, html, rawHtml, links."
+                        .into(),
+                ));
+            }
         }
         if let Some(t) = opts.timeout
             && (t == 0 || t > SEARCH_ENRICH_DEADLINE_MAX_MS)

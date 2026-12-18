@@ -41,6 +41,8 @@ fn snake_case_keys(v: &Value) -> Vec<String> {
 fn sample_scrape_data() -> ScrapeData {
     ScrapeData {
         network: None,
+        emails: None,
+        phone_numbers: None,
         markdown: Some("# Hi".into()),
         source_hash: Some("abc".into()),
         html: Some("<p>hi</p>".into()),

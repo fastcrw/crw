@@ -35,6 +35,7 @@ ego-tree = { workspace = true }
 xxhash-rust = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }
+publicsuffix = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
