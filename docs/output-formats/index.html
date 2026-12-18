@@ -384,7 +384,7 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <tr>
 <td>Screenshot</td>
 <td><code>screenshot</code></td>
-<td>PNG screenshot via Chrome/CDP, returned as a <code>data:image/png;base64,…</code> URL. Full page: set <code>screenshotFullPage: true</code> on <code>/v1</code>, or request <code>screenshot@fullPage</code> on <code>/v2</code></td>
+<td>Screenshot via Chrome/CDP, returned as a <code>data:image/png;base64,…</code> URL. Full page: set <code>screenshotFullPage: true</code> on <code>/v1</code>, or request <code>screenshot@fullPage</code> on <code>/v2</code>. On <code>/v1</code>, one element and jpeg/webp too: see <a href="#screenshot">Screenshot</a></td>
 </tr>
 <tr>
 <td>Network</td>
@@ -509,6 +509,53 @@ add <code>markdown</code> to <code>formats</code> or set <code>renderJs: true</c
   }
 }</code></pre>
 <p>The response is trimmed to the two fields; <code>metadata</code> and the other usual fields are there too.</p>
+<h2 id="screenshot">Screenshot</h2>
+<p><code>formats: [&quot;screenshot&quot;]</code> returns <code>data.screenshot</code> as a <code>data:</code> URL. By default it is a PNG of the first 1280x800 of the page; <code>screenshotFullPage: true</code> captures the whole page (height capped at 15,000 px).</p>
+<p>On <code>/v1/scrape</code> and <code>/v1/batch/scrape</code> three more fields shape the capture:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Values</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>screenshotSelector</code></td>
+<td>CSS selector, up to 2048 characters</td>
+<td>Captures the first matching element at its own size instead of the viewport. It is scrolled into view and its images get up to 1.5 s to load first. Cannot be combined with <code>screenshotFullPage: true</code>.</td>
+</tr>
+<tr>
+<td><code>screenshotFormat</code></td>
+<td><code>png</code> (default), <code>jpeg</code>, <code>webp</code></td>
+<td>Image encoding. The data URL&#39;s MIME follows it: <code>data:image/jpeg;base64,…</code>.</td>
+</tr>
+<tr>
+<td><code>screenshotQuality</code></td>
+<td>1 to 100</td>
+<td>Compression for <code>jpeg</code> and <code>webp</code>. Rejected with <code>png</code>.</td>
+</tr>
+</tbody></table>
+<pre data-lang="bash"><code class="language-bash">curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;url&quot;: &quot;https://en.wikipedia.org/wiki/Rust_(programming_language)&quot;,
+    &quot;formats&quot;: [&quot;screenshot&quot;],
+    &quot;screenshotSelector&quot;: &quot;.infobox&quot;,
+    &quot;screenshotFormat&quot;: &quot;jpeg&quot;,
+    &quot;screenshotQuality&quot;: 70
+  }'</code></pre>
+<pre data-lang="json"><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;data&quot;: {
+    &quot;screenshot&quot;: &quot;data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD...&quot;,
+    &quot;metadata&quot;: { &quot;statusCode&quot;: 200, &quot;renderedWith&quot;: &quot;chrome&quot; }
+  }
+}</code></pre>
+<p>That image decodes to the infobox alone: 310x969 px, about 51 KB (the browser reported the box as 309.75x968; edges are rounded outward to whole pixels).</p>
+<p>Each of these is a 400 before anything is fetched: one of the three fields without <code>screenshot</code> in <code>formats</code>, a selector together with <code>screenshotFullPage: true</code>, an empty or over-long selector, and a quality outside 1 to 100 or with <code>png</code>. A selector that matches no visible element, or that the page&#39;s browser refuses, is not an error: the scrape returns its other formats with the warning <code>screenshotSelector matched no visible element</code> (or <code>screenshotSelector is not a valid CSS selector</code>). When <code>screenshot</code> was the only format, nothing usable came back: <code>/v1/scrape</code> answers <code>success: false</code> with <code>errorCode: &quot;no_usable_content&quot;</code> and an error naming the selector problem, and in a batch the page carries a <code>block</code> and counts as failed. Neither is billed.</p>
+<p><code>/v2/scrape</code> and <code>/firecrawl/v2/scrape</code> keep the Firecrawl-compatible screenshot options (<code>screenshot</code>, <code>screenshot@fullPage</code>).</p>
 <h2 id="summary-llm">Summary (LLM)</h2>
 <p>Sends the scraped markdown to an LLM and returns a short prose digest of the page in <code>data.summary</code>. Token usage is reported in <code>data.llmUsage</code>.</p>
 <pre data-lang="json"><code class="language-json">{
