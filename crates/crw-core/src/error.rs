@@ -66,6 +66,12 @@ pub enum CrwError {
 
     #[error("Renderer pool shutting down")]
     Shutdown,
+
+    /// A `webBotAuth` scrape the origin's robots.txt does not allow, or whose
+    /// robots.txt could not be read (RFC 9309 section 2.3.1.4 reads that as a
+    /// complete disallow). Never billed.
+    #[error("Disallowed by robots.txt: {0}")]
+    RobotsDisallowed(String),
 }
 
 impl CrwError {
@@ -90,6 +96,7 @@ impl CrwError {
             CrwError::SearchDegraded(_) => "search_degraded",
             CrwError::Internal(_) => "internal_error",
             CrwError::Shutdown => "shutdown",
+            CrwError::RobotsDisallowed(_) => "robots_disallowed",
         }
     }
 }

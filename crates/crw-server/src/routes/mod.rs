@@ -18,6 +18,7 @@ pub mod search;
 pub mod search_screen;
 pub mod v1;
 pub mod v2;
+pub mod web_bot_auth;
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse;

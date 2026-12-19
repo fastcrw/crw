@@ -54,6 +54,9 @@ impl IntoResponse for AppError {
             CrwError::UnsupportedContentType(_) => StatusCode::UNPROCESSABLE_ENTITY,
             CrwError::ResponseTooLarge(_) => StatusCode::UNPROCESSABLE_ENTITY,
             CrwError::ActionFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            // The origin asked us not to fetch it. Not our failure and not
+            // the caller's malformed request, so neither 5xx nor 400.
+            CrwError::RobotsDisallowed(_) => StatusCode::FORBIDDEN,
             CrwError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             CrwError::SearchDisabled(_) => StatusCode::SERVICE_UNAVAILABLE,
             CrwError::SearchDegraded(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -111,6 +114,13 @@ mod tests {
             CrwError::ResponseTooLarge("x".into()).error_code(),
             "response_too_large"
         );
+    }
+
+    #[test]
+    fn app_error_robots_disallowed_403_with_its_code() {
+        let err = CrwError::RobotsDisallowed("https://e.test/robots.txt disallows /x".into());
+        assert_eq!(err.error_code(), "robots_disallowed");
+        assert_eq!(status_for(err), StatusCode::FORBIDDEN);
     }
 
     #[test]

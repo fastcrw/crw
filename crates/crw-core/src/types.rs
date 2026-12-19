@@ -457,6 +457,16 @@ pub struct ScrapeRequest {
     /// behaviour when there is only one tenant.
     #[serde(skip_deserializing, skip_serializing)]
     pub cache_scope: Option<String>,
+    /// Sign this scrape with the server's `[web_bot_auth]` key (RFC 9421 HTTP
+    /// Message Signatures, Web Bot Auth) and honour robots.txt for it. HTTP
+    /// renderer only, direct egress, no page cache; see
+    /// `crw_crawl::single::validate_scrape_template` for what it refuses.
+    #[serde(
+        default,
+        alias = "web_bot_auth",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub web_bot_auth: bool,
 }
 
 /// A document parser directive (Firecrawl `parsers` entry). Accepts either the
@@ -608,6 +618,7 @@ impl Default for ScrapeRequest {
             max_age: None,
             store_in_cache: None,
             cache_scope: None,
+            web_bot_auth: false,
         }
     }
 }

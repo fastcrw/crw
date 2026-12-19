@@ -334,6 +334,7 @@ impl AppState {
             &config.crawler.stealth,
         )?
         .with_proxy_rotator(proxy_rotator)?
+        .with_web_bot_auth(&config.web_bot_auth)?
         .with_host_limits(
             config.crawler.requests_per_second,
             config.crawler.per_host_max_concurrent,

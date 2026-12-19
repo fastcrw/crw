@@ -1228,6 +1228,25 @@ pub fn check_data_payload(value: Value) -> Result<Value, String> {
     Ok(value)
 }
 
+/// `webBotAuth` (request signing) is not offered over MCP. Every MCP
+/// dispatcher calls this before it picks a backend, so a call to any tool that
+/// asks for it, top level or in `scrapeOptions`, is refused rather than run
+/// unsigned.
+pub fn refuse_web_bot_auth(args: &Value) -> Result<(), String> {
+    let asks = |v: &Value| {
+        ["webBotAuth", "web_bot_auth"]
+            .iter()
+            .any(|key| v.get(key).is_some_and(|x| x != &Value::Bool(false)))
+    };
+    let nested = ["scrapeOptions", "scrape_options"]
+        .iter()
+        .any(|key| args.get(key).is_some_and(asks));
+    if asks(args) || nested {
+        return Err("webBotAuth is not supported on MCP yet".into());
+    }
+    Ok(())
+}
+
 /// Remove MCP-only control args (`maxLength`) before a proxy forwards the call
 /// to a REST endpoint that may reject unknown body fields. These are applied
 /// locally via [`apply_bounds`] on the response instead.
@@ -1340,6 +1359,63 @@ fn strip_credit_fields_inner(value: &mut Value, in_results: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn web_bot_auth_is_refused_on_every_mcp_tool() {
+        use serde_json::json;
+        for (tool, args) in [
+            (
+                "crw_scrape",
+                json!({"url": "https://a.test", "webBotAuth": true}),
+            ),
+            (
+                "crw_crawl",
+                json!({"url": "https://a.test", "web_bot_auth": true}),
+            ),
+            (
+                "crw_crawl",
+                json!({"url": "https://a.test", "scrapeOptions": {"webBotAuth": true}}),
+            ),
+            ("crw_search", json!({"query": "q", "webBotAuth": true})),
+            (
+                "crw_search",
+                json!({"query": "q", "scrapeOptions": {"webBotAuth": true}}),
+            ),
+            ("crw_enrich", json!({"rows": [], "webBotAuth": true})),
+            (
+                "crw_map",
+                json!({"url": "https://a.test", "webBotAuth": true}),
+            ),
+            (
+                "crw_scrape",
+                json!({"url": "https://a.test", "webBotAuth": null}),
+            ),
+            (
+                "crw_search",
+                json!({"query": "q", "scrapeOptions": {"web_bot_auth": null}}),
+            ),
+            (
+                "crw_check_crawl_status",
+                json!({"id": "x", "scrapeOptions": {"web_bot_auth": true}}),
+            ),
+            (
+                "crw_enrich",
+                json!({"rows": [], "scrapeOptions": {"webBotAuth": true}}),
+            ),
+        ] {
+            assert!(super::refuse_web_bot_auth(&args).is_err(), "{tool} {args}");
+        }
+        for (tool, args) in [
+            (
+                "crw_scrape",
+                json!({"url": "https://a.test", "webBotAuth": false}),
+            ),
+            ("crw_crawl", json!({"url": "https://a.test"})),
+            ("crw_map", json!({"url": "https://a.test"})),
+        ] {
+            assert!(super::refuse_web_bot_auth(&args).is_ok(), "{tool} {args}");
+        }
+    }
+
     use super::*;
 
     fn tool_by_name<'a>(tools: &'a Value, name: &str) -> &'a Value {

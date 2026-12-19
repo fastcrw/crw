@@ -28,6 +28,9 @@ pub struct AppConfig {
     /// `[mcp]` — MCP tool-response shaping knobs for self-hosted deployments.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// `[web_bot_auth]`: the signing key behind the `webBotAuth` scrape option.
+    #[serde(default)]
+    pub web_bot_auth: WebBotAuthConfig,
 }
 
 /// The SDKs' truthiness rule for a flag-like env var, kept identical on
@@ -141,6 +144,48 @@ impl std::fmt::Debug for ClientConfig {
             .field("api_url", &self.api_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "REDACTED"))
             .field("telemetry", &self.telemetry)
+            .finish()
+    }
+}
+
+/// `[web_bot_auth]`: the Ed25519 key that signs `webBotAuth: true` scrapes
+/// (RFC 9421 HTTP Message Signatures, Web Bot Auth). Empty `private_key`
+/// leaves the feature off and such a request answers 400. Checked at startup
+/// by `crw_core::web_bot_auth::Signer::from_config`: a key that does not
+/// parse, a missing or non-https `signature_agent`, or `expires_secs` outside
+/// `1..=86400` stops the server.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct WebBotAuthConfig {
+    /// PKCS#8 PEM (v1 or v2) or a base64url 32-byte seed. Env only in
+    /// practice: `CRW_WEB_BOT_AUTH__PRIVATE_KEY`.
+    pub private_key: String,
+    /// https URL of the public key directory, sent as `Signature-Agent`.
+    pub signature_agent: String,
+    /// Signature lifetime: `expires = created + expires_secs`.
+    pub expires_secs: u64,
+}
+
+impl Default for WebBotAuthConfig {
+    fn default() -> Self {
+        Self {
+            private_key: String::new(),
+            signature_agent: String::new(),
+            expires_secs: 60,
+        }
+    }
+}
+
+// Manual so the key never reaches a log line through `{:?}`.
+impl std::fmt::Debug for WebBotAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebBotAuthConfig")
+            .field(
+                "private_key",
+                &(!self.private_key.is_empty()).then_some("REDACTED"),
+            )
+            .field("signature_agent", &self.signature_agent)
+            .field("expires_secs", &self.expires_secs)
             .finish()
     }
 }
@@ -4714,6 +4759,44 @@ search_backend_url = "http://from-file:8080"
         let cfg = AppConfig::load().unwrap();
         unsafe { std::env::remove_var("CRW_DOCUMENT__MAX_PAGES") };
         assert_eq!(cfg.document.max_pages, 12);
+    }
+
+    // ==================================================================
+    // WebBotAuthConfig
+    // ==================================================================
+
+    #[test]
+    fn web_bot_auth_defaults_to_off_with_a_60s_lifetime() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert!(cfg.web_bot_auth.private_key.is_empty());
+        assert_eq!(cfg.web_bot_auth.expires_secs, 60);
+    }
+
+    #[test]
+    fn web_bot_auth_env_overrides_the_files() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = [
+            "CRW_WEB_BOT_AUTH__PRIVATE_KEY",
+            "CRW_WEB_BOT_AUTH__SIGNATURE_AGENT",
+            "CRW_WEB_BOT_AUTH__EXPIRES_SECS",
+        ];
+        unsafe {
+            std::env::set_var(keys[0], "n4Ni-HpISpVObnQMW0wOhCKROaIKqKtW_2ZYb2p9KcU");
+            std::env::set_var(keys[1], "https://bot.example/dir");
+            std::env::set_var(keys[2], "120");
+        }
+        let cfg = AppConfig::load();
+        for k in keys {
+            unsafe { std::env::remove_var(k) };
+        }
+        let cfg = cfg.unwrap();
+        assert_eq!(
+            cfg.web_bot_auth.private_key,
+            "n4Ni-HpISpVObnQMW0wOhCKROaIKqKtW_2ZYb2p9KcU"
+        );
+        assert_eq!(cfg.web_bot_auth.signature_agent, "https://bot.example/dir");
+        assert_eq!(cfg.web_bot_auth.expires_secs, 120);
+        assert!(!format!("{cfg:?}").contains("n4Ni-HpIS"));
     }
 
     // ==================================================================

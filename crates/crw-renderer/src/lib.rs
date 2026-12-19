@@ -72,6 +72,7 @@ pub mod preference;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 pub mod traits;
+pub mod web_bot_auth;
 
 use crate::breaker::{
     AttemptContext, BreakerOutcome, BreakerRegistry, Permit, ProbeGuard, classify_outcome,
@@ -875,6 +876,10 @@ fn is_origin_fault_for_breaker(e: &CrwError) -> bool {
 /// A shared constant so the producer and that consumer cannot drift.
 pub const JS_ESCALATION_FAILED: &str = "js_escalation_failed:";
 
+/// The 400 a `webBotAuth` request gets when the server has no signing key.
+pub const WEB_BOT_AUTH_NOT_CONFIGURED: &str =
+    "webBotAuth requires a signing key configured on the server (web_bot_auth.private_key)";
+
 /// Soft-block / soft-error status codes where the body often contains real
 /// content despite the status header. Sources:
 ///   - UA/header-based bot filters: 401, 403, 405, 406, 409, 412. 409 is
@@ -1374,8 +1379,17 @@ pub struct FallbackRenderer {
     /// Saved HTTP-fetcher construction inputs so a per-request proxied client
     /// can be built on demand (when `REQUEST_PROXY` is set) without re-picking.
     http_ua: String,
+    /// The configured user agent, before stealth may swap in a pool UA. A
+    /// signed request names one bot; it must not rotate its User-Agent.
+    configured_ua: String,
     http_inject_stealth: bool,
     http_timeout_ms: u64,
+    /// The `webBotAuth` signer and its own direct, manual-redirect HTTP fetcher
+    /// (see [`Self::with_web_bot_auth`]). `None` = no key configured.
+    web_bot_auth: Option<(
+        Arc<web_bot_auth::SignedContext>,
+        Arc<http_only::HttpFetcher>,
+    )>,
     /// Warm per-proxy HTTP fetchers keyed by `ProxyEntry::raw()`, so repeated
     /// requests to the same proxy reuse a connection pool instead of rebuilding
     /// a client each time. Bounded — cleared past a cap to avoid unbounded
@@ -1629,8 +1643,10 @@ impl FallbackRenderer {
                 antibot: config.antibot.clone(),
                 proxy_rotator: None,
                 http_ua: effective_ua.clone(),
+                configured_ua: user_agent.to_string(),
                 http_inject_stealth: inject_headers,
                 http_timeout_ms,
+                web_bot_auth: None,
                 proxy_client_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
                 #[cfg(feature = "cdp")]
                 chrome_pools: Vec::new(),
@@ -1953,8 +1969,10 @@ impl FallbackRenderer {
             antibot: config.antibot.clone(),
             proxy_rotator: None,
             http_ua: effective_ua.clone(),
+            configured_ua: user_agent.to_string(),
             http_inject_stealth: inject_headers,
             http_timeout_ms,
+            web_bot_auth: None,
             proxy_client_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "cdp")]
             chrome_pools,
@@ -1989,6 +2007,104 @@ impl FallbackRenderer {
     ) -> CrwResult<Self> {
         self.proxy_rotator = rotator;
         Ok(self)
+    }
+
+    /// Arm `webBotAuth` signing from `[web_bot_auth]`. No key configured
+    /// leaves it off. A key that does not parse or a bad `signature_agent` is
+    /// a startup error, never a silently unsigned request later.
+    pub fn with_web_bot_auth(
+        mut self,
+        cfg: &crw_core::config::WebBotAuthConfig,
+    ) -> CrwResult<Self> {
+        let Some(signer) =
+            crw_core::web_bot_auth::Signer::from_config(cfg).map_err(CrwError::ConfigError)?
+        else {
+            return Ok(self);
+        };
+        let ctx = Arc::new(web_bot_auth::SignedContext::new(Arc::new(signer)));
+        let http = http_only::HttpFetcher::signed(
+            &self.configured_ua,
+            std::time::Duration::from_millis(self.http_timeout_ms),
+            ctx.clone(),
+        )?;
+        tracing::info!(
+            keyid = ctx.signer().keyid(),
+            signature_agent = ctx.signer().signature_agent(),
+            "webBotAuth signing enabled"
+        );
+        self.web_bot_auth = Some((ctx, Arc::new(http)));
+        Ok(self)
+    }
+
+    /// The `webBotAuth` signer, when a key is configured.
+    pub fn web_bot_auth(&self) -> Option<&Arc<crw_core::web_bot_auth::Signer>> {
+        self.web_bot_auth.as_ref().map(|(ctx, _)| ctx.signer())
+    }
+
+    /// The one fetch a `webBotAuth` scrape makes: the signed HTTP tier only.
+    /// No other tier, no proxy, no escalation, so nothing can carry the
+    /// request unsigned. Same per-host limits, attempt record and render
+    /// decision the HTTP tier gets on the auto path.
+    pub async fn fetch_signed(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        deadline: crw_core::Deadline,
+    ) -> CrwResult<FetchResult> {
+        let Some((_, http)) = &self.web_bot_auth else {
+            return Err(CrwError::InvalidRequest(WEB_BOT_AUTH_NOT_CONFIGURED.into()));
+        };
+        let _host_permit = self.acquire_host_permit(url, deadline).await?;
+        let att_t0 = std::time::Instant::now();
+        let fetched = http.fetch(url, headers, None, deadline).await;
+        att_fetch("http", &fetched, AttemptResult::Accepted, None, att_t0);
+        let mut r = fetched?;
+        stamp_http_decision(&mut r, None);
+        Ok(r)
+    }
+
+    /// The per-eTLD+1 rate-limit and concurrency permit for one fetch, held by
+    /// the caller for the whole fetch. `None` for a URL with no host.
+    async fn acquire_host_permit(
+        &self,
+        url: &str,
+        deadline: crw_core::Deadline,
+    ) -> CrwResult<Option<crw_core::LanePermit>> {
+        let host_key = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(crate::preference::normalize_host));
+        let Some(key) = host_key.as_deref() else {
+            return Ok(None);
+        };
+        let remaining = deadline.remaining();
+        if remaining.is_zero() {
+            return Err(CrwError::Timeout(deadline.requested_ms()));
+        }
+        match tokio::time::timeout(
+            remaining,
+            crate::host_limiter::acquire(
+                key,
+                self.requests_per_second,
+                self.per_host_max_concurrent as usize,
+                self.per_host_interactive_reserve as usize,
+            ),
+        )
+        .await
+        {
+            Ok((permit, sleep)) => {
+                if !sleep.is_zero() {
+                    let budget = deadline.remaining();
+                    if sleep > budget {
+                        return Err(CrwError::Timeout(sleep.as_millis().max(1) as u64));
+                    }
+                    tokio::time::sleep(sleep).await;
+                }
+                // Reserved per-host lane permit (interactive gets a dedicated
+                // slot, batch a bounded one).
+                Ok(Some(permit))
+            }
+            Err(_) => Err(CrwError::Timeout(deadline.requested_ms())),
+        }
     }
 
     /// The HTTP fetcher to use for the current request. When `REQUEST_PROXY` is
@@ -2639,45 +2755,7 @@ impl FallbackRenderer {
         // Per-eTLD+1 rate-limit + concurrency cap. Held across the entire
         // fetch (including any escalation to a JS renderer) so a host that
         // rate-limits HTTP doesn't get hammered by Chrome on retry.
-        let host_key = url::Url::parse(url)
-            .ok()
-            .and_then(|u| u.host_str().map(crate::preference::normalize_host));
-        let _host_permit = if let Some(key) = host_key.as_deref() {
-            let remaining = deadline.remaining();
-            if remaining.is_zero() {
-                return Err(CrwError::Timeout(deadline.requested_ms()));
-            }
-            match tokio::time::timeout(
-                remaining,
-                crate::host_limiter::acquire(
-                    key,
-                    self.requests_per_second,
-                    self.per_host_max_concurrent as usize,
-                    self.per_host_interactive_reserve as usize,
-                ),
-            )
-            .await
-            {
-                Ok((permit, sleep)) => {
-                    if !sleep.is_zero() {
-                        let budget = deadline.remaining();
-                        if sleep > budget {
-                            return Err(CrwError::Timeout(sleep.as_millis().max(1) as u64));
-                        }
-                        tokio::time::sleep(sleep).await;
-                    }
-                    // Reserved per-host lane permit (interactive gets a dedicated
-                    // slot, batch a bounded one). Held for the whole fetch by
-                    // binding it to `_host_permit`.
-                    Some(permit)
-                }
-                Err(_) => {
-                    return Err(CrwError::Timeout(deadline.requested_ms()));
-                }
-            }
-        } else {
-            None
-        };
+        let _host_permit = self.acquire_host_permit(url, deadline).await?;
 
         let mut effective = resolve_render_js(render_js, self.render_js_default);
         // A screenshot is captured via CDP — it can only happen on the JS/CDP

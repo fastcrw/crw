@@ -13,7 +13,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 /// Maximum request body size (1 MB) to prevent memory exhaustion from large payloads.
-const MAX_BODY_SIZE: usize = 1024 * 1024;
+pub(crate) const MAX_BODY_SIZE: usize = 1024 * 1024;
 
 use crate::middleware::auth_middleware;
 use crate::routes::{self, method_not_allowed};
@@ -86,6 +86,12 @@ pub fn create_app(state: AppState) -> Router {
             post(routes::preferences::reset_preferences).fallback(method_not_allowed),
         );
 
+    // Inside the auth layer below (a route layer added later runs first), so an
+    // unauthenticated caller still gets 401 before any body is read.
+    let api_routes = api_routes.route_layer(axum::middleware::from_fn(
+        routes::web_bot_auth::refuse_where_unsupported,
+    ));
+
     let api_routes = if api_keys.is_empty() {
         api_routes.with_state(state.clone())
     } else {
@@ -122,6 +128,11 @@ pub fn create_app(state: AppState) -> Router {
         .route(
             "/ready",
             get(routes::health::ready).fallback(method_not_allowed),
+        )
+        // Public by design, like `/health`: verifiers fetch the key anonymously.
+        .route(
+            crw_core::web_bot_auth::DIRECTORY_PATH,
+            get(routes::web_bot_auth::directory).fallback(method_not_allowed),
         )
         .with_state(state)
         .merge(api_routes)

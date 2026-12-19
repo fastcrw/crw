@@ -547,6 +547,12 @@ console.log(body.data.markdown);</code></pre></div><div class="code-tab-panel" d
 <td><code>false</code> reads the cache but stores nothing</td>
 </tr>
 <tr>
+<td><code>webBotAuth</code></td>
+<td>boolean</td>
+<td><code>false</code></td>
+<td>Self-hosted. Sign the request with the server&#39;s Web Bot Auth key so sites that verify signed bots can identify you. HTTP renderer only, honours robots.txt. See <a href="/scraping">Web Bot Auth</a></td>
+</tr>
+<tr>
 <td><code>country</code></td>
 <td>string</td>
 <td>--</td>
@@ -856,6 +862,40 @@ a discount.</p>
 </ul>
 <p>The errors these cases return are listed under <a href="/error-codes#cloud-only-error-codes">Cloud-only error codes</a>.</p>
 <p>When a <code>standard</code> scrape on the cloud stops at a challenge that <code>auto</code> can get through, its <code>error</code> message ends with a pointer to <code>mode: &quot;auto&quot;</code>, or to the pricing page when your plan does not include it. The rest of the message and <code>errorCode: &quot;anti_bot&quot;</code> stay the same.</p>
+<h2 id="web-bot-auth">Web Bot Auth</h2>
+<p>Use this when a site verifies signed bots and you want it to recognise your crawler instead of treating it as anonymous traffic. With <code>webBotAuth: true</code>, CRW signs the request with <a href="https://www.rfc-editor.org/rfc/rfc9421">HTTP Message Signatures</a> (Ed25519), following the <a href="https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/">Web Bot Auth draft</a>. Verifiers such as Cloudflare check the signature against the public key your server publishes.</p>
+<p>Self-hosted only: signing needs your own key and a domain that publishes it.</p>
+<h3 id="set-it-up">Set it up</h3>
+<ol>
+<li>Generate an Ed25519 key: <code>openssl genpkey -algorithm ed25519 -out crw-signing.pem</code></li>
+<li>Pick the https origin that will publish the key, and point it at your CRW server (or proxy <code>/.well-known/http-message-signatures-directory</code> to it).</li>
+<li>Start the server with both settings:</li>
+</ol>
+<pre data-lang="bash"><code class="language-bash">CRW_WEB_BOT_AUTH__PRIVATE_KEY=&quot;$(cat crw-signing.pem)&quot; \
+CRW_WEB_BOT_AUTH__SIGNATURE_AGENT=https://bot.example.com \
+crw serve</code></pre>
+<ol start="4">
+<li>Check the directory: <code>curl -H &#39;Host: bot.example.com&#39; http://localhost:3000/.well-known/http-message-signatures-directory</code>. It returns the public key as a signed JWKS, without an API key. Any other <code>Host</code> gets 404, and the private key is never served. A reverse proxy in front of CRW must pass the <code>Host</code> header through unchanged.</li>
+<li>Register the directory URL with the verifiers you care about.</li>
+</ol>
+<p>The startup log prints the key&#39;s <code>keyid</code> (its RFC 7638 thumbprint) and the signature agent.</p>
+<h3 id="send-a-signed-scrape">Send a signed scrape</h3>
+<pre data-lang="bash"><code class="language-bash">curl -X POST http://localhost:3000/v1/scrape \
+  -H 'Content-Type: application/json' \
+  -d '{&quot;url&quot;: &quot;https://http-message-signatures-example.research.cloudflare.com&quot;, &quot;webBotAuth&quot;: true, &quot;onlyMainContent&quot;: false}'</code></pre>
+<p>That page is a public test verifier. With the RFC 9421 test key configured (<code>CRW_WEB_BOT_AUTH__SIGNATURE_AGENT=https://http-message-signatures-example.research.cloudflare.com</code>), the signed markdown carries &quot;You successfully authenticated as owning the test public key&quot;; without <code>webBotAuth</code> it reads &quot;Your browser does not support HTTP Message Signatures&quot;. The verdict sits outside the main content, hence <code>onlyMainContent: false</code>. A verifier that does not know your key answers 401 (for example <code>https://crawltest.com/cdn-cgi/web-bot-auth</code>: &quot;unknown public key&quot;), and 400 to an unsigned request.</p>
+<p>Each request carries <code>Signature-Agent</code>, <code>Signature-Input</code> (covering <code>@authority</code> and <code>signature-agent</code>, with a fresh nonce, <code>created</code>, <code>expires</code> and <code>tag=&quot;web-bot-auth&quot;</code>) and <code>Signature</code>. <code>webBotAuth</code> works on <code>/v1/scrape</code>, <code>/v1/batch/scrape</code> and the <code>/firecrawl/v1</code> and <code>/firecrawl/v2</code> scrape and batch routes. Any other endpoint (crawl, map, search, extract, enrich, MCP and the rest) refuses it with a 400, top level or in <code>scrapeOptions</code>, in either spelling. The legacy root <code>/v2</code> alias ignores it.</p>
+<h3 id="what-changes-when-a-request-is-signed">What changes when a request is signed</h3>
+<ul>
+<li><strong>HTTP renderer only.</strong> A signed request never escalates to a browser. A <code>renderer</code> other than <code>auto</code> (omitting it is fine), <code>renderJs: true</code>, a <code>waitFor</code> above 0, non-empty <code>actions</code>, and the <code>screenshot</code> and <code>network</code> formats are a 400.</li>
+<li><strong>Your own egress.</strong> <code>proxy</code>, <code>proxyList</code>, <code>proxyRotation</code>, <code>country</code> and <code>stealth: true</code> are a 400 (<code>stealth: false</code> is fine), and a configured server proxy is not used: the signature vouches for your server, so the request leaves from it, with the configured user agent (stealth never rotates it).</li>
+<li><strong>No credentials.</strong> The <code>Authorization</code>, <code>Cookie</code>, <code>Proxy-Authorization</code>, <code>Host</code> and <code>User-Agent</code> headers, the three signature headers, and a username or password in the URL are a 400. Credentials are also dropped on any redirect to another origin.</li>
+<li><strong>robots.txt is honoured.</strong> CRW reads the target origin&#39;s robots.txt (product token <code>crw</code>, RFC 9309) before the page and before every redirect hop, and refuses a disallowed URL with 403 <code>robots_disallowed</code>. A missing robots.txt (4xx) allows everything, and so does a robots.txt behind more than 5 redirects; any other answer (5xx, a timeout, no connection, a redirect with no usable <code>Location</code>, a 304) disallows everything. Paths are compared after percent-encoding normalisation, so <code>/%70rivate</code> and <code>/private</code> are the same path. That normalisation can change which rule is longest: with <code>Disallow: /private</code> and <code>Allow: /%70rivate/public</code>, <code>/private/public</code> is allowed, because the Allow rule is the longer match once both are normalised.</li>
+<li><strong>Redirects are re-signed.</strong> CRW follows up to 10 redirects itself, signs each hop for its own host, and applies the same address checks as an unsigned scrape.</li>
+<li><strong>No page cache.</strong> A signed scrape neither reads nor fills the cache.</li>
+</ul>
+<p>An unsigned request is unchanged by any of this, even on a server with a key configured.</p>
+<p>Crawl reads robots.txt with the same RFC 9309 parser: percent-encoding normalisation, longest match with anchored wildcards, whitespace before the colon, CR line ends and a leading byte order mark. An unknown record such as <code>Crawl-delay</code> no longer splits the <code>User-agent</code> lines around it into two groups, and a <code>$</code> that is not at the end of a rule is a literal character that counts toward the rule&#39;s length. In rare edge cases that changes which URLs a crawl skips.</p>
 <h2 id="common-production-patterns">Common production patterns</h2>
 <ul>
 <li>Start with <code>markdown</code>, then add <code>links</code> or <code>json</code> only when downstream logic needs them.</li>

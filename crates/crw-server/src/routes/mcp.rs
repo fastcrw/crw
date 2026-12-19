@@ -49,6 +49,7 @@ pub async fn validate_url(url: &str) -> Result<(), String> {
 /// result value. Extract lifecycle responses carry `success` on the shared `/v1`
 /// struct itself, so no per-tool envelope patching happens here.
 pub async fn call_tool(state: &AppState, tool_name: &str, args: Value) -> Result<Value, String> {
+    crw_core::mcp::refuse_web_bot_auth(&args)?;
     let mut result = call_tool_inner(state, tool_name, args).await?;
     // Self-hosted operators can suppress the SaaS credit-billing fields
     // (`creditCost` / `creditsUsed`) — dead weight in the model's context when

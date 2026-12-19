@@ -118,7 +118,19 @@ pub async fn scrape_url(
     // renderer stack via task-locals. `REQUEST_COUNTRY` drives DataImpulse
     // credential country; `REQUEST_PROXY` carries the resolved proxy (BYOP >
     // config) so BOTH the HTTP and JS/CDP paths egress through the same entry.
-    let resolved_proxy = resolve_request_proxy(req, renderer)?;
+    //
+    // A `webBotAuth` scrape is refused up front when it cannot be signed, and
+    // egresses direct: no config pool, and a caller proxy is refused by the
+    // template check, so nothing is resolved for it.
+    if req.web_bot_auth {
+        validate_scrape_template(req)?;
+        check_web_bot_auth_key(req, renderer)?;
+    }
+    let resolved_proxy = if req.web_bot_auth {
+        None
+    } else {
+        resolve_request_proxy(req, renderer)?
+    };
     if let Some(entry) = resolved_proxy.as_deref().filter(|e| e.is_caller_supplied()) {
         check_caller_proxy(entry).await?;
     }
@@ -245,6 +257,9 @@ pub async fn scrape_url(
 /// per URL labelled as a block.
 pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
     let actions = crw_core::actions::parse_actions(req.actions.as_ref(), req.wait_for)?;
+    if req.web_bot_auth {
+        validate_web_bot_auth(req, !actions.is_empty())?;
+    }
     if !actions.is_empty() {
         // Actions run on a live Chrome page; a request that rules one out is
         // contradictory. Same rule as `renderJs:false` + screenshot below.
@@ -312,6 +327,106 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
                     .into(),
             ));
         }
+    }
+    Ok(())
+}
+
+/// A `webBotAuth` request on a server with no signing key is a 400, never an
+/// unsigned scrape. Shared by the single scrape and the batch routes, which
+/// check it before a job exists.
+pub fn check_web_bot_auth_key(req: &ScrapeRequest, renderer: &FallbackRenderer) -> CrwResult<()> {
+    if req.web_bot_auth && renderer.web_bot_auth().is_none() {
+        return Err(crw_core::error::CrwError::InvalidRequest(
+            crw_renderer::WEB_BOT_AUTH_NOT_CONFIGURED.into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Caller headers a signed request refuses: credentials (a signed identity
+/// must not carry a session, and with these gone a redirect needs no header
+/// stripping), `Host` (the signature covers the real authority), `User-Agent`
+/// (the configured one names the signing bot), and the signature headers.
+const WEB_BOT_AUTH_REFUSED_HEADERS: &[&str] = &[
+    "authorization",
+    "user-agent",
+    "cookie",
+    "proxy-authorization",
+    "host",
+    "signature",
+    "signature-input",
+    "signature-agent",
+];
+
+/// A signed request carries no credentials (see the header list below), and
+/// reqwest would send URL userinfo as an `Authorization` header. Batch routes
+/// call this per URL, since their template carries no URL of its own.
+pub fn check_signed_url(req: &ScrapeRequest, url: &str) -> CrwResult<()> {
+    if req.web_bot_auth
+        && url::Url::parse(url).is_ok_and(|u| !u.username().is_empty() || u.password().is_some())
+    {
+        return Err(crw_core::error::CrwError::InvalidRequest(
+            "webBotAuth cannot be combined with credentials in the URL".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What a `webBotAuth` scrape refuses. Signing covers the HTTP tier only, so
+/// anything that needs a browser is refused rather than run unsigned, and so
+/// is anything that changes the egress the signature vouches for.
+fn validate_web_bot_auth(req: &ScrapeRequest, has_actions: bool) -> CrwResult<()> {
+    let refuse = |what: &str| {
+        Err(crw_core::error::CrwError::InvalidRequest(format!(
+            "webBotAuth currently supports the HTTP renderer only; {what}"
+        )))
+    };
+    let conflict = |field: &str| {
+        Err(crw_core::error::CrwError::InvalidRequest(format!(
+            "webBotAuth cannot be combined with {field}"
+        )))
+    };
+    if req.renderer.and_then(|r| r.pinned_name()).is_some() {
+        return refuse("omit renderer");
+    }
+    if req.render_js == Some(true) {
+        return refuse("remove renderJs:true");
+    }
+    if has_actions {
+        return refuse("remove actions");
+    }
+    if req.formats.contains(&OutputFormat::Screenshot) {
+        return refuse("remove the screenshot format");
+    }
+    if req.formats.contains(&OutputFormat::Network) {
+        return refuse("remove the network format");
+    }
+    // `waitFor: 0` asks for no wait, which the HTTP tier honours anyway.
+    if req.wait_for.is_some_and(|ms| ms > 0) {
+        return refuse("remove waitFor");
+    }
+    check_signed_url(req, &req.url)?;
+    if req.proxy.is_some() {
+        return conflict("proxy");
+    }
+    if !req.proxy_list.is_empty() {
+        return conflict("proxyList");
+    }
+    if req.proxy_rotation.is_some() {
+        return conflict("proxyRotation");
+    }
+    if req.country.is_some() {
+        return conflict("country");
+    }
+    if req.stealth == Some(true) {
+        return conflict("stealth");
+    }
+    if let Some(name) = req.headers.keys().find(|k| {
+        WEB_BOT_AUTH_REFUSED_HEADERS
+            .iter()
+            .any(|refused| k.trim().eq_ignore_ascii_case(refused))
+    }) {
+        return conflict(&format!("the {name} header"));
     }
     Ok(())
 }
@@ -541,7 +656,10 @@ async fn scrape_url_inner(
         && req.headers.is_empty()
         // The stealth-override arm draws a fresh random user agent per request
         // (below), so its fetch is not reproducible from the request alone.
-        && !needs_temp_fetcher;
+        && !needs_temp_fetcher
+        // A signed fetch checks robots.txt on the way; a cached page did not,
+        // and an unsigned one must not be served what a signed one fetched.
+        && !req.web_bot_auth;
     // A fetch that escalated to a browser holds a rendered DOM, which is not
     // what a caller reading the HTTP source would have got. Requests that can
     // escalate and requests that cannot therefore keep separate entries. This
@@ -598,7 +716,13 @@ async fn scrape_url_inner(
     let mut fetch_result = match cache_hit {
         Some(hit) => hit,
         None => {
-            if needs_temp_fetcher {
+            if req.web_bot_auth {
+                // Ahead of the temp-fetcher arm, so no stealth fetcher can
+                // carry a signed request.
+                renderer
+                    .fetch_signed(&req.url, &req.headers, deadline)
+                    .await?
+            } else if needs_temp_fetcher {
                 // Rotate UA from built-in pool when stealth is active, so the request
                 // looks like a real browser even for per-request stealth overrides.
                 let effective_ua = if inject_stealth {
@@ -904,6 +1028,9 @@ async fn scrape_url_inner(
         let should_escalate_status = (200..300).contains(&fetch_result.status_code);
         let escalation_eligible = effective_render_js != Some(false)
         && !needs_temp_fetcher
+        // A signed scrape is the HTTP tier only: a browser render would go
+        // out unsigned.
+        && !req.web_bot_auth
         && !renderer.js_renderer_names().is_empty()
         && req.formats.contains(&OutputFormat::Markdown)
         // Never JS-render a PDF: even when parsing is disabled (`parsers: []`)
@@ -5925,5 +6052,64 @@ limited to access to our extensive developer APIs.</p>
         };
         let resolved = resolve_request_proxy(&req, &renderer).unwrap();
         assert!(resolved.is_some());
+    }
+
+    #[test]
+    fn webbotauth_refuses_a_pinned_browser_and_leaves_auto_alone() {
+        let signed = |renderer| ScrapeRequest {
+            url: "https://example.com".into(),
+            web_bot_auth: true,
+            renderer: Some(renderer),
+            ..Default::default()
+        };
+        let err = validate_scrape_template(&signed(RequestedRenderer::Chrome)).unwrap_err();
+        assert!(err.to_string().contains("omit renderer"), "{err}");
+        assert!(validate_scrape_template(&signed(RequestedRenderer::Auto)).is_ok());
+    }
+
+    #[test]
+    fn webbotauth_accepts_empty_actions_and_a_zero_wait_and_refuses_url_credentials() {
+        let signed = |f: fn(&mut ScrapeRequest)| {
+            let mut req = ScrapeRequest {
+                url: "https://example.com/".into(),
+                web_bot_auth: true,
+                ..Default::default()
+            };
+            f(&mut req);
+            validate_scrape_template(&req)
+        };
+        assert!(signed(|r| r.actions = Some(serde_json::json!([]))).is_ok());
+        assert!(signed(|r| r.wait_for = Some(0)).is_ok());
+        let err = signed(|r| r.wait_for = Some(10)).unwrap_err();
+        assert!(err.to_string().contains("remove waitFor"), "{err}");
+        for name in ["User-Agent", "user-agent", "USER-AGENT"] {
+            let mut req = ScrapeRequest {
+                url: "https://example.com/".into(),
+                web_bot_auth: true,
+                ..Default::default()
+            };
+            req.headers.insert(name.into(), "other-bot/1".into());
+            let err = validate_scrape_template(&req).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!("the {name} header")),
+                "{err}"
+            );
+        }
+        for url in [
+            "https://user@example.com/",
+            "https://user:pass@example.com/",
+            "https://:pass@example.com/",
+        ] {
+            let req = ScrapeRequest {
+                url: url.into(),
+                web_bot_auth: true,
+                ..Default::default()
+            };
+            let err = validate_scrape_template(&req).unwrap_err();
+            assert!(
+                err.to_string().contains("credentials in the URL"),
+                "{url}: {err}"
+            );
+        }
     }
 }

@@ -47,6 +47,8 @@ futures = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+# Verifies the signed key directory in tests/web_bot_auth.rs.
+ring = { workspace = true }
 axum-test = { workspace = true }
 wiremock = { workspace = true }
 serde_json = { workspace = true }
