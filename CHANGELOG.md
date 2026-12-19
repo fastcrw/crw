@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.60.0](https://github.com/fastcrw/crw/compare/v0.59.0...v0.60.0) (2026-12-19)
+
+
+### Features
+
+* sign HTTP scrapes with Web Bot Auth ([53ce73c](https://github.com/fastcrw/crw/commit/53ce73c23ed3caf1d23eaddce953e58a2a0bb918))
+
 ## [0.59.0](https://github.com/fastcrw/crw/compare/v0.58.0...v0.59.0) (2026-12-18)
 
 
