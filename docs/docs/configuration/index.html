@@ -465,6 +465,14 @@ timeout_ms = 60000           # LLM budget for one JSON extraction; basis mode ge
 # default_max_length = 15000   # cap per content field when a call has no maxLength; 0 = whole pages
 # hide_extract_without_llm = false   # hide the extract tools while no [extraction.llm] is set
 
+# Web Bot Auth: signs `webBotAuth: true` scrapes (RFC 9421, Ed25519) and serves
+# the public key at /.well-known/http-message-signatures-directory.
+# Empty private_key = off (the default); a request with webBotAuth then gets a 400.
+# [web_bot_auth]
+# private_key = &quot;&quot;          # PKCS#8 PEM, or a base64url 32-byte Ed25519 seed. Prefer the env var.
+# signature_agent = &quot;&quot;      # https URL that serves your key directory, sent as Signature-Agent (no username or password)
+# expires_secs = 60         # signature lifetime, 1 to 86400
+
 [auth]
 # api_keys = [&quot;crw_live_key-1234&quot;]</code></pre>
 <h3 id="llm-behind-a-reverse-proxy">LLM behind a reverse proxy</h3>
@@ -637,6 +645,18 @@ CRW_CONFIG=config.stealth crw-server</code></pre>
 <tr>
 <td><code>mcp.hide_extract_without_llm</code></td>
 <td><code>CRW_MCP__HIDE_EXTRACT_WITHOUT_LLM</code></td>
+</tr>
+<tr>
+<td><code>web_bot_auth.private_key</code></td>
+<td><code>CRW_WEB_BOT_AUTH__PRIVATE_KEY</code></td>
+</tr>
+<tr>
+<td><code>web_bot_auth.signature_agent</code></td>
+<td><code>CRW_WEB_BOT_AUTH__SIGNATURE_AGENT</code></td>
+</tr>
+<tr>
+<td><code>web_bot_auth.expires_secs</code></td>
+<td><code>CRW_WEB_BOT_AUTH__EXPIRES_SECS</code></td>
 </tr>
 <tr>
 <td><em>(boot guard)</em></td>

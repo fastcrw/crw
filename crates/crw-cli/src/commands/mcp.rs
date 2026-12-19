@@ -65,6 +65,9 @@ enum Backend {
 
 impl Backend {
     async fn call_tool(&self, tool_name: &str, args: Value) -> Result<Value, String> {
+        // Before any backend is picked, as in `crw-mcp`: signing is not offered
+        // over MCP, so no tool may run unsigned while asked to sign.
+        crw_core::mcp::refuse_web_bot_auth(&args)?;
         match self {
             Backend::Proxy { data, .. } if crw_core::connectors::is_data_tool(tool_name) => {
                 crw_core::connectors::call_data_tool(tool_name, args, data).await
@@ -515,6 +518,7 @@ pub async fn run(args: McpArgs) -> Result<(), CmdError> {
                     document: Default::default(),
                     client: Default::default(),
                     mcp: Default::default(),
+                    web_bot_auth: Default::default(),
                 }
             });
             // The CLI flag forces the config knob on for this process.
@@ -674,5 +678,43 @@ fn resolve_client_credentials(
     match cfg {
         Some(cfg) => (cfg.client.api_url, cli_key.or(cfg.client.api_key), mcp),
         None => (None, cli_key, mcp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The proxy backend refuses `webBotAuth` on every tool before it sends
+    /// anything: the remote here is a closed port, so a forwarded call would
+    /// come back as a connection error instead of the refusal.
+    #[tokio::test]
+    async fn proxy_mode_refuses_webbotauth_without_forwarding() {
+        let base_url = "http://127.0.0.1:1".to_string();
+        let backend = Backend::Proxy {
+            client: reqwest::Client::new(),
+            base_url: base_url.clone(),
+            api_key: None,
+            hide_credits: false,
+            default_max_length: crw_core::mcp::DEFAULT_MAX_LENGTH,
+            data: Box::new(crw_core::connectors::DataToolContext::new(
+                base_url, None, false,
+            )),
+        };
+        for tool in [
+            "crw_scrape",
+            "crw_crawl",
+            "crw_search",
+            "crw_map",
+            "crw_find_data",
+        ] {
+            for args in [
+                json!({"url": "https://example.com/", "webBotAuth": true}),
+                json!({"url": "https://example.com/", "scrapeOptions": {"web_bot_auth": true}}),
+            ] {
+                let err = backend.call_tool(tool, args).await.expect_err("refused");
+                assert!(err.contains("not supported on MCP yet"), "{tool}: {err}");
+            }
+        }
     }
 }

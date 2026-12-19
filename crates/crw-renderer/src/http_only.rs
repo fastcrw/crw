@@ -263,18 +263,27 @@ fn dead_redirect_reason(e: &reqwest::Error) -> Option<&'static str> {
     }
     let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
     while let Some(s) = src {
-        let text = s.to_string();
-        if text.contains("DNS resolution") {
-            return Some("it redirects to a host name that does not resolve");
-        }
-        if text.contains("Only http/https URLs are allowed") {
-            return Some("it redirects to a non-HTTP URL");
-        }
-        // The loop cap of `safe_redirect_policy` (reqwest's own limit reads the same).
-        if text.contains("too many redirects") {
-            return Some(REDIRECT_LOOP);
+        if let Some(reason) = dead_redirect_text(&s.to_string()) {
+            return Some(reason);
         }
         src = std::error::Error::source(s);
+    }
+    None
+}
+
+/// [`dead_redirect_reason`] for one error message. Shared with the signed
+/// path's own redirect loop (`web_bot_auth::send_following`), which sees the
+/// redirect check's error directly rather than inside a reqwest error.
+pub(crate) fn dead_redirect_text(text: &str) -> Option<&'static str> {
+    if text.contains("DNS resolution") {
+        return Some("it redirects to a host name that does not resolve");
+    }
+    if text.contains("Only http/https URLs are allowed") {
+        return Some("it redirects to a non-HTTP URL");
+    }
+    // The loop cap of `safe_redirect_policy` (reqwest's own limit reads the same).
+    if text.contains("too many redirects") {
+        return Some(REDIRECT_LOOP);
     }
     None
 }
@@ -409,7 +418,7 @@ fn ratelimit_proxy_url() -> Option<String> {
 /// certificate verification failure — the ONLY error class the relaxed-TLS
 /// fallback should react to. Detected by message (rustls/openssl surface these
 /// as opaque connect errors, so there is no typed predicate to match on).
-fn is_cert_error(e: &reqwest::Error) -> bool {
+pub(crate) fn is_cert_error(e: &reqwest::Error) -> bool {
     // Start at the source: the reqwest error's own Display is the kind string
     // plus the request URL, so matching it could only ever false-positive on a
     // target path that happens to mention certificates.
@@ -453,7 +462,7 @@ fn build_client(
     request_timeout: std::time::Duration,
     relaxed_tls: bool,
 ) -> CrwResult<reqwest::Client> {
-    build_client_for(user_agent, proxy, true, request_timeout, relaxed_tls)
+    build_client_for(user_agent, proxy, true, request_timeout, relaxed_tls, false)
 }
 
 /// [`build_client`] with the proxy's provenance. `trusted_proxy` = the proxy is
@@ -466,16 +475,26 @@ fn build_client_for(
     trusted_proxy: bool,
     request_timeout: std::time::Duration,
     relaxed_tls: bool,
+    signed: bool,
 ) -> CrwResult<reqwest::Client> {
     let exempt = if trusted_proxy { proxy } else { None };
     let mut builder = reqwest::Client::builder()
         .user_agent(user_agent)
         .connect_timeout(HTTP_CONNECT_TIMEOUT)
         .timeout(request_timeout)
-        .redirect(crw_core::url_safety::safe_redirect_policy())
         .dns_resolver(std::sync::Arc::new(
             crw_core::url_safety::SsrfResolver::new(exempt),
         ));
+    // `signed`: the `webBotAuth` client. Never a proxy (not even
+    // `HTTPS_PROXY`), and no automatic redirects, since
+    // `web_bot_auth::send_following` follows them, re-signing each hop.
+    builder = if signed {
+        builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.redirect(crw_core::url_safety::safe_redirect_policy())
+    };
 
     // Relaxed client used ONLY as a cert-error fallback (see `is_cert_error`):
     // disable cert + hostname verification so a broken chain / expired / self-
@@ -531,6 +550,10 @@ pub struct HttpFetcher {
     /// The total timeout the clients were built with (the tier budget). Kept so a
     /// PDF fetch can lift it per request, see `fetch`.
     request_timeout: std::time::Duration,
+    /// Set only on the fetcher built by [`Self::signed`]: every send goes
+    /// through `web_bot_auth::send_following`, which signs each hop and checks
+    /// it against robots.txt. `None` leaves every send exactly as before.
+    web_bot_auth: Option<std::sync::Arc<crate::web_bot_auth::SignedContext>>,
 }
 
 impl HttpFetcher {
@@ -586,7 +609,35 @@ impl HttpFetcher {
             has_static_proxy: proxy.is_some() || env_proxy_configured(),
             inject_stealth_headers,
             request_timeout,
+            web_bot_auth: None,
         }
+    }
+
+    /// The fetcher behind `webBotAuth`: direct egress only (`.no_proxy()`,
+    /// so neither the config pool nor `HTTPS_PROXY` carries it, and no
+    /// fallback proxy client), redirects followed by hand so each hop is
+    /// re-signed, no stealth headers. `has_static_proxy` is set so the egress
+    /// memory never latches a host from signed traffic.
+    pub fn signed(
+        user_agent: &str,
+        request_timeout: std::time::Duration,
+        ctx: std::sync::Arc<crate::web_bot_auth::SignedContext>,
+    ) -> CrwResult<Self> {
+        let client = build_client_for(user_agent, None, true, request_timeout, false, true)?;
+        let relaxed_client = if tls_relaxed_fallback_enabled() {
+            build_client_for(user_agent, None, true, request_timeout, true, true).ok()
+        } else {
+            None
+        };
+        Ok(Self {
+            client,
+            relaxed_client,
+            ratelimit_proxy_client: None,
+            has_static_proxy: true,
+            inject_stealth_headers: false,
+            request_timeout,
+            web_bot_auth: Some(ctx),
+        })
     }
 
     /// Build a fetcher bound to a specific proxy. **Fail-closed**: a bad proxy
@@ -608,6 +659,7 @@ impl HttpFetcher {
             trusted_proxy,
             request_timeout,
             false,
+            false,
         )?;
         let relaxed_client = if tls_relaxed_fallback_enabled() {
             build_client_for(
@@ -616,6 +668,7 @@ impl HttpFetcher {
                 trusted_proxy,
                 request_timeout,
                 true,
+                false,
             )
             .ok()
         } else {
@@ -631,7 +684,28 @@ impl HttpFetcher {
             has_static_proxy: true,
             inject_stealth_headers,
             request_timeout,
+            web_bot_auth: None,
         })
+    }
+}
+
+/// A signed send's outcome in the shape the fetch loop matches on. A policy
+/// refusal (robots.txt, the SSRF policy, a dead redirect, a redirect loop)
+/// ends the fetch here; a transport error goes on to the loop's retry arms.
+fn signed_outcome(
+    r: Result<reqwest::Response, crate::web_bot_auth::SendError>,
+    url: &str,
+) -> CrwResult<Result<reqwest::Result<reqwest::Response>, tokio::time::error::Elapsed>> {
+    use crate::web_bot_auth::SendError;
+    match r {
+        Ok(resp) => Ok(Ok(Ok(resp))),
+        Err(SendError::Http(e)) => Ok(Ok(Err(e))),
+        Err(SendError::HeaderTimeout(elapsed)) => Ok(Err(elapsed)),
+        Err(SendError::Policy(e)) => Err(e),
+        Err(SendError::TooManyRedirects) => Err(CrwError::TargetUnreachable(format!(
+            "Could not reach {}: {REDIRECT_LOOP}",
+            url_for_error(url)
+        ))),
     }
 }
 
@@ -653,8 +727,9 @@ impl PageFetcher for HttpFetcher {
         let start = Instant::now();
         // Whether the body gets this attempt's whole budget instead of the tier
         // timeout. Known up front for a `.pdf` path; set on the way for a PDF
-        // behind any other URL, once its headers say what it is.
-        let mut lift_body_budget = crate::url_path_is_pdf(url);
+        // behind any other URL, once its headers say what it is. Always for a
+        // signed fetch, which never asks a second time once headers arrived.
+        let mut lift_body_budget = crate::url_path_is_pdf(url) || self.web_bot_auth.is_some();
 
         // Build a fresh, fully-decorated request for each attempt. Closure
         // captures `self`, `url`, and `headers`; called once per attempt so
@@ -859,8 +934,12 @@ impl PageFetcher for HttpFetcher {
             // own reserves and pays per byte. Needs a tier timeout above the
             // connect timeout, so a request still pending at the mark is past
             // DNS, TCP and TLS and waiting on the origin.
+            // Never for a signed fetch: each hop's robots.txt check sits inside
+            // the leg, so a slow robots.txt on any hop could let both legs send
+            // the page. A signed fetch sends each hop once, inside the tier timeout.
             let retry_at = self.request_timeout + HTTP_RETRY_BACKOFF;
             let race = attempt == 0
+                && self.web_bot_auth.is_none()
                 && !use_proxy
                 && !use_relaxed
                 && self.request_timeout > HTTP_CONNECT_TIMEOUT
@@ -904,6 +983,20 @@ impl PageFetcher for HttpFetcher {
                     _ => {}
                 }
                 raced.map(|(r, _)| r)
+            } else if let Some(ctx) = self.web_bot_auth.as_deref() {
+                // The header budget bounds each hop's page send, not its
+                // robots.txt check; the deadline bounds the whole walk.
+                let sent = crate::web_bot_auth::send_following(
+                    active_client,
+                    self.relaxed_client.as_ref(),
+                    req,
+                    ctx,
+                    header_budget,
+                );
+                match tokio::time::timeout(remaining, sent).await {
+                    Ok(r) => signed_outcome(r, url)?,
+                    Err(elapsed) => Err(elapsed),
+                }
             } else {
                 tokio::time::timeout(header_budget, req.send()).await
             };
@@ -2043,6 +2136,7 @@ mod tests {
                 .unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
 
@@ -2074,6 +2168,7 @@ mod tests {
             ratelimit_proxy_client: None,
             has_static_proxy: false,
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let err = fetcher
@@ -2137,6 +2232,7 @@ mod tests {
             ratelimit_proxy_client: None,
             has_static_proxy: false,
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let _ = fetcher
@@ -2182,6 +2278,7 @@ mod tests {
                 .unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let err = fetcher
@@ -2238,6 +2335,7 @@ mod tests {
                 .unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         // origin: 192.0.2.1 is RFC 5737 TEST-NET-1, never routed, so the SYN is
@@ -2291,6 +2389,7 @@ mod tests {
                 .unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let err = fetcher
@@ -2341,6 +2440,7 @@ mod tests {
                 .unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let err = fetcher
@@ -4623,6 +4723,7 @@ mod tests {
                 build_client("ua", Some(&proxy), std::time::Duration::from_secs(5), false).unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let res = fetcher
@@ -4690,6 +4791,7 @@ mod tests {
                 build_client("ua", Some(&proxy), std::time::Duration::from_secs(5), false).unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let target = format!("{origin}p/s3cret-seg?token=t0k3n#frag-9");
@@ -4804,6 +4906,7 @@ mod tests {
                 build_client("ua", Some(&proxy), std::time::Duration::from_secs(5), false).unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let res = fetcher
@@ -4858,6 +4961,7 @@ mod tests {
                 .unwrap(),
             ),
             inject_stealth_headers: false,
+            web_bot_auth: None,
             request_timeout: HTTP_REQUEST_TIMEOUT,
         };
         let err = fetcher

@@ -893,6 +893,7 @@ fn build_request(
         max_age: Some(0),
         cache_scope: None,
         store_in_cache: None,
+        web_bot_auth: false,
     }
 }
 

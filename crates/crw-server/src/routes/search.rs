@@ -1650,6 +1650,7 @@ async fn enrich_with_scrape(
                 store_in_cache: Some(false),
                 cache_scope: None,
                 network_urls: Vec::new(),
+                web_bot_auth: false,
             };
             let deadline = Deadline::from_request_ms(deadline_ms);
             let result = scrape_url(

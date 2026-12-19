@@ -362,6 +362,10 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>Invalid or missing API key</td>
 </tr>
 <tr>
+<td>403</td>
+<td>A <code>webBotAuth</code> scrape the target&#39;s robots.txt disallows (<code>errorCode: &quot;robots_disallowed&quot;</code>)</td>
+</tr>
+<tr>
 <td>404</td>
 <td>Endpoint not found</td>
 </tr>
@@ -428,6 +432,11 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td><code>action_failed</code></td>
 <td>A browser action could not be carried out: its element never appeared, or the page threw. The message names the step</td>
 <td>Fix the selector, mark the step <code>optional: true</code>, or add a <code>wait</code> before it. Not billed</td>
+</tr>
+<tr>
+<td><code>robots_disallowed</code></td>
+<td>A <code>webBotAuth</code> scrape hit a URL (or a redirect hop) the site&#39;s robots.txt disallows for <code>crw</code>, or the robots.txt could not be read (5xx, timeout), which RFC 9309 treats as a full disallow</td>
+<td>Do not retry the same URL; scrape an allowed URL, or send the request without <code>webBotAuth</code>. See <a href="/scraping">Web Bot Auth</a></td>
 </tr>
 <tr>
 <td>HTTP <code>402</code></td>

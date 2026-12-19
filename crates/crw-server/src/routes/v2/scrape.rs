@@ -99,6 +99,67 @@ pub struct V2ScrapeRequest {
     /// there.
     #[serde(default)]
     pub actions: Option<serde_json::Value>,
+    /// Firecrawl's `webBotAuth`. Read on `/firecrawl/v2` only, where it must be
+    /// a JSON boolean (see [`firecrawl_web_bot_auth`]); the root `/v2` alias
+    /// ignores it whatever it holds. Kept raw, with presence, so an explicit
+    /// `null` is told apart from an absent field.
+    #[serde(default, deserialize_with = "present_value")]
+    pub web_bot_auth: Option<serde_json::Value>,
+}
+
+/// `Some(value)` whenever the field is present, `null` included; serde's
+/// default leaves an absent field `None`.
+pub(crate) fn present_value<'de, D>(d: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(d).map(Some)
+}
+
+/// The `webBotAuth` a Firecrawl-surface body asks for, refusing what signing
+/// cannot honour before the v2 conversion drops it: a non-boolean value, the
+/// `stealth` and `enhanced` proxy modes, and `actions`. Root `/v2` is frozen
+/// and always answers `false`. The engine template check refuses the rest.
+pub(crate) fn firecrawl_web_bot_auth(
+    v2: &V2ScrapeRequest,
+    matched: &str,
+) -> Result<bool, CrwError> {
+    if !is_firecrawl_surface(matched) {
+        return Ok(false);
+    }
+    let on = strict_web_bot_auth(v2.web_bot_auth.as_ref())?;
+    if on {
+        let mode = v2.proxy.trim().to_ascii_lowercase();
+        if mode == "stealth" || mode == "enhanced" {
+            return Err(CrwError::InvalidRequest(format!(
+                "webBotAuth cannot be combined with proxy \"{mode}\""
+            )));
+        }
+        // `actions: []` (or `null`) asks for nothing a browser would do.
+        let has_actions = match &v2.actions {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Array(steps)) => !steps.is_empty(),
+            Some(_) => true,
+        };
+        if has_actions {
+            return Err(CrwError::InvalidRequest(
+                "webBotAuth currently supports the HTTP renderer only; remove actions".into(),
+            ));
+        }
+    }
+    Ok(on)
+}
+
+/// A present `webBotAuth` must be a JSON boolean; `null`, `1` or `"yes"` is a
+/// 400, never a silently unsigned request.
+pub(crate) fn strict_web_bot_auth(raw: Option<&serde_json::Value>) -> Result<bool, CrwError> {
+    match raw {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(CrwError::InvalidRequest(
+            "webBotAuth must be a boolean".into(),
+        )),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -292,7 +353,7 @@ where
 
 /// Whether a matched route is on the `/firecrawl` drop-in surface rather than
 /// the root `/v2` alias.
-fn is_firecrawl_surface(matched: &str) -> bool {
+pub(crate) fn is_firecrawl_surface(matched: &str) -> bool {
     matched.starts_with("/firecrawl/")
 }
 
@@ -377,6 +438,7 @@ pub async fn scrape(
     body: Result<Json<V2ScrapeRequest>, JsonRejection>,
 ) -> Result<Json<V2ScrapeResponse>, V2Error> {
     let Json(mut v2) = body.map_err(AppError::from)?;
+    let web_bot_auth = firecrawl_web_bot_auth(&v2, matched.as_str())?;
     // The same handler serves `/firecrawl/v2/scrape` and the root `/v2/scrape`
     // alias (`app.rs` nests one router under both). Only the Firecrawl surface
     // runs `actions`; the alias's shape is frozen, so there they stay ignored.
@@ -393,6 +455,7 @@ pub async fn scrape(
 
     let (mut req, decomposed, tier) = to_internal(v2)?;
     req.actions = actions;
+    req.web_bot_auth = web_bot_auth;
     validate_renderer_pin(req.renderer, req.render_js, &state)?;
 
     let llm_config = state.config.extraction.llm.as_ref();

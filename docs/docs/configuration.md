@@ -141,6 +141,14 @@ timeout_ms = 60000           # LLM budget for one JSON extraction; basis mode ge
 # default_max_length = 15000   # cap per content field when a call has no maxLength; 0 = whole pages
 # hide_extract_without_llm = false   # hide the extract tools while no [extraction.llm] is set
 
+# Web Bot Auth: signs `webBotAuth: true` scrapes (RFC 9421, Ed25519) and serves
+# the public key at /.well-known/http-message-signatures-directory.
+# Empty private_key = off (the default); a request with webBotAuth then gets a 400.
+# [web_bot_auth]
+# private_key = ""          # PKCS#8 PEM, or a base64url 32-byte Ed25519 seed. Prefer the env var.
+# signature_agent = ""      # https URL that serves your key directory, sent as Signature-Agent (no username or password)
+# expires_secs = 60         # signature lifetime, 1 to 86400
+
 [auth]
 # api_keys = ["crw_live_key-1234"]
 ```
@@ -228,6 +236,9 @@ Use the `CRW_` prefix with `__` as a nesting separator:
 | `mcp.hide_credits` | `CRW_MCP__HIDE_CREDITS` |
 | `mcp.default_max_length` | `CRW_MCP__DEFAULT_MAX_LENGTH` |
 | `mcp.hide_extract_without_llm` | `CRW_MCP__HIDE_EXTRACT_WITHOUT_LLM` |
+| `web_bot_auth.private_key` | `CRW_WEB_BOT_AUTH__PRIVATE_KEY` |
+| `web_bot_auth.signature_agent` | `CRW_WEB_BOT_AUTH__SIGNATURE_AGENT` |
+| `web_bot_auth.expires_secs` | `CRW_WEB_BOT_AUTH__EXPIRES_SECS` |
 | _(boot guard)_ | `CRW_DISABLE_SERVER_LLM_KEY` — when set to `1`, refuses to boot if `[extraction.llm].api_key` is also configured. Use behind a SaaS proxy that injects per-request LLM keys. |
 
 ## Renderer modes

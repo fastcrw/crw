@@ -144,6 +144,8 @@ url = { version = "2", features = ["serde"] }
 sha2 = "0.11"
 hex = "0.4"
 base64 = "0.23"
+# Ed25519 signing for Web Bot Auth. Already in the lockfile through rustls.
+ring = "0.17"
 
 # Unix process-group kill (browser teardown). Unix-only; already present
 # transitively. Used by crw-renderer's BROWSER_PGIDS group-kill registry.

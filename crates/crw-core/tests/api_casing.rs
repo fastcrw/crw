@@ -168,3 +168,30 @@ fn unclearable_wall_is_never_serialized() {
     assert!(v.get("unclearableWall").is_none(), "camelCase key leaked");
     assert!(v.get("unclearable_wall").is_none(), "snake_case key leaked");
 }
+
+/// `webBotAuth` reads as camelCase with the snake_case alias, like the other
+/// request fields, and serializes under the camelCase name only when set.
+#[test]
+fn web_bot_auth_request_field_is_camel_case() {
+    use crw_core::types::ScrapeRequest;
+    for body in [
+        serde_json::json!({"url": "https://e.test/", "webBotAuth": true}),
+        serde_json::json!({"url": "https://e.test/", "web_bot_auth": true}),
+    ] {
+        let req: ScrapeRequest = serde_json::from_value(body).unwrap();
+        assert!(req.web_bot_auth);
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v["webBotAuth"], true);
+        assert!(v.get("web_bot_auth").is_none());
+    }
+    let off: ScrapeRequest =
+        serde_json::from_value(serde_json::json!({"url": "https://e.test/"})).unwrap();
+    assert!(!off.web_bot_auth);
+    assert!(
+        serde_json::to_value(&off)
+            .unwrap()
+            .get("webBotAuth")
+            .is_none()
+    );
+    assert!(!ScrapeRequest::default().web_bot_auth);
+}

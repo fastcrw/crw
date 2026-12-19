@@ -120,6 +120,9 @@ enum Backend {
 
 impl Backend {
     async fn call_tool(&self, tool_name: &str, args: Value) -> Result<Value, String> {
+        // Before either backend: the proxy would otherwise forward the field
+        // to a server that may sign.
+        crw_core::mcp::refuse_web_bot_auth(&args)?;
         match self {
             Backend::Proxy { data, .. } if crw_core::connectors::is_data_tool(tool_name) => {
                 crw_core::connectors::call_data_tool(tool_name, args, data).await
@@ -718,6 +721,7 @@ async fn run() -> Result<(), CmdError> {
                     document: Default::default(),
                     client: Default::default(),
                     mcp: Default::default(),
+                    web_bot_auth: Default::default(),
                 }
             });
             // The CLI flag forces the config knob on for this process.
@@ -1105,6 +1109,7 @@ mod tests {
             document: Default::default(),
             client: Default::default(),
             mcp: Default::default(),
+            web_bot_auth: Default::default(),
         };
         let state = crw_server::state::AppState::new(config).expect("default config builds");
         let backend = Backend::Embedded { state };
@@ -1172,6 +1177,46 @@ mod tests {
             .expect("tools array")
             .clone();
         assert!(tools.iter().any(|t| t["name"] == "crw_search"));
+    }
+
+    /// The proxy backend never forwards a `webBotAuth` scrape or crawl to a
+    /// server that might sign it.
+    #[tokio::test]
+    async fn proxy_mode_refuses_webbotauth_without_forwarding() {
+        use wiremock::MockServer;
+
+        let server = MockServer::start().await;
+        let backend = Backend::Proxy {
+            client: reqwest::Client::new(),
+            base_url: server.uri(),
+            api_key: None,
+            hide_credits: false,
+            default_max_length: crw_core::mcp::DEFAULT_MAX_LENGTH,
+            data: Box::new(crw_core::connectors::DataToolContext::new(
+                server.uri(),
+                None,
+                false,
+            )),
+            data_tools: false,
+        };
+        for tool in [
+            "crw_scrape",
+            "crw_crawl",
+            "crw_search",
+            "crw_enrich",
+            "crw_map",
+            "crw_check_crawl_status",
+        ] {
+            let err = backend
+                .call_tool(
+                    tool,
+                    json!({"url": "https://example.com/", "webBotAuth": true}),
+                )
+                .await
+                .expect_err("refused");
+            assert!(err.contains("not supported on MCP yet"), "{tool}: {err}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     /// The data tools are proxy-only and dispatch to `call_data_tool`: with no

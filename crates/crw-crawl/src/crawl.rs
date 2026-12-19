@@ -364,7 +364,7 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
     // stop a crawl outright.
     let robots =
         if respect_robots {
-            RobotsTxt::fetch(&origin, &client).await.unwrap_or_else(|e| {
+            crate::robots::fetch_robots(&origin, &client).await.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "robots.txt unavailable, crawling without its rules");
             RobotsTxt::default()
         })
@@ -1081,7 +1081,9 @@ pub async fn discover_urls(opts: DiscoverOptions<'_>) -> CrwResult<DiscoverResul
     // serve the file has not thereby forbidden anything.
     let robots = match remaining_budget(overall_deadline) {
         Some(budget) => {
-            match tokio::time::timeout(budget / 2, RobotsTxt::fetch(&origin, &client)).await {
+            match tokio::time::timeout(budget / 2, crate::robots::fetch_robots(&origin, &client))
+                .await
+            {
                 Ok(Ok(robots)) => robots,
                 Ok(Err(error)) => {
                     tracing::warn!(error = %error, "robots.txt unavailable, discovering without its rules");

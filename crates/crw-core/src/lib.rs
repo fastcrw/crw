@@ -31,10 +31,12 @@ pub mod proxy;
 pub mod psl;
 pub mod research_types;
 pub mod reserved_sem;
+pub mod robots;
 pub mod scrape_class;
 pub mod types;
 pub mod url_safety;
 pub mod user_config;
+pub mod web_bot_auth;
 
 /// Serialises tests that change process env (`CRW_USER_CONFIG_DIR`, `CRW_*`).
 #[cfg(test)]

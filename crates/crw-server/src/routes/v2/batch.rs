@@ -4,7 +4,7 @@
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{MatchedPath, Path, Query, State};
 use axum::http::HeaderMap;
 use futures::StreamExt;
 use serde::Serialize;
@@ -16,7 +16,7 @@ use crw_core::error::CrwError;
 use super::adapters::{DEFAULT_PAGE_LIMIT, V2CrawlStatus, build_crawl_status};
 use super::crawl::{PageQuery, base_url};
 use super::error::V2Error;
-use super::scrape::{V2ScrapeRequest, to_internal};
+use super::scrape::{V2ScrapeRequest, firecrawl_web_bot_auth, to_internal};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -39,6 +39,7 @@ pub struct V2BatchStartResponse {
 
 pub async fn start_batch(
     State(state): State<AppState>,
+    matched: Option<MatchedPath>,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<V2BatchStartResponse>, V2Error> {
@@ -89,12 +90,23 @@ pub async fn start_batch(
     );
     let template_v2: V2ScrapeRequest = serde_json::from_value(Value::Object(obj.clone()))
         .map_err(|e| CrwError::InvalidRequest(format!("invalid batch scrape options: {e}")))?;
+    // `webBotAuth` is read on the Firecrawl surface only, and checked on the raw
+    // v2 body because `to_internal` drops `actions` and the proxy mode.
+    let web_bot_auth = firecrawl_web_bot_auth(
+        &template_v2,
+        matched.as_ref().map_or("", MatchedPath::as_str),
+    )?;
     let (mut template, _decomposed, _tier) = to_internal(template_v2)?;
     template.url = String::new();
+    template.web_bot_auth = web_bot_auth;
     // Same upfront rejections as /v1/batch/scrape: a fault in the caller's
     // own template is one 400 here, not one placeholder document per URL.
     crate::state::validate_renderer_pin(template.renderer, template.render_js, &state)?;
     crw_crawl::single::validate_scrape_template(&template)?;
+    crw_crawl::single::check_web_bot_auth_key(&template, &state.renderer)?;
+    for u in &urls {
+        crw_crawl::single::check_signed_url(&template, u)?;
+    }
 
     // Partition URLs into valid / invalid (SSRF-checked, same as v1 scrape).
     // Validation resolves DNS per URL — run it with bounded concurrency,
@@ -190,7 +202,7 @@ mod tests {
     async fn call(body: Value) -> Result<V2BatchStartResponse, V2Error> {
         let config: AppConfig = toml::from_str("").unwrap();
         let state = AppState::new(config).unwrap();
-        start_batch(State(state), HeaderMap::new(), Ok(Json(body)))
+        start_batch(State(state), None, HeaderMap::new(), Ok(Json(body)))
             .await
             .map(|Json(r)| r)
     }

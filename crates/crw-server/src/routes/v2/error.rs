@@ -83,6 +83,9 @@ fn firecrawl_code(e: &CrwError) -> Option<&'static str> {
         CrwError::InvalidRequest(_) | CrwError::UrlParseError(_) => Some("BAD_REQUEST"),
         // scrapeURL/error.ts: ActionError ("Action(s) failed to complete").
         CrwError::ActionFailed(_) => Some("SCRAPE_ACTION_ERROR"),
+        // Firecrawl has no code for a robots.txt refusal; our own `errorCode`
+        // (`robots_disallowed`) carries it, and no code is invented here.
+        CrwError::RobotsDisallowed(_) => None,
         // No `code` on the wire for these.
         CrwError::NotFound(_) | CrwError::RateLimited => None,
         _ => Some("UNKNOWN_ERROR"),
@@ -123,6 +126,9 @@ fn firecrawl_status(e: &CrwError) -> StatusCode {
         // The caller's action list does not fit the page: a client-side fault,
         // answered like the native surface rather than as a server failure.
         CrwError::ActionFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        // The origin's robots.txt refused a signed scrape: the same 403 the
+        // native surface answers, not the catch-all 500 that alerting pages on.
+        CrwError::RobotsDisallowed(_) => StatusCode::FORBIDDEN,
         // Everything else, including the unsupported-file and all-engines-failed
         // cases that `AppError` reports as 422/502, lands on Firecrawl's
         // catch-all 500.
@@ -221,6 +227,15 @@ mod tests {
         let (_, body) = wire(CrwError::Timeout(1)).await;
         assert_eq!(body["code"], "SCRAPE_TIMEOUT");
         assert_eq!(body["errorCode"], "timeout");
+    }
+
+    #[tokio::test]
+    async fn robots_disallowed_is_403_with_our_code_only() {
+        let (st, body) = wire(CrwError::RobotsDisallowed("x".into())).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert!(body.get("code").is_none());
+        assert_eq!(body["errorCode"], "robots_disallowed");
+        assert_eq!(body["success"], false);
     }
 
     /// A captured Firecrawl 429 carries no `code`, and crawl-status.ts's "Job

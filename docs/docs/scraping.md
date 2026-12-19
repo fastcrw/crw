@@ -163,6 +163,7 @@ That is the default CRW success shape: requested content plus a compact metadata
 | `proxy` | string | -- | Per-request proxy URL |
 | `maxAge` | number | `3600000` | How old a cached copy of this fetch may be, in milliseconds. `0` forces a fresh fetch. Capped at 24 hours. See [Caching](#caching) |
 | `storeInCache` | boolean | `true` | `false` reads the cache but stores nothing |
+| `webBotAuth` | boolean | `false` | Self-hosted. Sign the request with the server's Web Bot Auth key so sites that verify signed bots can identify you. HTTP renderer only, honours robots.txt. See [Web Bot Auth](#scraping) |
 | `country` | string | -- | 2-letter ISO 3166-1 alpha-2 country code (lowercase, e.g. `us`, `gb`, `de`). Routes the request through the named residential pool when the `chrome_proxy` renderer tier is configured. Ignored if no proxy tier is set up. See [JS rendering — Per-request country](#js-rendering) |
 | `stealth` | boolean | -- | Override global stealth setting |
 | `jsonSchema` | object | -- | Schema for structured extraction |
@@ -378,6 +379,54 @@ Limits:
 The errors these cases return are listed under [Cloud-only error codes](/error-codes#cloud-only-error-codes).
 
 When a `standard` scrape on the cloud stops at a challenge that `auto` can get through, its `error` message ends with a pointer to `mode: "auto"`, or to the pricing page when your plan does not include it. The rest of the message and `errorCode: "anti_bot"` stay the same.
+
+## Web Bot Auth
+
+Use this when a site verifies signed bots and you want it to recognise your crawler instead of treating it as anonymous traffic. With `webBotAuth: true`, CRW signs the request with [HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421) (Ed25519), following the [Web Bot Auth draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/). Verifiers such as Cloudflare check the signature against the public key your server publishes.
+
+Self-hosted only: signing needs your own key and a domain that publishes it.
+
+### Set it up
+
+1. Generate an Ed25519 key: `openssl genpkey -algorithm ed25519 -out crw-signing.pem`
+2. Pick the https origin that will publish the key, and point it at your CRW server (or proxy `/.well-known/http-message-signatures-directory` to it).
+3. Start the server with both settings:
+
+```bash
+CRW_WEB_BOT_AUTH__PRIVATE_KEY="$(cat crw-signing.pem)" \
+CRW_WEB_BOT_AUTH__SIGNATURE_AGENT=https://bot.example.com \
+crw serve
+```
+
+4. Check the directory: `curl -H 'Host: bot.example.com' http://localhost:3000/.well-known/http-message-signatures-directory`. It returns the public key as a signed JWKS, without an API key. Any other `Host` gets 404, and the private key is never served. A reverse proxy in front of CRW must pass the `Host` header through unchanged.
+5. Register the directory URL with the verifiers you care about.
+
+The startup log prints the key's `keyid` (its RFC 7638 thumbprint) and the signature agent.
+
+### Send a signed scrape
+
+```bash
+curl -X POST http://localhost:3000/v1/scrape \
+  -H 'Content-Type: application/json' \
+  -d '{"url": "https://http-message-signatures-example.research.cloudflare.com", "webBotAuth": true, "onlyMainContent": false}'
+```
+
+That page is a public test verifier. With the RFC 9421 test key configured (`CRW_WEB_BOT_AUTH__SIGNATURE_AGENT=https://http-message-signatures-example.research.cloudflare.com`), the signed markdown carries "You successfully authenticated as owning the test public key"; without `webBotAuth` it reads "Your browser does not support HTTP Message Signatures". The verdict sits outside the main content, hence `onlyMainContent: false`. A verifier that does not know your key answers 401 (for example `https://crawltest.com/cdn-cgi/web-bot-auth`: "unknown public key"), and 400 to an unsigned request.
+
+Each request carries `Signature-Agent`, `Signature-Input` (covering `@authority` and `signature-agent`, with a fresh nonce, `created`, `expires` and `tag="web-bot-auth"`) and `Signature`. `webBotAuth` works on `/v1/scrape`, `/v1/batch/scrape` and the `/firecrawl/v1` and `/firecrawl/v2` scrape and batch routes. Any other endpoint (crawl, map, search, extract, enrich, MCP and the rest) refuses it with a 400, top level or in `scrapeOptions`, in either spelling. The legacy root `/v2` alias ignores it.
+
+### What changes when a request is signed
+
+- **HTTP renderer only.** A signed request never escalates to a browser. A `renderer` other than `auto` (omitting it is fine), `renderJs: true`, a `waitFor` above 0, non-empty `actions`, and the `screenshot` and `network` formats are a 400.
+- **Your own egress.** `proxy`, `proxyList`, `proxyRotation`, `country` and `stealth: true` are a 400 (`stealth: false` is fine), and a configured server proxy is not used: the signature vouches for your server, so the request leaves from it, with the configured user agent (stealth never rotates it).
+- **No credentials.** The `Authorization`, `Cookie`, `Proxy-Authorization`, `Host` and `User-Agent` headers, the three signature headers, and a username or password in the URL are a 400. Credentials are also dropped on any redirect to another origin.
+- **robots.txt is honoured.** CRW reads the target origin's robots.txt (product token `crw`, RFC 9309) before the page and before every redirect hop, and refuses a disallowed URL with 403 `robots_disallowed`. A missing robots.txt (4xx) allows everything, and so does a robots.txt behind more than 5 redirects; any other answer (5xx, a timeout, no connection, a redirect with no usable `Location`, a 304) disallows everything. Paths are compared after percent-encoding normalisation, so `/%70rivate` and `/private` are the same path. That normalisation can change which rule is longest: with `Disallow: /private` and `Allow: /%70rivate/public`, `/private/public` is allowed, because the Allow rule is the longer match once both are normalised.
+- **Redirects are re-signed.** CRW follows up to 10 redirects itself, signs each hop for its own host, and applies the same address checks as an unsigned scrape.
+- **No page cache.** A signed scrape neither reads nor fills the cache.
+
+An unsigned request is unchanged by any of this, even on a server with a key configured.
+
+Crawl reads robots.txt with the same RFC 9309 parser: percent-encoding normalisation, longest match with anchored wildcards, whitespace before the colon, CR line ends and a leading byte order mark. An unknown record such as `Crawl-delay` no longer splits the `User-agent` lines around it into two groups, and a `$` that is not at the end of a rule is a literal character that counts toward the rule's length. In rare edge cases that changes which URLs a crawl skips.
 
 ## Common production patterns
 
