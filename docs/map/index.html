@@ -449,6 +449,12 @@ console.log(body.data.links);</code></pre></div><div class="code-tab-panel" data
 <td>After the sitemap phase, run a short-budget BFS crawl to fill gaps. Set to <code>false</code> for sitemap-only mode (faster on sites with rich sitemaps, but may miss pages the sitemap omits)</td>
 </tr>
 <tr>
+<td><code>limit</code></td>
+<td>number</td>
+<td>server default</td>
+<td>Maximum number of URLs to discover. The server clamps it to its hard ceiling; raise it to dump large sitemaps</td>
+</tr>
+<tr>
 <td><code>filterByPath</code></td>
 <td>boolean</td>
 <td><code>true</code></td>
