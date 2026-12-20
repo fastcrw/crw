@@ -41,6 +41,8 @@ check: fmt-check clippy
 	python3 scripts/release/test_guards.py
 	cargo test --workspace
 	cargo test -p crw-server
+	cargo test -p crw-renderer --features cdp,camoufox,cloak,impersonated
+	cargo test -p crw-server --features cdp,impersonated
 	@echo "==> documentation drift checks (local-only, not yet in ci.yml)"
 	bash scripts/check-crate-graph-doc.sh
 	bash scripts/check-cli-command-doc.sh

@@ -54,12 +54,12 @@ jobs:
         working-directory: sdks/python
         run: |
           set -euo pipefail
-          uv pip install --python .venv/bin/python pyright
+          uv pip install --python .venv/bin/python pyright==1.1.414
           # Run pyright in basic mode. Warnings are shown but do not fail CI;
           # errors (severity=error) fail the step.
           .venv/bin/pyright src/crw/ \
             --pythonpath .venv/bin/python \
-            --level warning || true
+            --level warning
 
       - name: Syntax-check example files
         working-directory: sdks/python
