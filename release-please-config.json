@@ -140,6 +140,16 @@
           "type": "json",
           "path": "crates/crw-server/openapi/openapi.json",
           "jsonpath": "$.info.version"
+        },
+        {
+          "type": "json",
+          "path": "docs/openapi-3.0.json",
+          "jsonpath": "$.info.version"
+        },
+        {
+          "type": "json",
+          "path": "crates/crw-server/openapi/openapi-3.0.json",
+          "jsonpath": "$.info.version"
         }
       ]
     }

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "CRW REST API",
-    "version": "0.23.0",
+    "version": "0.60.0",
     "description": "Firecrawl-compatible web scraping, crawling, mapping, search, and extraction API. Hosted at https://api.fastcrw.com; self-host with `docker run -p 3000:3000 ghcr.io/fastcrw/crw:latest`.",
     "license": {
       "name": "AGPL-3.0",
@@ -52,6 +52,10 @@
     {
       "name": "change-tracking",
       "description": "Stateless diff of a scrape against a caller-supplied previous snapshot (monitor primitive)"
+    },
+    {
+      "name": "enrich",
+      "description": "Fill table cells from the web with per-field evidence"
     }
   ],
   "paths": {
@@ -507,7 +511,7 @@
           "change-tracking"
         ],
         "summary": "Diff current scrape content against a previous snapshot",
-        "description": "Stateless: opencore stores nothing \u2014 the caller supplies the previous snapshot. Accepts a single body or a batch array (presence of batch selects batch mode). The crawl-path workhorse for monitors.",
+        "description": "Stateless: opencore stores nothing — the caller supplies the `previous` snapshot. Accepts a single body or a `batch` array (presence of `batch` selects batch mode). The crawl-path workhorse for monitors.",
         "operationId": "changeTrackingDiff",
         "requestBody": {
           "required": true,
@@ -515,6 +519,47 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChangeTrackingDiffRequest"
+              },
+              "examples": {
+                "single_gitdiff": {
+                  "summary": "Single page, markdown git-diff",
+                  "value": {
+                    "modes": [
+                      "gitDiff"
+                    ],
+                    "previous": {
+                      "markdown": "Starter $19",
+                      "contentHash": "abc"
+                    },
+                    "current": {
+                      "markdown": "Starter $24"
+                    }
+                  }
+                },
+                "batch_json": {
+                  "summary": "Batch, json per-field mode",
+                  "value": {
+                    "modes": [
+                      "json"
+                    ],
+                    "batch": [
+                      {
+                        "url": "https://example.com/pricing",
+                        "previous": {
+                          "json": {
+                            "price": "$19"
+                          },
+                          "contentHash": "abc"
+                        },
+                        "current": {
+                          "json": {
+                            "price": "$24"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
               }
             }
           }
@@ -557,6 +602,384 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/capabilities": {
+      "get": {
+        "tags": [
+          "capabilities"
+        ],
+        "summary": "Server capability discovery",
+        "description": "Returns what this opencore instance actually supports: LLM providers, output formats, search features, screenshot/renderer availability, document parsers and enforced limits. Every boolean is derived from the real build features and effective config — a capability is true only when the instance can perform it for a request that supplies no extra credentials. SaaS frontends call this on boot to validate a minimum capability set before sending traffic.",
+        "operationId": "capabilities",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "Capability report for this opencore instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "llm",
+                    "formats",
+                    "search",
+                    "screenshot",
+                    "renderers",
+                    "extract",
+                    "enrich",
+                    "documents",
+                    "limits"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "description": "opencore semver string"
+                    },
+                    "llm": {
+                      "type": "object",
+                      "required": [
+                        "providers",
+                        "supportsBaseUrl",
+                        "serverKeyConfigured",
+                        "maxConcurrency"
+                      ],
+                      "properties": {
+                        "providers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "example": [
+                            "anthropic",
+                            "openai",
+                            "deepseek",
+                            "openai-compatible",
+                            "openai-responses",
+                            "azure"
+                          ]
+                        },
+                        "supportsBaseUrl": {
+                          "type": "boolean",
+                          "description": "The LLM dispatcher accepts a custom baseUrl, but only as part of a BYOK request: the per-request LLM config that carries it is only built when the request also supplies llmApiKey. Sending baseUrl without a key leaves the server's own endpoint in force (the server never points its own key at a caller-chosen host). POST /v1/extract rejects baseUrl outright — configure [extraction.llm.base_url] server-side for that route. Build-invariant: no config turns this off."
+                        },
+                        "serverKeyConfigured": {
+                          "type": "boolean",
+                          "description": "True when a server-side LLM API key is present. False on BYOK-only deploys (CRW_DISABLE_SERVER_LLM_KEY=1), where a self-hosted instance still accepts a per-request llmApiKey. The managed cloud does not take a caller-supplied key."
+                        },
+                        "maxConcurrency": {
+                          "type": "integer",
+                          "description": "Server-configured LLM fan-out cap; 0 when no server LLM config is present"
+                        },
+                        "requireByokHeader": {
+                          "type": "string",
+                          "description": "Header name required on LLM-touching requests; omitted when no header guard is configured"
+                        }
+                      }
+                    },
+                    "formats": {
+                      "type": "object",
+                      "required": [
+                        "supported",
+                        "llmRequired",
+                        "changeTrackingModes",
+                        "changeTrackingModesLlmRequired"
+                      ],
+                      "properties": {
+                        "supported": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "example": [
+                            "markdown",
+                            "html",
+                            "rawHtml",
+                            "plainText",
+                            "links",
+                            "json",
+                            "summary",
+                            "changeTracking",
+                            "screenshot",
+                            "network"
+                          ],
+                          "description": "Output formats this build/config can actually produce. `screenshot` and `network` are listed only when a screenshot-capable renderer (chrome / chrome_proxy / playwright) is compiled in and configured."
+                        },
+                        "changeTrackingModes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "example": [
+                            "gitDiff",
+                            "json"
+                          ]
+                        },
+                        "llmRequired": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Formats that additionally need an LLM: a server key (llm.serverKeyConfigured) or a per-request llmApiKey. Requesting them without one is a hard error, never a silent downgrade. When llm.requireByokHeader is set the server key is NOT sufficient: the scrape and extract paths reject these formats unless the request carries llmApiKey.",
+                          "example": [
+                            "json",
+                            "summary"
+                          ]
+                        },
+                        "changeTrackingModesLlmRequired": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Change-tracking modes that need an LLM. gitDiff is deterministic; json mode calls an LLM.",
+                          "example": [
+                            "json"
+                          ]
+                        }
+                      }
+                    },
+                    "search": {
+                      "type": "object",
+                      "required": [
+                        "supported",
+                        "answer",
+                        "summarizeResults"
+                      ],
+                      "properties": {
+                        "supported": {
+                          "type": "boolean",
+                          "description": "POST /v1/search is usable: [search].enabled and search.search_backend_url are set. Configured, not health-probed."
+                        },
+                        "answer": {
+                          "type": "boolean",
+                          "description": "Answer synthesis works WITHOUT a caller-supplied LLM key (search configured AND a server LLM key present). When false but supported is true, a self-hosted instance still answers a request that carries llmApiKey; the managed cloud does not take a caller-supplied key."
+                        },
+                        "summarizeResults": {
+                          "type": "boolean",
+                          "description": "Same gate as answer."
+                        }
+                      }
+                    },
+                    "screenshot": {
+                      "type": "object",
+                      "required": [
+                        "supported",
+                        "fullPage",
+                        "selector",
+                        "formats"
+                      ],
+                      "properties": {
+                        "supported": {
+                          "type": "boolean",
+                          "description": "A screenshot-capable renderer (chrome / chrome_proxy / playwright) is compiled in AND configured. LightPanda and Camoufox cannot capture, so an instance with only those reports false and the scrape path fails closed on a screenshot request."
+                        },
+                        "fullPage": {
+                          "type": "boolean",
+                          "description": "Full-page capture (screenshot@fullPage / screenshotFullPage). Same gate as supported."
+                        },
+                        "selector": {
+                          "type": "boolean",
+                          "description": "Element capture (screenshotSelector). Same gate as supported."
+                        },
+                        "formats": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Values screenshotFormat accepts; empty when supported is false.",
+                          "example": [
+                            "png",
+                            "jpeg",
+                            "webp"
+                          ]
+                        }
+                      }
+                    },
+                    "renderers": {
+                      "type": "object",
+                      "required": [
+                        "available",
+                        "mode"
+                      ],
+                      "properties": {
+                        "available": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Renderer tiers this instance constructed, in fallback order, reflecting both the build features and the config. These are the values the per-request `renderer` pin accepts. Mostly JS tiers, plus the JS-less impersonated-http tier when that feature is built in.",
+                          "example": [
+                            "lightpanda",
+                            "chrome"
+                          ]
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "auto",
+                            "none",
+                            "lightpanda",
+                            "chrome",
+                            "playwright",
+                            "camoufox"
+                          ],
+                          "description": "Effective [renderer].mode. Note chrome_proxy is a renderer TIER (it can appear in renderers.available) but not a mode.",
+                          "example": "auto"
+                        },
+                        "renderJsDefault": {
+                          "type": "boolean",
+                          "description": "Effective [renderer].render_js_default; omitted when unset (auto-detect)."
+                        }
+                      }
+                    },
+                    "extract": {
+                      "type": "object",
+                      "required": [
+                        "supported",
+                        "maxUrls",
+                        "perFieldAttribution"
+                      ],
+                      "properties": {
+                        "supported": {
+                          "type": "boolean",
+                          "description": "POST /v1/extract works for a request that carries no credentials of its own. The route is ALWAYS mounted, but it needs an LLM: false means a server LLM key is absent, or llm.requireByokHeader is set (which makes the server key insufficient). false does NOT mean 'not implemented' — a request carrying llmApiKey still extracts on a self-hosted instance."
+                        },
+                        "maxUrls": {
+                          "type": "integer",
+                          "description": "Max URLs accepted per extract request (crawler.max_extract_urls)."
+                        },
+                        "perFieldAttribution": {
+                          "type": "boolean",
+                          "description": "Per-field `basis` attribution. This build ships `basis`, so it reports true; the flag reflects build capability, not whether an LLM is configured."
+                        }
+                      }
+                    },
+                    "enrich": {
+                      "type": "object",
+                      "required": [
+                        "supported",
+                        "maxRows",
+                        "maxColumns",
+                        "search"
+                      ],
+                      "properties": {
+                        "supported": {
+                          "type": "boolean",
+                          "description": "POST /v1/enrich works for a request that carries no credentials of its own. Same LLM gate as extract.supported."
+                        },
+                        "maxRows": {
+                          "type": "integer",
+                          "description": "Rows accepted per call."
+                        },
+                        "maxColumns": {
+                          "type": "integer",
+                          "description": "Columns accepted per call."
+                        },
+                        "search": {
+                          "type": "boolean",
+                          "description": "A search backend is configured, so rows without a website can be filled. When false, only rows that carry their own URL get cells."
+                        }
+                      }
+                    },
+                    "documents": {
+                      "type": "object",
+                      "required": [
+                        "parsers",
+                        "fileUpload"
+                      ],
+                      "properties": {
+                        "parsers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "example": [
+                            "pdf"
+                          ]
+                        },
+                        "fileUpload": {
+                          "type": "object",
+                          "required": [
+                            "supported",
+                            "endpoint",
+                            "maxBytes",
+                            "types",
+                            "ocr"
+                          ],
+                          "properties": {
+                            "supported": {
+                              "type": "boolean"
+                            },
+                            "endpoint": {
+                              "type": "string",
+                              "description": "Upload path to join onto your API base. /v2/parse is the one path served by every surface: the engine mounts it at the root and under /firecrawl, and the hosted API proxies /v1/* and /v2/* only.",
+                              "example": "/v2/parse"
+                            },
+                            "maxBytes": {
+                              "type": "integer",
+                              "description": "The ENFORCED body cap ([document].max_upload_bytes, clamped by the hard ceiling) — the same value the body-limit layer applies."
+                            },
+                            "types": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "example": [
+                                "application/pdf"
+                              ]
+                            },
+                            "ocr": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "limits": {
+                      "type": "object",
+                      "required": [
+                        "maxBatchUrls",
+                        "maxExtractUrls",
+                        "searchDefaultLimit",
+                        "searchMaxLimit",
+                        "maxUploadBytes"
+                      ],
+                      "properties": {
+                        "maxBatchUrls": {
+                          "type": "integer",
+                          "description": "Max URLs per batch-scrape submission (crawler.max_batch_urls)."
+                        },
+                        "maxExtractUrls": {
+                          "type": "integer",
+                          "description": "Max URLs per /v1/extract request (crawler.max_extract_urls)."
+                        },
+                        "searchDefaultLimit": {
+                          "type": "integer",
+                          "description": "Default /v1/search limit when the request omits it."
+                        },
+                        "searchMaxLimit": {
+                          "type": "integer",
+                          "description": "Hard cap on the /v1/search limit."
+                        },
+                        "maxUploadBytes": {
+                          "type": "integer",
+                          "description": "Enforced upload cap on the parse endpoint, in bytes.",
+                          "example": 52428800
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -681,6 +1104,44 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/enrich": {
+      "post": {
+        "tags": [
+          "enrich"
+        ],
+        "summary": "Fill the empty cells of a small table from the web",
+        "description": "Synchronous. Per row: reads the row's own website if it has one, searches once for whatever is still missing, extracts the top results, and returns one cell per target column with per-field evidence. A target cell is a listed column whose row value is absent, null or empty (or any listed column with `overwrite: true`). At most 3 rows and 10 columns per call; chunk larger tables. Use `status === \"supported\"` to keep only cells whose value was found verbatim on the cited page.",
+        "operationId": "enrich",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrichRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "All rows, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrichResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -827,7 +1288,12 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": ["pipe_to_shell", "agent_instruction", "lookalike_host", "download_and_run"]
+                  "enum": [
+                    "pipe_to_shell",
+                    "agent_instruction",
+                    "lookalike_host",
+                    "download_and_run"
+                  ]
                 }
               }
             }
@@ -913,22 +1379,22 @@
           },
           "answer": {
             "type": "string",
-            "description": "Hosted API only \u2014 synthesized answer over the top results, present when `answer: true` was set. A self-hosted engine returns this inside `data`."
+            "description": "Hosted API only — synthesized answer over the top results, present when `answer: true` was set. A self-hosted engine returns this inside `data`."
           },
           "citations": {
             "type": "array",
-            "description": "Hosted API only \u2014 sources for `answer`, in citation order. A self-hosted engine returns this inside `data`.",
+            "description": "Hosted API only — sources for `answer`, in citation order. A self-hosted engine returns this inside `data`.",
             "items": {
               "type": "object"
             }
           },
           "llmUsage": {
             "type": "object",
-            "description": "Hosted API only \u2014 token usage for the answer synthesis. A self-hosted engine returns this inside `data`."
+            "description": "Hosted API only — token usage for the answer synthesis. A self-hosted engine returns this inside `data`."
           },
           "warnings": {
             "type": "array",
-            "description": "Hosted API only \u2014 soft-failure notices (e.g. an answer leg that was rate-limited). A self-hosted engine returns this inside `data`.",
+            "description": "Hosted API only — soft-failure notices (e.g. an answer leg that was rate-limited). A self-hosted engine returns this inside `data`.",
             "items": {
               "type": "string"
             }
@@ -988,7 +1454,8 @@
             "type": "boolean",
             "default": true
           }
-        }
+        },
+        "description": "Per-result enrichment for `/v1/search`. The search result envelope only carries these formats; `plainText` and `json` are rejected outright."
       },
       "FieldStatus": {
         "type": "string",
@@ -1098,22 +1565,7 @@
           "formats": {
             "type": "array",
             "items": {
-              "type": "string",
-              "enum": [
-                "markdown",
-                "html",
-                "rawHtml",
-                "plainText",
-                "links",
-                "images",
-                "json",
-                "summary",
-                "changeTracking",
-                "screenshot",
-                "network",
-                "emails",
-                "phoneNumbers"
-              ]
+              "$ref": "#/components/schemas/OutputFormat"
             },
             "default": [
               "markdown"
@@ -1121,15 +1573,232 @@
           },
           "onlyMainContent": {
             "type": "boolean",
-            "default": true
+            "default": true,
+            "description": "Strip navigation, ads, and boilerplate; keep main article content only"
           },
-          "jsonOptions": {
-            "$ref": "#/components/schemas/JsonOptions"
+          "renderJs": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "null = auto-detect, true = force JS rendering, false = skip JS rendering"
+          },
+          "waitFor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Milliseconds to wait after JS rendering before extracting content"
+          },
+          "includeTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "CSS selectors / HTML tags to include in extraction"
+          },
+          "excludeTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "CSS selectors / HTML tags to remove before extraction"
+          },
+          "jsonSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "JSON Schema describing the structured output shape for the 'json' format"
           },
           "basis": {
             "type": "boolean",
             "default": false,
             "description": "Return per-field evidence alongside the 'json' format: each top-level scalar schema property comes back as a Basis with an honest status. Requires a JSON schema; off by default, and when off the request sent to the model is unchanged."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Custom HTTP request headers forwarded to the target URL"
+          },
+          "cssSelector": {
+            "type": "string",
+            "description": "CSS selector to narrow content extraction to a specific element"
+          },
+          "xpath": {
+            "type": "string",
+            "description": "XPath expression to narrow content extraction to a specific element"
+          },
+          "chunkStrategy": {
+            "$ref": "#/components/schemas/ChunkStrategy",
+            "description": "Strategy for chunking the extracted markdown"
+          },
+          "query": {
+            "type": "string",
+            "description": "Query string for BM25/cosine chunk filtering (used with chunkStrategy)"
+          },
+          "filterMode": {
+            "type": "string",
+            "enum": [
+              "bm25",
+              "cosine"
+            ],
+            "description": "Filtering algorithm to rank chunks against query"
+          },
+          "topK": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of top chunks to return after filtering (default: 5)"
+          },
+          "proxy": {
+            "type": "string",
+            "description": "Per-request proxy URL (http/https/socks5). Overrides global config."
+          },
+          "proxyList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Per-request proxy pool to rotate among (BYOP). Takes precedence over proxy and server config."
+          },
+          "proxyRotation": {
+            "type": "string",
+            "enum": [
+              "round_robin",
+              "random",
+              "sticky_per_host"
+            ],
+            "description": "Rotation strategy for proxyList (default: sticky_per_host)"
+          },
+          "country": {
+            "type": "string",
+            "description": "2-letter ISO 3166-1 alpha-2 country code for residential proxy egress (e.g. 'us', 'gb')"
+          },
+          "stealth": {
+            "type": "boolean",
+            "description": "Override stealth mode for this request (null = use global config)"
+          },
+          "actions": {
+            "type": "array",
+            "maxItems": 50,
+            "description": "Browser steps run in order on the rendered page before it is read (Chrome tiers only). A step that cannot be carried out fails the scrape with HTTP 422 `action_failed`; an optional step whose element is missing is skipped and listed in `warnings`. Total wait (waitFor plus every wait.milliseconds) is at most 60000 ms.",
+            "items": {
+              "type": "object",
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "wait",
+                    "click",
+                    "write",
+                    "press",
+                    "scroll"
+                  ]
+                },
+                "milliseconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60000,
+                  "description": "wait: sleep this long. Exactly one of milliseconds or selector."
+                },
+                "selector": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "description": "CSS selector. wait: wait up to 10 s for a match. click: the element to click (required). scroll: the element to scroll instead of the page."
+                },
+                "all": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "click: click every match, not just the first."
+                },
+                "optional": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "wait with selector, click, scroll: skip the step when no element matches instead of failing."
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 10000,
+                  "description": "write: text typed into the focused element."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "press: a named key (Enter, Tab, Escape, ArrowDown, ...) or one character."
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "up",
+                    "down"
+                  ],
+                  "default": "down",
+                  "description": "scroll: direction, by one screen."
+                }
+              }
+            }
+          },
+          "extract": {
+            "$ref": "#/components/schemas/ExtractOptions",
+            "description": "Firecrawl-compatible extract object (e.g. { schema: {...} })"
+          },
+          "llmApiKey": {
+            "type": "string",
+            "description": "BYOK: LLM provider API key for structured extraction (overrides server key)"
+          },
+          "llmProvider": {
+            "type": "string",
+            "enum": [
+              "anthropic",
+              "openai",
+              "deepseek",
+              "azure",
+              "openai-compatible",
+              "openai-responses"
+            ],
+            "description": "Per-request LLM provider override"
+          },
+          "llmModel": {
+            "type": "string",
+            "description": "Per-request LLM model identifier override"
+          },
+          "baseUrl": {
+            "type": "string",
+            "description": "Per-request LLM base URL override for Chat Completions-compatible or Responses-compatible providers (e.g. https://api.deepseek.com/v1)"
+          },
+          "summaryPrompt": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "User-supplied instructions appended to the summary system prompt (capped at 500 chars)"
+          },
+          "maxContentChars": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum bytes of scraped content sent to LLM for 'summary' format (capped at 200 KB)"
+          },
+          "renderer": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "lightpanda",
+              "chrome",
+              "chrome_proxy",
+              "playwright",
+              "camoufox",
+              "impersonated-http"
+            ],
+            "description": "Pin this request to a specific renderer. A non-auto browser tier implies renderJs:true unless renderJs:false is set. impersonated-http is a JS-less tier that presents a real Chrome TLS fingerprint; it never implies renderJs, and combining it with renderJs:true is rejected."
+          },
+          "deadlineMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000,
+            "description": "End-to-end deadline budget in milliseconds (default: 8000, max: 60000)"
+          },
+          "debug": {
+            "type": "boolean",
+            "description": "When true, response includes debugExtraction trace with every candidate the extractor considered"
           },
           "changeTracking": {
             "$ref": "#/components/schemas/ChangeTrackingOptions",
@@ -1143,6 +1812,13 @@
           "judgeEnabled": {
             "type": "boolean",
             "description": "Run the LLM meaningful-change judge on a changed page (requires goal)"
+          },
+          "parsers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParserSpec"
+            },
+            "description": "Document parser directives. Omit = auto-parse PDFs. Empty array = disable parsing."
           },
           "screenshotFullPage": {
             "type": "boolean",
@@ -1231,20 +1907,6 @@
                   "format": "uri"
                 }
               },
-              "emails": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "description": "Present when `formats` includes `emails`. `/v1` only."
-              },
-              "phoneNumbers": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "description": "Present when `formats` includes `phoneNumbers`, as E.164. `/v1` only."
-              },
               "json": {
                 "type": "object",
                 "additionalProperties": true
@@ -1262,15 +1924,25 @@
                 }
               },
               "renderDecision": {
-                "type": "string",
-                "description": "Which renderer ran (e.g. 'http', 'browser')"
+                "type": "object",
+                "description": "How the renderer was chosen. A tagged object: `kind` is one of `userPinned`, `autoDefault`, `autoPromoted`, `breakerSkipped`, `failover`, and the remaining fields depend on it.",
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  }
+                }
               },
               "renderAttempts": {
                 "type": "array",
                 "description": "Native /v1/scrape only. Every renderer tier this scrape tried, in order: what each produced and why. Exactly one entry is marked `served`: the one whose body was returned.",
                 "items": {
                   "type": "object",
-                  "required": ["tier", "result", "ms", "round"],
+                  "required": [
+                    "tier",
+                    "result",
+                    "ms",
+                    "round"
+                  ],
                   "properties": {
                     "tier": {
                       "type": "string",
@@ -1278,7 +1950,14 @@
                     },
                     "result": {
                       "type": "string",
-                      "enum": ["accepted", "rejected", "error", "skipped", "cancelled", "probe"]
+                      "enum": [
+                        "accepted",
+                        "rejected",
+                        "error",
+                        "skipped",
+                        "cancelled",
+                        "probe"
+                      ]
                     },
                     "reason": {
                       "type": "string",
@@ -1326,6 +2005,100 @@
               "llmInputHash": {
                 "type": "string",
                 "description": "'sha256:'-prefixed hash of the canonical text sent to the extraction LLM. The independent record a consumer checks a citation's sourceHash against, so the check is not circular."
+              },
+              "sourceHash": {
+                "type": "string",
+                "description": "Fingerprint of the canonical markdown, for dedup and caching."
+              },
+              "plainText": {
+                "type": "string",
+                "description": "Plain-text view; present when `formats` includes `plainText`."
+              },
+              "images": {
+                "$ref": "#/components/schemas/ScrapedImages"
+              },
+              "emails": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Present when `formats` includes `emails`: addresses from `mailto:` links, Cloudflare-protected addresses, JSON-LD and visible text of the whole page, deduplicated, at most 100. `/v1` only."
+              },
+              "phoneNumbers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Present when `formats` includes `phoneNumbers`: E.164 numbers (`+14155550199`) from `tel:` links, JSON-LD and visible text, deduplicated, at most 100. A national number with no country code is returned only when it is a formatted North American number. `/v1` only."
+              },
+              "summary": {
+                "type": "string",
+                "description": "LLM summary; present when `formats` includes `summary`."
+              },
+              "llmUsage": {
+                "type": "object",
+                "description": "Token usage for the LLM call, when one ran."
+              },
+              "chunks": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Chunked content, when a `chunkStrategy` was requested."
+              },
+              "contentType": {
+                "type": "string",
+                "description": "MIME type of the fetched resource."
+              },
+              "changeTracking": {
+                "type": "object",
+                "description": "Diff result; present when `formats` includes `changeTracking`."
+              },
+              "screenshot": {
+                "type": "string",
+                "description": "Capture as a `data:image/<screenshotFormat>;base64,...` URL (png by default); present when `formats` includes `screenshot`."
+              },
+              "network": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "status",
+                    "body",
+                    "encoding"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "contentType": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    },
+                    "encoding": {
+                      "type": "string",
+                      "enum": [
+                        "utf8",
+                        "base64"
+                      ]
+                    }
+                  }
+                },
+                "description": "Background responses whose URL matched `networkUrls`; present (possibly empty) when `formats` includes `network`. At most 20 responses, 1 MB each, 5 MB in total."
+              },
+              "block": {
+                "type": "object",
+                "description": "Anti-bot verdict. Present only when the page was a block or challenge shell, in which case `success` is false."
+              },
+              "debugExtraction": {
+                "type": "object",
+                "description": "Extraction trace; present only when `debug: true`."
               }
             }
           }
@@ -1357,15 +2130,69 @@
             "type": "string",
             "format": "uri"
           },
+          "maxDepth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum link-follow depth from the start URL"
+          },
+          "useSitemap": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fetch and parse sitemap.xml first"
+          },
+          "crawlFallback": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fall back to BFS crawl when sitemap is missing or sparse"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "Custom timeout in seconds (default: 120)"
+          },
+          "filterByPath": {
+            "type": "boolean",
+            "default": true,
+            "description": "When the URL has a path, return only URLs under it (/docs/api keeps /docs/api/*). A root URL is never scoped. Set false to map the whole site from a deep URL"
+          },
           "limit": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 5000,
-            "default": 100
+            "description": "Maximum number of URLs to discover. The server clamps it to its hard ceiling"
           },
-          "search": {
-            "type": "string",
-            "description": "Optional substring filter applied to discovered URLs"
+          "ignoreQueryParameters": {
+            "type": "boolean",
+            "description": "Coarse filter switch. true strips every non-preserved query param; false disables all URL filtering (raw URLs). Omit to use the server default"
+          },
+          "stripTrackingParams": {
+            "type": "boolean",
+            "description": "Strip known tracking query params (UTM, fbclid, etc.) from discovered URLs. Omit to use the server default"
+          },
+          "dropActionUrls": {
+            "type": "boolean",
+            "description": "Drop action/mutation URLs (add-to-cart, checkout, logout, etc.) from results entirely. Omit to use the server default"
+          },
+          "extraTrackingParams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Additional query param names to treat as tracking, on top of the built-in list. Keys are normalised (lowercase, - folded to _)"
+          },
+          "extraActionParams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Additional query param names to treat as action params, on top of the built-in list. Keys are normalised"
+          },
+          "preserveParams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Query param names to always keep, even when tracking or action filters are active. Keys are normalised"
           }
         }
       },
@@ -1430,8 +2257,69 @@
             "minimum": 0,
             "default": 2
           },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Custom HTTP request headers applied to every page the crawl fetches. On a browser render they apply to every request the page makes, subresources included, so avoid cross-origin-sensitive credentials here."
+          },
           "scrapeOptions": {
-            "$ref": "#/components/schemas/ScrapeOptions"
+            "$ref": "#/components/schemas/CrawlScrapeOptions"
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrawlOutputFormat"
+            },
+            "default": [
+              "markdown"
+            ]
+          },
+          "onlyMainContent": {
+            "type": "boolean",
+            "default": true
+          },
+          "jsonSchema": {
+            "type": "object"
+          },
+          "renderJs": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "waitFor": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "renderer": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "lightpanda",
+              "chrome",
+              "chrome_proxy",
+              "playwright",
+              "camoufox",
+              "impersonated-http"
+            ]
+          },
+          "country": {
+            "type": "string",
+            "description": "2-letter ISO 3166-1 alpha-2 proxy egress country."
+          },
+          "proxyList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "proxyRotation": {
+            "type": "string",
+            "enum": [
+              "round_robin",
+              "random",
+              "sticky_per_host"
+            ]
           }
         }
       },
@@ -1706,7 +2594,7 @@
           },
           "firstObservation": {
             "type": "boolean",
-            "description": "True when no previous was supplied \u2014 caller maps to 'new'"
+            "description": "True when no previous was supplied — caller maps to 'new'"
           },
           "contentHash": {
             "type": "string"
@@ -1825,6 +2713,83 @@
           }
         }
       },
+      "ChunkStrategy": {
+        "type": "object",
+        "description": "Strategy for chunking extracted markdown before query-based filtering",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "sentence",
+              "regex",
+              "topic"
+            ],
+            "description": "Chunking algorithm: sentence = split on .!?, regex = split on pattern, topic = split on markdown headings"
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum characters per chunk (merges short chunks up to this limit)"
+          },
+          "overlapChars": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Character overlap between adjacent chunks"
+          },
+          "dedupe": {
+            "type": "boolean",
+            "description": "Remove duplicate chunks"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Regex pattern to split on (required when type = 'regex')"
+          }
+        }
+      },
+      "ExtractOptions": {
+        "type": "object",
+        "description": "Firecrawl-compatible extraction options sub-object",
+        "properties": {
+          "schema": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "JSON Schema for structured extraction. Used as jsonSchema when jsonSchema is not set directly."
+          }
+        }
+      },
+      "ParserSpec": {
+        "type": "object",
+        "description": "Document parser directive. Accepts string form ('pdf') or object form.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "pdf"
+            ],
+            "description": "Parser type (only 'pdf' is supported)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "fast",
+              "ocr"
+            ],
+            "description": "Parsing strategy (auto = text-first; ocr degrades to text extraction with a warning)"
+          },
+          "maxPages": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional cap on the number of pages to parse"
+          }
+        }
+      },
       "Error": {
         "type": "object",
         "required": [
@@ -1840,10 +2805,11 @@
           },
           "error": {
             "type": "string",
-            "description": "Machine-readable error code (see docs/error-codes.md)"
+            "description": "Human-readable error message"
           },
-          "message": {
-            "type": "string"
+          "errorCode": {
+            "type": "string",
+            "description": "Machine-readable error code (see docs/error-codes.md)"
           }
         }
       },
@@ -1977,38 +2943,45 @@
         }
       },
       "BatchScrapeRequest": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ScrapeOptions"
+        "type": "object",
+        "description": "Every `/v1/scrape` body field except `url` is accepted here and applied to each URL. See `ScrapeRequest` for the full set.",
+        "required": [
+          "urls"
+        ],
+        "properties": {
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "minItems": 1,
+            "description": "URLs to scrape. Each is SSRF-validated; invalid entries are reported in invalidUrls."
           },
-          {
-            "type": "object",
-            "required": [
-              "urls"
-            ],
-            "properties": {
-              "urls": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "format": "uri"
-                },
-                "minItems": 1,
-                "description": "URLs to scrape. Each is SSRF-validated; invalid entries are reported in invalidUrls."
-              },
-              "ignoreInvalidUrls": {
-                "type": "boolean",
-                "default": true,
-                "description": "When false, a single invalid URL rejects the whole submit with 400."
-              },
-              "maxConcurrency": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "How many URLs the job scrapes concurrently. Clamped server-side to crawler.max_batch_concurrency."
-              }
-            }
+          "ignoreInvalidUrls": {
+            "type": "boolean",
+            "default": true,
+            "description": "When false, a single invalid URL rejects the whole submit with 400."
+          },
+          "maxConcurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many URLs the job scrapes concurrently. Clamped server-side to crawler.max_batch_concurrency."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutputFormat"
+            },
+            "default": [
+              "markdown"
+            ]
+          },
+          "onlyMainContent": {
+            "type": "boolean",
+            "default": true
           }
-        ]
+        }
       },
       "BatchScrapeAccepted": {
         "type": "object",
@@ -2031,6 +3004,281 @@
               "type": "string"
             },
             "description": "Submitted URLs rejected by parsing or the SSRF guard, verbatim."
+          }
+        }
+      },
+      "OutputFormat": {
+        "type": "string",
+        "enum": [
+          "markdown",
+          "html",
+          "rawHtml",
+          "plainText",
+          "links",
+          "images",
+          "json",
+          "summary",
+          "changeTracking",
+          "screenshot",
+          "network",
+          "emails",
+          "phoneNumbers"
+        ],
+        "description": "`network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
+      },
+      "CrawlOutputFormat": {
+        "type": "string",
+        "enum": [
+          "markdown",
+          "html",
+          "rawHtml",
+          "plainText",
+          "links",
+          "images",
+          "json",
+          "emails",
+          "phoneNumbers"
+        ],
+        "description": "The crawl path runs extraction and the optional LLM `json` pass. It does not produce `summary`, `screenshot` or inline `changeTracking`; use `/v1/scrape` for those."
+      },
+      "ScrapedImages": {
+        "type": "array",
+        "description": "Present when `formats` includes `images`.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri"
+            },
+            "alt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      },
+      "CrawlScrapeOptions": {
+        "type": "object",
+        "description": "Per-page scrape settings. Every key here may also be sent at the top level; an explicit top-level value wins.",
+        "properties": {
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrawlOutputFormat"
+            },
+            "default": [
+              "markdown"
+            ]
+          },
+          "onlyMainContent": {
+            "type": "boolean",
+            "default": true
+          },
+          "jsonSchema": {
+            "type": "object",
+            "description": "JSON Schema for structured extraction, with `formats: [\"json\"]`."
+          },
+          "renderJs": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "null = auto-detect, true = force JS, false = never use a browser tier."
+          },
+          "waitFor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Milliseconds to wait after JS rendering on each page."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Custom HTTP request headers applied to every page the crawl fetches. On a browser render they apply to every request the page makes, subresources included, so avoid cross-origin-sensitive credentials here."
+          }
+        }
+      },
+      "EnrichColumn": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Row key to fill. Must not be `id`."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the cell should contain, in plain language."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "number",
+              "url",
+              "options"
+            ],
+            "default": "text"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed labels for `type: options`. A value that matches none of them comes back `notFound`."
+          }
+        }
+      },
+      "EnrichRequest": {
+        "type": "object",
+        "required": [
+          "rows",
+          "columns"
+        ],
+        "properties": {
+          "rows": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "description": "Flat objects. Non-target values identify the row's entity; a URL or domain value is read first. An `id` (string or number) is echoed as `rowId`."
+          },
+          "columns": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/EnrichColumn"
+            }
+          },
+          "context": {
+            "type": "string",
+            "description": "One line describing the table, used to tell apart entities with the same name."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false,
+            "description": "Refill listed columns even when the row already has a value."
+          },
+          "llmApiKey": {
+            "type": "string"
+          },
+          "llmProvider": {
+            "type": "string"
+          },
+          "llmModel": {
+            "type": "string"
+          }
+        }
+      },
+      "EnrichRow": {
+        "type": "object",
+        "required": [
+          "index",
+          "status",
+          "cells",
+          "usage"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "rowId": {
+            "description": "The row's `id`, echoed untouched.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "incomplete",
+              "failed"
+            ],
+            "description": "`incomplete`: the row ran out of time and cells it never reached are absent. `failed`: no page could be read. Retry both."
+          },
+          "stopReason": {
+            "type": "string",
+            "enum": [
+              "timeout"
+            ],
+            "description": "Set on `incomplete` and `failed` rows when the row ran out of time."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why a `failed` row read no page. A fixed crw message, never upstream text."
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Basis"
+            },
+            "description": "One entry per target column that was looked for, each a per-field evidence record. Status is `supported`, `unverified` or `notFound` (never `unsupported`). An absent column was not reached. Empty when the row had no blank target cells."
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "pages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Pages read for this row."
+              },
+              "searches": {
+                "type": "integer"
+              },
+              "llmUsage": {
+                "type": "object",
+                "description": "Extraction token usage for the row. Informational; may change."
+              }
+            }
+          }
+        }
+      },
+      "EnrichResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "status",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "rows"
+            ],
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EnrichRow"
+                }
+              }
+            }
           }
         }
       }

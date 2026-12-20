@@ -37,3 +37,6 @@ untouched. Run it locally before pushing: `bash scripts/docs-guards.sh`.
 (`openapi-check.yml`) requires to stay byte-equal to what the running binary
 serves at `/openapi.json`. The binary's Axum registration is the real
 source per the root matrix; resync these files from it, don't hand-edit.
+`docs/openapi-3.0.json` (and its crate copy) is generated from
+`docs/openapi.json` by `python3 scripts/openapi-downgrade.py`; CI fails when
+it is stale.

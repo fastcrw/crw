@@ -18,6 +18,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# ── OpenAPI 3.0 copy: generated from docs/openapi.json, needs no binary ──
+python3 scripts/openapi-downgrade.py --check
+
 # ── Binary resolution ────────────────────────────────────────────────────────
 #
 # Honour explicit override; otherwise fall back to the default release-profile
