@@ -23,13 +23,16 @@ fail=0
 # 1. Existence — poll, since npm registry propagation can lag after publish
 #    (same race already fixed for the SDK in verify_npm_sdk.sh). The 0.34.0
 #    release measured more than a minute: the main package read MISSING at
-#    60 s and installed fine a few minutes later, so the poll allows five.
+#    60 s and installed fine a few minutes later. Five minutes was not enough
+#    either: 0.57.0 and 0.60.1 each read one platform package MISSING for the
+#    whole window and found it published a few minutes after (0.60.1: published
+#    03:24, still MISSING at 03:32, present at 03:35 UTC). The poll allows 12.
 #    `crw-mcp` is checked first and is the one that races; once it propagates,
 #    the optionalDeps read and install smoke below succeed too.
 for p in crw-mcp crw-mcp-darwin-x64 crw-mcp-darwin-arm64 \
          crw-mcp-linux-x64 crw-mcp-linux-arm64; do
   actual="MISSING"
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 72); do
     actual=$(npm view "$p@$v" version 2>/dev/null || echo "MISSING")
     [ "$actual" = "$v" ] && break
     sleep 10
