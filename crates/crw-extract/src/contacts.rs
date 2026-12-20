@@ -98,7 +98,7 @@ fn latin_letter(c: char) -> bool {
 }
 
 /// The `hidden` attribute, or an inline `display:none` / `visibility:hidden`.
-fn hidden_attr(e: &scraper::node::Element) -> bool {
+pub(crate) fn hidden_attr(e: &scraper::node::Element) -> bool {
     e.attr("hidden").is_some()
         || e.attr("style").is_some_and(|st| {
             let st: String = st

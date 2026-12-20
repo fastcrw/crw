@@ -1389,6 +1389,13 @@ fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError>
                         .into(),
                 ));
             }
+            if *f == OutputFormat::Headings {
+                return Err(CrwError::InvalidRequest(
+                    "scrapeOptions.formats does not support headings on /v1/search; use \
+                     /v1/scrape. Allowed: markdown, html, rawHtml, links."
+                        .into(),
+                ));
+            }
         }
         if let Some(t) = opts.timeout
             && (t == 0 || t > SEARCH_ENRICH_DEADLINE_MAX_MS)
@@ -1659,6 +1666,9 @@ async fn enrich_with_scrape(
                 network_urls: Vec::new(),
                 parse_rules: None,
                 web_bot_auth: false,
+                // Search has no markdown presentation step.
+                markdown_include_links: None,
+                markdown_include_images: None,
             };
             let deadline = Deadline::from_request_ms(deadline_ms);
             let result = scrape_url(

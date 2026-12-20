@@ -132,7 +132,7 @@ pub fn absolutize_markdown_links(markdown: &str, html: &str, page_url: &str) -> 
 }
 
 /// htmd writes GFM tables and strikethrough; parse them the same way.
-const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
+pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
 
 /// `markdown` parses to `original` with the inline link and image destinations
 /// replaced, in document order, by `destinations`.

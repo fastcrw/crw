@@ -86,6 +86,11 @@ pub(crate) fn validate_crawl_renderer(req: &CrawlRequest, state: &AppState) -> C
             crw_core::network::SCRAPE_ONLY_ERROR.into(),
         ));
     }
+    crw_core::types::validate_markdown_options(
+        &req.formats,
+        req.markdown_include_links,
+        req.markdown_include_images,
+    )?;
     if req.renderer == Some(RequestedRenderer::ImpersonatedHttp) && req.render_js == Some(true) {
         return Err(CrwError::InvalidRequest(
             "renderer 'impersonated-http' never executes JS; remove renderJs:true (or omit it)"
@@ -737,52 +742,60 @@ impl AppState {
                                     deadline,
                                 )
                                 .await;
-                                // Mutate the shared status in place — push one document
+                                // The verdicts and the strip run before taking the
+                                // watch lock: readers block while it is held.
+                                let mut d = scraped.unwrap_or_else(|err| {
+                                    failed_page(&req.url, 0, err.to_string())
+                                });
+                                // `scrape_url` stamps the verdict but this
+                                // path used to push it through untouched,
+                                // so a wall shipped as an ordinary batch
+                                // document (and `/v2`'s adapter drops
+                                // `block`, hiding it completely). Clear the
+                                // shell and count it, exactly as the single
+                                // scrape route does.
+                                // The unrenderable-PDF verdict is not a wall:
+                                // like `/v1/scrape`, let `http_error()` take
+                                // it, so the origin's page stays readable.
+                                // A page that redirected onto a listed host is
+                                // refused here too: stamped as a block, it
+                                // loses its body and is counted below.
+                                if d.block.is_none() {
+                                    d.block = blocklisted_redirect(
+                                        d.metadata.final_url.as_deref(),
+                                        Some(&final_url_screen),
+                                    );
+                                }
+                                let is_wall =
+                                    d.block.as_ref().is_some_and(|b| !b.is_unrenderable_pdf());
+                                if !is_wall && let Some(reason) = d.http_error() {
+                                    d.block = Some(crw_core::types::BlockOutcome {
+                                        vendor: crw_core::types::HTTP_ERROR_VENDOR.to_string(),
+                                        reason,
+                                    });
+                                }
+                                let blocked = d.block.is_some();
+                                // A wall loses its shell, as on `/v1/scrape`; an
+                                // origin error page, a refused PDF included, stays
+                                // readable. (The crawl loop records that PDF as a
+                                // bodyless failed page instead; both count it
+                                // blocked, so billing is the same.)
+                                if is_wall {
+                                    d.clear_body();
+                                }
+                                // Presentation only, after the verdicts.
+                                crw_extract::md_strip::present_markdown(
+                                    &mut d,
+                                    req.markdown_include_links != Some(false),
+                                    req.markdown_include_images != Some(false),
+                                );
+                                // Mutate the shared status in place: push one document
                                 // and bump the counter without cloning the whole
                                 // accumulated Vec on every completion (avoids O(n^2)
                                 // copying on large batches). A failed scrape still
                                 // advances `completed`.
                                 tx.send_modify(|st| {
-                                    let mut d = scraped.unwrap_or_else(|err| {
-                                        failed_page(&req.url, 0, err.to_string())
-                                    });
-                                    // `scrape_url` stamps the verdict but this
-                                    // path used to push it through untouched,
-                                    // so a wall shipped as an ordinary batch
-                                    // document (and `/v2`'s adapter drops
-                                    // `block`, hiding it completely). Clear the
-                                    // shell and count it, exactly as the single
-                                    // scrape route does.
-                                    // The unrenderable-PDF verdict is not a wall:
-                                    // like `/v1/scrape`, let `http_error()` take
-                                    // it, so the origin's page stays readable.
-                                    // A page that redirected onto a listed host is
-                                    // refused here too: stamped as a block, it
-                                    // loses its body and is counted below.
-                                    if d.block.is_none() {
-                                        d.block = blocklisted_redirect(
-                                            d.metadata.final_url.as_deref(),
-                                            Some(&final_url_screen),
-                                        );
-                                    }
-                                    let is_wall =
-                                        d.block.as_ref().is_some_and(|b| !b.is_unrenderable_pdf());
-                                    if !is_wall && let Some(reason) = d.http_error() {
-                                        d.block = Some(crw_core::types::BlockOutcome {
-                                            vendor: crw_core::types::HTTP_ERROR_VENDOR.to_string(),
-                                            reason,
-                                        });
-                                    }
-                                    if d.block.is_some() {
-                                        // A wall loses its shell, as on
-                                        // `/v1/scrape`; an origin error page,
-                                        // a refused PDF included, stays readable.
-                                        // (The crawl loop records that PDF as a
-                                        // bodyless failed page instead; both count
-                                        // it blocked, so billing is the same.)
-                                        if is_wall {
-                                            d.clear_body();
-                                        }
+                                    if blocked {
                                         st.blocked += 1;
                                     }
                                     st.data.push(d);
@@ -1269,6 +1282,8 @@ mod tests {
             proxy_rotation: None,
             headers: std::collections::HashMap::new(),
             parse_rules: None,
+            markdown_include_links: None,
+            markdown_include_images: None,
         }
     }
 

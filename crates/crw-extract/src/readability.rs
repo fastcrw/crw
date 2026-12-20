@@ -1093,9 +1093,152 @@ pub fn extract_images(html: &str, base_url: &str) -> Vec<ScrapedImage> {
     images
 }
 
+/// Most headings returned for one page.
+pub const MAX_HEADINGS: usize = 500;
+/// Most characters kept of one heading's text.
+const MAX_HEADING_CHARS: usize = 1_000;
+/// Most bytes of heading text returned for one page.
+const MAX_HEADINGS_BYTES: usize = 256 * 1024;
+
+/// The page outline: every `h1` to `h6` of the full document, in order, its
+/// text whitespace-collapsed. Skips headings with no text and anything inside
+/// `<template>`, `<script>`, `<noscript>`, `<style>`, or an element hidden by
+/// the `hidden` attribute, `aria-hidden="true"` or an inline style. The
+/// second value is the warning when a cap cut the list short.
+pub fn extract_headings(html: &str) -> (Vec<crw_core::types::Heading>, Option<String>) {
+    use ego_tree::iter::Edge;
+    use scraper::Node;
+
+    let doc = Html::parse_document(html);
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    let mut hidden_depth = 0usize;
+    // The heading being read: its level, node and raw text so far.
+    let mut current: Option<(u8, ego_tree::NodeId, String)> = None;
+    for edge in doc.tree.root().traverse() {
+        match edge {
+            Edge::Open(node) => match node.value() {
+                Node::Element(e) => {
+                    let hides = matches!(e.name(), "template" | "script" | "noscript" | "style")
+                        || (!matches!(e.name(), "html" | "body")
+                            && (crate::contacts::hidden_attr(e)
+                                || e.attr("aria-hidden")
+                                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))));
+                    if hidden_depth > 0 || hides {
+                        hidden_depth += 1;
+                        continue;
+                    }
+                    let level = match e.name() {
+                        "h1" => 1,
+                        "h2" => 2,
+                        "h3" => 3,
+                        "h4" => 4,
+                        "h5" => 5,
+                        "h6" => 6,
+                        _ => 0,
+                    };
+                    // A heading inside a heading reads as part of its text.
+                    match &mut current {
+                        None if level > 0 => current = Some((level, node.id(), String::new())),
+                        Some((_, _, text)) if e.name() == "br" => text.push(' '),
+                        _ => {}
+                    }
+                }
+                Node::Text(t) if hidden_depth == 0 => {
+                    // Raw text is bounded too, before the collapse.
+                    if let Some((_, _, text)) = &mut current
+                        && text.len() < MAX_HEADING_CHARS * 8
+                    {
+                        text.push_str(t);
+                    }
+                }
+                _ => {}
+            },
+            Edge::Close(node) => {
+                if node.value().is_element() && hidden_depth > 0 {
+                    hidden_depth -= 1;
+                    continue;
+                }
+                let Some((level, _, raw)) = current.take_if(|(_, id, _)| *id == node.id()) else {
+                    continue;
+                };
+                let text: String = raw
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(MAX_HEADING_CHARS)
+                    .collect();
+                if text.is_empty() {
+                    continue;
+                }
+                if out.len() == MAX_HEADINGS {
+                    return (out, Some(format!("headings truncated at {MAX_HEADINGS}")));
+                }
+                total += text.len();
+                if total > MAX_HEADINGS_BYTES {
+                    return (out, Some("headings truncated at 256 KiB".to_string()));
+                }
+                out.push(crw_core::types::Heading { level, text });
+            }
+        }
+    }
+    (out, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_in_order_with_levels_and_collapsed_text() {
+        let html = "<html><body><h1>  Title\n  here </h1><p>x</p>\
+            <h2>Install<br>guide</h2><section><h3><a href=\"/a\">Linked</a> <code>api</code></h3></section>\
+            <h4> </h4><h6>Deep</h6></body></html>";
+        let (h, warning) = extract_headings(html);
+        let got: Vec<(u8, &str)> = h.iter().map(|h| (h.level, h.text.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, "Title here"),
+                (2, "Install guide"),
+                (3, "Linked api"),
+                (6, "Deep")
+            ]
+        );
+        assert!(warning.is_none());
+    }
+
+    #[test]
+    fn hidden_headings_are_skipped() {
+        let html = "<body hidden><h1>Shown</h1>\
+            <div hidden><h2>Attr</h2></div>\
+            <h2 aria-hidden=\"true\">Aria</h2>\
+            <div style=\"display: none\"><h2>Styled</h2></div>\
+            <template><h2>Tpl</h2></template>\
+            <noscript><h2>NoJs</h2></noscript>\
+            <h2>Half<span hidden> secret</span></h2></body>";
+        let (h, _) = extract_headings(html);
+        let got: Vec<&str> = h.iter().map(|h| h.text.as_str()).collect();
+        assert_eq!(got, vec!["Shown", "Half"]);
+    }
+
+    #[test]
+    fn headings_are_capped_with_a_warning() {
+        let many = "<h2>x</h2>".repeat(MAX_HEADINGS + 3);
+        let (h, warning) = extract_headings(&many);
+        assert_eq!(h.len(), MAX_HEADINGS);
+        assert_eq!(warning.as_deref(), Some("headings truncated at 500"));
+
+        let long = format!("<h1>{}</h1>", "a".repeat(5_000));
+        let (h, _) = extract_headings(&long);
+        assert_eq!(h[0].text.chars().count(), MAX_HEADING_CHARS);
+
+        let big = format!("<h2>{}</h2>", "b".repeat(900)).repeat(300);
+        let (h, warning) = extract_headings(&big);
+        assert_eq!(warning.as_deref(), Some("headings truncated at 256 KiB"));
+        assert_eq!(h.len(), MAX_HEADINGS_BYTES / 900);
+    }
 
     #[test]
     fn extracts_article_content() {

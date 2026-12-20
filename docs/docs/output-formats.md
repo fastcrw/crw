@@ -21,6 +21,7 @@ Request multiple formats in a single scrape call.
 | Phone Numbers | `phoneNumbers` | Phone numbers on the whole page, as E.164 (`+14155550199`). `/v1` only, no model call |
 | Parse | `parse` | Fields picked out of the page by your CSS rules in `parseRules`, returned in `data.parsed`. `/v1` only, no model call. See [Parse](#parse) |
 | Links With Text | `linksWithText` | The `links` URLs with each link's anchor text, as `{ url, text }`. `/v1` only. See [Links With Text](#links-with-text) |
+| Headings | `headings` | The page outline, `h1` to `h6` as `{ level, text }` in document order. `/v1` only, no model call. See [Headings](#headings) |
 | Extract | `extract` | Alias for `json` — accepted for Firecrawl compatibility |
 
 ## Which Format Should You Choose?
@@ -61,6 +62,65 @@ The default and most commonly used format. crw uses `fast_html2md` for conversio
 5. Last resort: fall back to plain text
 
 This ensures you always get meaningful output, even from unusual page structures.
+
+### Markdown without links or images
+
+Two switches trim the returned markdown before it reaches a model, where link destinations and image
+references cost tokens and carry nothing the model can read:
+
+- `markdownIncludeLinks: false` writes each link as its text alone: `[install docs](https://...)` becomes
+  `install docs`. Reference links lose their definitions, and an autolink keeps its address. A heading permalink
+  whose text is only `#` (`## Setup [#](#setup)`) goes entirely.
+- `markdownIncludeImages: false` removes images, alt text included. A link that held only an image goes with it,
+  and a line or list item left empty is dropped. Where an image sat between two words, one space stays.
+
+Both default to `true`. They work on `/v1/scrape`, `/v1/batch/scrape` and `/v1/crawl` (top level or in
+`scrapeOptions`), and on the `crw_scrape` MCP tool. In the CLI: `crw scrape --no-links --no-images`, also on
+`crw crawl`.
+
+On the Rust book's installation page this cuts the markdown from 6,816 to 5,788 bytes:
+
+```bash
+curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://doc.rust-lang.org/book/ch01-01-installation.html",
+    "formats": ["markdown"],
+    "markdownIncludeLinks": false,
+    "markdownIncludeImages": false
+  }'
+```
+
+The start of the default markdown:
+
+```markdown
+## [Installation](https://doc.rust-lang.org/book/ch01-01-installation.html#installation)
+
+Note: If you prefer not to use `rustup` for some reason, please see the [Other Rust Installation Methods page](https://forge.rust-lang.org/infra/other-installation-methods.html) for more options.
+```
+
+The same lines with both switches off:
+
+```markdown
+## Installation
+
+Note: If you prefer not to use `rustup` for some reason, please see the Other Rust Installation Methods page for more options.
+```
+
+What they never change:
+
+- Code. Fenced blocks, indented blocks and inline code spans keep every byte.
+- Anything but `markdown`. `sourceHash`, `chunks`, `json`, `summary` and the success verdict all read the full
+  markdown, so a page answers the same way with the switches on or off; `sourceHash` does not reproduce from the
+  trimmed text.
+- An unsafe result. If removing a link would change how the rest of the page reads (link text such as `1. Intro`
+  alone on a line would turn into a list), the markdown comes back unchanged with the warning
+  `markdown options not applied: ...`. A numbered list whose first item is only an image is one such case
+  today: dropping that item would renumber the list.
+
+Setting either to `false` without `markdown` in `formats` is a 400. `/v1/search` and the `/v2` surfaces do not
+take them.
 
 ## HTML
 
@@ -315,6 +375,53 @@ Each of these is a 400 before anything is fetched: one of the three fields witho
 
 `/v2/scrape` and `/firecrawl/v2/scrape` keep the Firecrawl-compatible screenshot options (`screenshot`, `screenshot@fullPage`).
 
+## Headings
+
+`headings` returns the page outline with no model call: every `h1` to `h6` of the whole page (before the
+main-content cut, so a heading in a sidebar counts), in document order.
+
+- `text` is whitespace-collapsed and capped at 1,000 characters; headings with no text are skipped.
+- Hidden headings are skipped: inside `hidden`, `aria-hidden="true"` or an inline `display: none`, and anything in
+  `<template>`, `<script>`, `<noscript>` or `<style>`.
+- At most 500 headings and 256 KiB of text; a capped list adds the warning `headings truncated at 500` or
+  `headings truncated at 256 KiB`.
+- PDFs and office documents return `[]`: no heading structure is read from them.
+
+It works on `/v1/scrape`, `/v1/batch/scrape` and `/v1/crawl`. `/v1/search` rejects it in `scrapeOptions`, and
+the `/v2` surfaces do not accept it. In the CLI: `crw scrape --format headings` prints one `#`-prefixed line per
+heading.
+
+```json
+{
+  "url": "https://doc.rust-lang.org/book/ch01-01-installation.html",
+  "formats": ["headings"]
+}
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "headings": [
+      { "level": 2, "text": "Keyboard shortcuts" },
+      { "level": 1, "text": "The Rust Programming Language" },
+      { "level": 2, "text": "Installation" },
+      { "level": 3, "text": "Command Line Notation" },
+      { "level": 3, "text": "Installing rustup on Linux or macOS" },
+      { "level": 3, "text": "Installing rustup on Windows" },
+      { "level": 3, "text": "Troubleshooting" },
+      { "level": 3, "text": "Updating and Uninstalling" },
+      { "level": 3, "text": "Reading the Local Documentation" },
+      { "level": 3, "text": "Using Text Editors and IDEs" },
+      { "level": 3, "text": "Working Offline with This Book" }
+    ]
+  }
+}
+```
+
+`Keyboard shortcuts` heads the page's keyboard-help popup, which a stylesheet hides rather than the HTML: the
+outline reads the markup, not the rendered layout.
+
 ## Summary (LLM)
 
 Sends the scraped markdown to an LLM and returns a short prose digest of the page in `data.summary`. Token usage is reported in `data.llmUsage`.
@@ -482,6 +589,7 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `phoneNumbers` | `string[] / null` | `formats` includes `phoneNumbers` |
 | `parsed` | `object / null` | `formats` includes `parse` and the page is HTML |
 | `linksWithText` | `object[] / null` | `formats` includes `linksWithText` |
+| `headings` | `{ level, text }[] / null` | `formats` includes `headings` |
 | `json` | `object / null` | `formats` includes `json` AND `jsonSchema` provided AND LLM configured |
 | `summary` | `string / null` | `formats` includes `summary` AND LLM configured |
 | `changeTracking` | `object / null` | `formats` includes `changeTracking` |

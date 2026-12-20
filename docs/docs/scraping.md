@@ -148,6 +148,8 @@ That is the default CRW success shape: requested content plus a compact metadata
 | `url` | string | required | URL to scrape |
 | `formats` | string[] | `["markdown"]` | `markdown`, `html`, `rawHtml`, `plainText`, `links`, `json`, `summary`, `changeTracking` |
 | `onlyMainContent` | boolean | `true` | Remove nav, footer, and boilerplate before conversion |
+| `markdownIncludeLinks` | boolean | `true` | `false` writes each markdown link as its text alone. See [Markdown without links or images](output-formats.md#markdown-without-links-or-images) |
+| `markdownIncludeImages` | boolean | `true` | `false` removes markdown images, alt text included |
 | `renderJs` | boolean or null | `null` | `null` auto-detects, `true` forces browser rendering, `false` stays HTTP-only |
 | `waitFor` | number | -- | Milliseconds to wait after JS rendering |
 | `renderer` | string | `auto` | Pin to a specific renderer: `auto`, `lightpanda`, `chrome`, `chrome_proxy`, `camoufox`, or `impersonated-http`. Self-hosted instances can also configure `playwright`; the managed cloud does not run it, and pinning a tier an instance has not configured returns HTTP 400. `GET /v1/capabilities` reports the tiers a given instance actually has. Browser-tier values hard-pin (no fallback) and imply `renderJs:true` unless `renderJs:false` is set explicitly; `impersonated-http` is a JS-less Chrome-TLS-impersonating HTTP tier that never implies `renderJs`. It needs a build with `--features impersonated` (the published Docker image has it; `[renderer.impersonated] enabled = false` turns it off at runtime). Check `GET /v1/capabilities` for the tiers a given instance actually serves. See [JS rendering](#js-rendering) |

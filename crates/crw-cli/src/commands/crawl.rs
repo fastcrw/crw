@@ -69,6 +69,14 @@ pub struct CrawlArgs {
     /// CSS rule map for `--format parse`: inline JSON or @path/to/rules.json.
     #[arg(long, value_name = "RULES")]
     pub parse_rules: Option<String>,
+
+    /// Markdown without link destinations: each link keeps only its text
+    #[arg(long)]
+    pub no_links: bool,
+
+    /// Markdown without images (alt text included)
+    #[arg(long)]
+    pub no_images: bool,
 }
 
 pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
@@ -165,7 +173,13 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         Format::PhoneNumbers => OutputFormat::PhoneNumbers,
         Format::Parse => OutputFormat::Parse,
         Format::LinksWithText => OutputFormat::LinksWithText,
+        Format::Headings => OutputFormat::Headings,
     };
+    crate::commands::scrape::check_markdown_switches(
+        args.no_links,
+        args.no_images,
+        &[output_format],
+    )?;
 
     let crawl_req = CrawlRequest {
         url: args.url.clone(),
@@ -183,6 +197,8 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         // No CLI flag for per-request headers, same as `crw scrape`.
         headers: std::collections::HashMap::new(),
         parse_rules,
+        markdown_include_links: args.no_links.then_some(false),
+        markdown_include_images: args.no_images.then_some(false),
     };
 
     let id = Uuid::new_v4();
@@ -248,6 +264,13 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
 
         // Output new results
         for data in state.data.iter().skip(last_completed) {
+            for w in data
+                .warnings
+                .iter()
+                .filter(|w| w.starts_with(crw_extract::md_strip::NOT_APPLIED))
+            {
+                eprintln!("warning: {w} ({})", data.metadata.source_url);
+            }
             let content = page_content(&args.format, data);
             if content.is_empty() {
                 empty += 1;
@@ -353,6 +376,7 @@ fn page_content(format: &Format, data: &ScrapeData) -> String {
         Format::LinksWithText => {
             crate::commands::scrape::links_with_text_lines(data.links_with_text.clone())
         }
+        Format::Headings => crate::commands::scrape::headings_outline(data.headings.as_deref()),
         Format::Images => data
             .images
             .clone()
@@ -390,7 +414,8 @@ fn file_extension(format: &Format) -> &'static str {
         | Format::Images
         | Format::Emails
         | Format::PhoneNumbers
-        | Format::LinksWithText => "txt",
+        | Format::LinksWithText
+        | Format::Headings => "txt",
     }
 }
 

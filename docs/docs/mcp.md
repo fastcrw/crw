@@ -243,6 +243,8 @@ For cloud mode and file-based configs, continue in [MCP Client Setup](#mcp-clien
 | `url` | string | **yes** | The URL to scrape |
 | `formats` | string[] | no | `markdown`, `html`, `plainText`, `links`, `images`, `summary` (summary needs a server LLM) |
 | `onlyMainContent` | boolean | no | Strip nav/footer (default: true) |
+| `markdownIncludeLinks` | boolean | no | `false`: each link keeps only its text in the markdown (default: true) |
+| `markdownIncludeImages` | boolean | no | `false`: no images in the markdown (default: true) |
 | `includeTags` | string[] | no | CSS selectors to keep |
 | `excludeTags` | string[] | no | CSS selectors to remove |
 | `renderJs` | boolean | no | Enable JS rendering via a CDP browser |

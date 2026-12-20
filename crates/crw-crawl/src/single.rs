@@ -257,6 +257,11 @@ pub async fn scrape_url(
 /// per URL labelled as a block.
 pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
     let actions = crw_core::actions::parse_actions(req.actions.as_ref(), req.wait_for)?;
+    crw_core::types::validate_markdown_options(
+        &req.formats,
+        req.markdown_include_links,
+        req.markdown_include_images,
+    )?;
     if req.web_bot_auth {
         validate_web_bot_auth(req, !actions.is_empty())?;
     }

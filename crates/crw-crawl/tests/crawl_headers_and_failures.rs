@@ -54,6 +54,8 @@ fn request(url: String) -> CrawlRequest {
         proxy_rotation: None,
         headers: std::collections::HashMap::new(),
         parse_rules: None,
+        markdown_include_links: None,
+        markdown_include_images: None,
     }
 }
 

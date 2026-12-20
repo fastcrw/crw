@@ -121,6 +121,8 @@ async fn crawl(renderer: Arc<FallbackRenderer>, url: String) -> CrawlState {
             proxy_rotation: None,
             headers: std::collections::HashMap::new(),
             parse_rules: None,
+            markdown_include_links: None,
+            markdown_include_images: None,
         },
         renderer,
         max_concurrency: 1,

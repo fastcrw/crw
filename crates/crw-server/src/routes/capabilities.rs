@@ -254,6 +254,7 @@ const BASE_FORMATS: &[&str] = &[
     "phoneNumbers",
     "parse",
     "linksWithText",
+    "headings",
 ];
 
 /// Formats that additionally need an LLM (server key or per-request BYOK key).

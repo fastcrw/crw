@@ -159,6 +159,8 @@ Poll response:
 | `max_pages` | number | alias | Snake_case alias for `maxPages` |
 | `formats` | string[] | `["markdown"]` | Output formats for each page |
 | `onlyMainContent` | boolean | `true` | Remove boilerplate content before conversion |
+| `markdownIncludeLinks` | boolean | `true` | `false` writes, on every page, each markdown link as its text alone. See [Markdown without links or images](output-formats.md#markdown-without-links-or-images) |
+| `markdownIncludeImages` | boolean | `true` | `false` removes markdown images, alt text included |
 | `jsonSchema` | object | -- | Optional schema for structured extraction per page |
 | `renderJs` | boolean or null | `null` | `true` forces JS on every page, `false` skips JS, `null` uses auto-detect or the server's `render_js_default` |
 | `waitFor` | number | -- | Milliseconds to wait after JS rendering on each page |

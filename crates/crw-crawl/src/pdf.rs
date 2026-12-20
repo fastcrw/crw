@@ -559,6 +559,11 @@ fn build_scrape_data(
         }
         Vec::new()
     });
+    // No heading structure is read from a document; a readable one answers
+    // with an empty outline, an empty conversion with nothing, as above.
+    let headings = (formats.contains(&OutputFormat::Headings)
+        && !extract.markdown.trim().is_empty())
+    .then(Vec::new);
 
     ScrapeData {
         network: None,
@@ -584,6 +589,7 @@ fn build_scrape_data(
         phone_numbers,
         parsed,
         links_with_text,
+        headings,
         json: None,
         summary: None,
         llm_usage: None,
@@ -1066,6 +1072,27 @@ mod tests {
         // A parse-only document delivered nothing, so it is not billed.
         assert!(data.has_no_content(&[OutputFormat::Parse]));
         assert!(!data.has_no_content(&req.formats));
+    }
+
+    #[test]
+    fn build_scrape_data_headings_are_an_empty_outline_unless_the_conversion_failed() {
+        let req = ScrapeRequest {
+            formats: vec![OutputFormat::Headings],
+            ..Default::default()
+        };
+        let data = build_scrape_data(sample_extract(), &req, &test_source(), 0);
+        assert_eq!(data.headings, Some(vec![]));
+        assert!(!data.has_no_content(&req.formats));
+        let data = empty_pdf_scrape_data(&req, &test_source(), 0);
+        assert!(data.headings.is_none());
+        assert!(data.has_no_content(&req.formats));
+        // Not asked for, not present.
+        let plain = ScrapeRequest::default();
+        assert!(
+            build_scrape_data(sample_extract(), &plain, &test_source(), 0)
+                .headings
+                .is_none()
+        );
     }
 
     #[test]

@@ -1878,6 +1878,16 @@
             "type": "boolean",
             "default": false,
             "description": "Sign the request with the server's Web Bot Auth key (RFC 9421 HTTP Message Signatures with Ed25519), so a site that verifies signed bots can identify this server. Needs `web_bot_auth.private_key` set on the server, or the request is a 400. HTTP renderer only: a signed scrape refuses a `renderer` other than `auto`, `renderJs: true`, a `waitFor` above 0, non-empty `actions`, the `screenshot` and `network` formats, `proxy`, `proxyList`, `proxyRotation`, `country`, `stealth: true`, credentials in the URL, and the `Authorization`, `Cookie`, `Proxy-Authorization`, `Host`, `User-Agent` and signature headers. It honours robots.txt for every hop (403 `robots_disallowed`), follows redirects itself and signs each hop, and never reads or writes the page cache. Any other endpoint (crawl, map, search, extract, enrich, MCP and the rest) refuses it with a 400."
+          },
+          "markdownIncludeLinks": {
+            "type": "boolean",
+            "default": true,
+            "description": "Set false to write each markdown link as its text alone: inline and reference links keep their text, an autolink keeps its address, and reference definitions nothing kept uses are removed. Code is never edited. Applies to the returned `markdown` only, after every verdict: `sourceHash`, `chunks`, `json` and `summary` read the full markdown. Needs `markdown` in `formats` when false (400 otherwise). If the result would not read as the original minus the links, the markdown is returned unchanged with a warning. `/v1` only."
+          },
+          "markdownIncludeImages": {
+            "type": "boolean",
+            "default": true,
+            "description": "Set false to remove markdown images, alt text included; a link or emphasis left with nothing visible goes with them, as does a line left empty. Same rules as `markdownIncludeLinks`. `/v1` only."
           }
         }
       },
@@ -2037,6 +2047,27 @@
                   "type": "string"
                 },
                 "description": "Present when `formats` includes `phoneNumbers`: E.164 numbers (`+14155550199`) from `tel:` links, JSON-LD and visible text, deduplicated, at most 100. A national number with no country code is returned only when it is a formatted North American number. `/v1` only."
+              },
+              "headings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "level",
+                    "text"
+                  ],
+                  "properties": {
+                    "level": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 6
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "description": "Present (possibly empty) when `formats` includes `headings`: every `h1` to `h6` of the whole page in document order, text whitespace-collapsed and at most 1,000 characters, hidden elements skipped, at most 500 entries and 256 KiB (a warning names the cap that was hit). Documents return an empty list. `/v1` only."
               },
               "parsed": {
                 "type": "object",
@@ -2359,6 +2390,16 @@
               "random",
               "sticky_per_host"
             ]
+          },
+          "markdownIncludeLinks": {
+            "type": "boolean",
+            "default": true,
+            "description": "As on `/v1/scrape`, for every page."
+          },
+          "markdownIncludeImages": {
+            "type": "boolean",
+            "default": true,
+            "description": "As on `/v1/scrape`, for every page."
           }
         }
       },
@@ -3061,7 +3102,8 @@
           "emails",
           "phoneNumbers",
           "parse",
-          "linksWithText"
+          "linksWithText",
+          "headings"
         ],
         "description": "`network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
       },
@@ -3078,7 +3120,8 @@
           "emails",
           "phoneNumbers",
           "parse",
-          "linksWithText"
+          "linksWithText",
+          "headings"
         ],
         "description": "The crawl path runs extraction and the optional LLM `json` pass. It does not produce `summary`, `screenshot` or inline `changeTracking`; use `/v1/scrape` for those."
       },
@@ -3145,6 +3188,16 @@
               "type": "string"
             },
             "description": "Custom HTTP request headers applied to every page the crawl fetches. On a browser render they apply to every request the page makes, subresources included, so avoid cross-origin-sensitive credentials here."
+          },
+          "markdownIncludeLinks": {
+            "type": "boolean",
+            "default": true,
+            "description": "As on `/v1/scrape`, for every page."
+          },
+          "markdownIncludeImages": {
+            "type": "boolean",
+            "default": true,
+            "description": "As on `/v1/scrape`, for every page."
           }
         }
       },

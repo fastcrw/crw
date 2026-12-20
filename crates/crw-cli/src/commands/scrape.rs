@@ -24,6 +24,7 @@ pub enum Format {
     Parse,
     /// Links with their anchor text, one `url<TAB>text` line each.
     LinksWithText,
+    Headings,
 }
 
 #[derive(Args)]
@@ -96,6 +97,14 @@ pub struct ScrapeArgs {
     /// Same grammar as the API's `parseRules`.
     #[arg(long, value_name = "RULES")]
     pub parse_rules: Option<String>,
+
+    /// Markdown without link destinations: each link keeps only its text
+    #[arg(long)]
+    pub no_links: bool,
+
+    /// Markdown without images (alt text included)
+    #[arg(long)]
+    pub no_images: bool,
 }
 
 /// Read and validate `--parse-rules` before anything is fetched. A bad rule
@@ -314,8 +323,11 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             Format::PhoneNumbers => vec![OutputFormat::PhoneNumbers],
             Format::Parse => vec![OutputFormat::Parse],
             Format::LinksWithText => vec![OutputFormat::LinksWithText],
+            Format::Headings => vec![OutputFormat::Headings],
         }
     };
+
+    check_markdown_switches(args.no_links, args.no_images, &request_formats)?;
 
     // Two-phase fetch when `--js` is *not* explicitly set: try HTTP-only first
     // (no browser spawn cost), then escalate to a JS-capable renderer only if
@@ -605,6 +617,13 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
         return Ok(());
     }
 
+    let mut data = data;
+    if let Some(w) =
+        crw_extract::md_strip::present_markdown(&mut data, !args.no_links, !args.no_images)
+    {
+        eprintln!("warning: {w}");
+    }
+
     let content = match args.format {
         Format::Markdown => data.markdown.unwrap_or_default(),
         Format::Json => match serde_json::to_string_pretty(&data) {
@@ -622,6 +641,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
         Format::PhoneNumbers => data.phone_numbers.unwrap_or_default().join("\n"),
         Format::Parse => parsed_json(data.parsed.as_ref()),
         Format::LinksWithText => links_with_text_lines(data.links_with_text),
+        Format::Headings => headings_outline(data.headings.as_deref()),
         Format::Images => data
             .images
             .unwrap_or_default()
@@ -641,6 +661,30 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
         None => print!("{content}"),
     }
     Ok(())
+}
+
+/// `--no-links` / `--no-images` edit markdown; refuse them when none is
+/// requested, as the API answers a 400.
+pub(crate) fn check_markdown_switches(
+    no_links: bool,
+    no_images: bool,
+    formats: &[OutputFormat],
+) -> Result<(), CmdError> {
+    if (no_links || no_images) && !formats.contains(&OutputFormat::Markdown) {
+        eprintln!("error: --no-links and --no-images apply to markdown output");
+        return Err(CmdError::code_only(1));
+    }
+    Ok(())
+}
+
+/// One `#`-prefixed line per heading, as the page outline.
+pub(crate) fn headings_outline(headings: Option<&[crw_core::types::Heading]>) -> String {
+    headings
+        .unwrap_or_default()
+        .iter()
+        .map(|h| format!("{} {}", "#".repeat(h.level.into()), h.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Print one optional-capabilities hint after the first config-free scrape.
@@ -811,9 +855,11 @@ async fn run_local_file(
             Format::PhoneNumbers => vec![OutputFormat::PhoneNumbers],
             Format::Parse => vec![OutputFormat::Parse],
             Format::LinksWithText => vec![OutputFormat::LinksWithText],
+            Format::Headings => vec![OutputFormat::Headings],
         }
     };
 
+    check_markdown_switches(args.no_links, args.no_images, &formats)?;
     let req = ScrapeRequest {
         formats,
         json_schema: extract_schema,
@@ -851,6 +897,7 @@ async fn run_local_file(
         return Err(CmdError::code_only(1));
     }
 
+    crw_extract::md_strip::present_markdown(&mut data, !args.no_links, !args.no_images);
     for w in &data.warnings {
         eprintln!("warning: {w}");
     }
@@ -876,6 +923,7 @@ async fn run_local_file(
             Format::PhoneNumbers => data.phone_numbers.unwrap_or_default().join("\n"),
             Format::Parse => parsed_json(data.parsed.as_ref()),
             Format::LinksWithText => links_with_text_lines(data.links_with_text),
+            Format::Headings => headings_outline(data.headings.as_deref()),
             Format::Images => data
                 .images
                 .unwrap_or_default()
@@ -983,6 +1031,9 @@ fn build_request(
         cache_scope: None,
         store_in_cache: None,
         web_bot_auth: false,
+        // Applied after the scrape (`present_markdown`), not in it.
+        markdown_include_links: None,
+        markdown_include_images: None,
     }
 }
 
@@ -1133,9 +1184,52 @@ mod tests {
                 "emails",
                 "phone-numbers",
                 "parse",
-                "links-with-text"
+                "links-with-text",
+                "headings"
             ]
         );
+    }
+
+    #[test]
+    fn markdown_switches_parse_and_need_markdown() {
+        let args = parse(&["--no-links", "--no-images", "https://example.com"]).unwrap();
+        assert!(args.no_links && args.no_images);
+        let args = parse(&["https://example.com"]).unwrap();
+        assert!(!args.no_links && !args.no_images);
+
+        let md = [OutputFormat::Markdown];
+        let links = [OutputFormat::Links];
+        assert!(check_markdown_switches(true, true, &md).is_ok());
+        assert!(check_markdown_switches(false, false, &links).is_ok());
+        assert_eq!(
+            check_markdown_switches(true, false, &links)
+                .unwrap_err()
+                .code,
+            1
+        );
+        assert_eq!(
+            check_markdown_switches(false, true, &links)
+                .unwrap_err()
+                .code,
+            1
+        );
+    }
+
+    #[test]
+    fn headings_print_as_an_outline() {
+        use crw_core::types::Heading;
+        let h = vec![
+            Heading {
+                level: 1,
+                text: "Guide".into(),
+            },
+            Heading {
+                level: 3,
+                text: "Install".into(),
+            },
+        ];
+        assert_eq!(headings_outline(Some(&h)), "# Guide\n### Install");
+        assert_eq!(headings_outline(None), "");
     }
 
     // ---- other flags --------------------------------------------------
@@ -1483,6 +1577,8 @@ mod tests {
             llm_model: None,
             llm_base_url: None,
             parse_rules: None,
+            no_links: false,
+            no_images: false,
         }
     }
 
@@ -1539,6 +1635,8 @@ mod tests {
             timeout: 1_000,
             out: None,
             parse_rules: Some(r#"{"a": "h2 ~ p"}"#.into()),
+            no_links: false,
+            no_images: false,
         };
         assert_eq!(
             crate::commands::crawl::run(crawl).await.unwrap_err().code,
