@@ -2,6 +2,14 @@
 
 All notable changes to CRW are documented here.
 
+## [0.60.1](https://github.com/fastcrw/crw/compare/v0.60.0...v0.60.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **api:** generate the OpenAPI 3.0 spec from the 3.1 spec ([59ec030](https://github.com/fastcrw/crw/commit/59ec0308f2e3571cc9a2f3b1b764b6ccc5df013c)), closes [#915](https://github.com/fastcrw/crw/issues/915)
+* **deps:** clear RustSec advisories and check them daily ([68b586b](https://github.com/fastcrw/crw/commit/68b586b056372f1ce8e801948e973f1fc63e714e)), closes [#915](https://github.com/fastcrw/crw/issues/915)
+
 ## [0.60.0](https://github.com/fastcrw/crw/compare/v0.59.0...v0.60.0) (2026-12-19)
 
 
