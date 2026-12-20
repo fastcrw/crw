@@ -59,6 +59,7 @@ fn main() {
                 debug: false,
                 debug_sink: None,
                 normalize_tables: false,
+                parse_rules: None,
             })
             .ok()
             .and_then(|d| d.markdown)

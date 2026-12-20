@@ -624,6 +624,7 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
                 debug: false,
                 debug_sink: None,
                 normalize_tables,
+                parse_rules: req.parse_rules.clone(),
             })
             .await
             {

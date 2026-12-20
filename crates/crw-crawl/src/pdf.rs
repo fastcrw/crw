@@ -549,6 +549,16 @@ fn build_scrape_data(
     } else {
         crw_extract::contact_fields(formats, &extract.markdown, true, &mut warnings)
     };
+    // A document has no DOM for CSS rules, and no anchors, as with `links`.
+    let parsed = crw_extract::parse_rules::parsed_field(formats, None, None, &mut warnings);
+    let links_with_text = formats.contains(&OutputFormat::LinksWithText).then(|| {
+        if links.is_none() {
+            warnings.push(
+                "pdf_links_unavailable: link extraction is not supported for PDF sources".into(),
+            );
+        }
+        Vec::new()
+    });
 
     ScrapeData {
         network: None,
@@ -572,6 +582,8 @@ fn build_scrape_data(
         images: None,
         emails,
         phone_numbers,
+        parsed,
+        links_with_text,
         json: None,
         summary: None,
         llm_usage: None,
@@ -1029,6 +1041,31 @@ mod tests {
         let data = empty_pdf_scrape_data(&req, &test_source(), 0);
         assert!(data.emails.is_none() && data.phone_numbers.is_none());
         assert!(data.has_no_content(&req.formats));
+    }
+
+    #[test]
+    fn build_scrape_data_parse_needs_html_and_links_with_text_is_empty() {
+        let req = ScrapeRequest {
+            formats: vec![OutputFormat::Parse, OutputFormat::LinksWithText],
+            parse_rules: Some(serde_json::json!({"t": "h1"})),
+            ..Default::default()
+        };
+        let data = build_scrape_data(sample_extract(), &req, &test_source(), 0);
+        assert!(data.parsed.is_none());
+        assert_eq!(data.links_with_text, Some(vec![]));
+        assert!(
+            data.warnings
+                .iter()
+                .any(|w| w == "parse needs an HTML page")
+        );
+        assert!(
+            data.warnings
+                .iter()
+                .any(|w| w.starts_with("pdf_links_unavailable"))
+        );
+        // A parse-only document delivered nothing, so it is not billed.
+        assert!(data.has_no_content(&[OutputFormat::Parse]));
+        assert!(!data.has_no_content(&req.formats));
     }
 
     #[test]

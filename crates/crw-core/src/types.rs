@@ -29,6 +29,12 @@ pub enum OutputFormat {
     Emails,
     /// Phone numbers on the page, as E.164. `/v1` only, like [`Self::Emails`].
     PhoneNumbers,
+    /// Fields picked out of the page by the CSS rule map in
+    /// `ScrapeRequest.parse_rules` (`crw_extract::parse_rules`). `/v1` only,
+    /// like [`Self::Emails`].
+    Parse,
+    /// `a[href]` links with their anchor text. `/v1` only, like [`Self::Emails`].
+    LinksWithText,
 }
 
 impl OutputFormat {
@@ -94,6 +100,8 @@ impl<'de> Deserialize<'de> for OutputFormat {
             "network" => Ok(OutputFormat::Network),
             "emails" if v1 => Ok(OutputFormat::Emails),
             "phoneNumbers" if v1 => Ok(OutputFormat::PhoneNumbers),
+            "parse" if v1 => Ok(OutputFormat::Parse),
+            "linksWithText" if v1 => Ok(OutputFormat::LinksWithText),
             // The error text stays `parse_loose`'s: `/v2/search` deserializes
             // through this impl and its messages must not change.
             _ => OutputFormat::parse_loose(&s).map_err(serde::de::Error::custom),
@@ -248,6 +256,15 @@ pub struct ScrapeRequest {
     pub exclude_tags: Vec<String>,
     #[serde(alias = "json_schema")]
     pub json_schema: Option<serde_json::Value>,
+    /// CSS rule map for the `parse` format (`crw_extract::parse_rules`).
+    /// Required with it and refused without it. Kept as raw JSON here;
+    /// crw-extract validates and compiles it.
+    #[serde(
+        default,
+        alias = "parse_rules",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parse_rules: Option<serde_json::Value>,
     /// Ask structured extraction (the `json` format) for per-field evidence.
     ///
     /// Each top-level **scalar** property of `json_schema` comes back with a
@@ -572,6 +589,7 @@ impl Default for ScrapeRequest {
     fn default() -> Self {
         Self {
             network_urls: Vec::new(),
+            parse_rules: None,
             url: String::new(),
             formats: default_formats(),
             only_main_content: None,
@@ -837,6 +855,14 @@ pub struct ScrapedImage {
     pub alt: Option<String>,
 }
 
+/// One `a[href]` link and its anchor text (`linksWithText`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkWithText {
+    pub url: String,
+    pub text: String,
+}
+
 /// Data returned for a single scraped page.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -962,6 +988,14 @@ pub struct ScrapeData {
     /// when `formats` includes `"phoneNumbers"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_numbers: Option<Vec<String>>,
+    /// Values picked out by `parseRules`, keyed like the rules; `Some` only
+    /// when `formats` includes `"parse"` and the body was HTML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed: Option<serde_json::Value>,
+    /// Links with their anchor text; `Some` (possibly empty) only when
+    /// `formats` includes `"linksWithText"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links_with_text: Option<Vec<LinkWithText>>,
     /// Why this document has no body: an anti-bot verdict stamped at the scrape
     /// choke (`single::scrape_url`), or — on the crawl and batch paths, which
     /// return documents rather than one envelope — `HTTP_ERROR_VENDOR` for an
@@ -1104,12 +1138,13 @@ impl ScrapeData {
         if status < 400 {
             return None;
         }
-        // Contact lists read from an error page are that page's footer, not the
-        // page that was asked for; with no text field to measure, they count as
-        // an error page.
-        let text_len = self
-            .rendered_text_len()
-            .or_else(|| (self.emails.is_some() || self.phone_numbers.is_some()).then_some(0));
+        // Contact lists and parsed fields read from an error page are that
+        // page's chrome, not the page that was asked for; with no text field to
+        // measure, they count as an error page.
+        let text_len = self.rendered_text_len().or_else(|| {
+            (self.emails.is_some() || self.phone_numbers.is_some() || self.parsed.is_some())
+                .then_some(0)
+        });
         if !unrenderable_pdf && text_len? >= ERROR_PAGE_MAX_TEXT {
             return None;
         }
@@ -1188,6 +1223,10 @@ impl ScrapeData {
             OutputFormat::Images => self.images.is_some(),
             OutputFormat::Emails => self.emails.is_some(),
             OutputFormat::PhoneNumbers => self.phone_numbers.is_some(),
+            // All-`null` fields on an HTML page are an answer: the page was read
+            // and the selectors matched nothing. A non-HTML body leaves it `None`.
+            OutputFormat::Parse => self.parsed.is_some(),
+            OutputFormat::LinksWithText => self.links_with_text.is_some(),
             // An extraction that returns `{}` or `[]` found none of the schema's
             // fields; a bare number or bool is still a real answer.
             OutputFormat::Json => self.json.as_ref().is_some_and(|v| match v {
@@ -1219,6 +1258,8 @@ impl ScrapeData {
         self.images = None;
         self.emails = None;
         self.phone_numbers = None;
+        self.parsed = None;
+        self.links_with_text = None;
         self.json = None;
         self.basis = None;
         self.summary = None;
@@ -1242,6 +1283,8 @@ impl ScrapeData {
             || self.images.is_some()
             || self.emails.is_some()
             || self.phone_numbers.is_some()
+            || self.parsed.is_some()
+            || self.links_with_text.is_some()
             || self.json.is_some()
             || self.summary.is_some()
             || self.chunks.is_some()
@@ -1492,6 +1535,13 @@ pub struct CrawlRequest {
     /// credentials do not belong here.
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// CSS rule map for the `parse` format, as on [`ScrapeRequest::parse_rules`].
+    #[serde(
+        default,
+        alias = "parse_rules",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parse_rules: Option<serde_json::Value>,
 }
 
 /// Resolve the effective `render_js` decision from a per-request value and the
@@ -1550,6 +1600,8 @@ mod tests {
             network: None,
             emails: None,
             phone_numbers: None,
+            parsed: None,
+            links_with_text: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -1786,6 +1838,81 @@ mod tests {
     }
 
     #[test]
+    fn parse_formats_are_v1_tokens_only() {
+        for (token, f) in [
+            ("parse", OutputFormat::Parse),
+            ("linksWithText", OutputFormat::LinksWithText),
+        ] {
+            let parsed: OutputFormat = serde_json::from_value(serde_json::json!(token)).unwrap();
+            assert_eq!(parsed, f);
+            assert_eq!(serde_json::to_value(f).unwrap(), serde_json::json!(token));
+            let v2 = OutputFormat::parse_loose(token).unwrap_err();
+            let err = with_v2_formats(|| {
+                serde_json::from_value::<OutputFormat>(serde_json::json!(token)).unwrap_err()
+            });
+            assert_eq!(err.to_string(), v2);
+        }
+    }
+
+    #[test]
+    fn parse_rules_ride_the_scrape_and_crawl_requests() {
+        let rules = serde_json::json!({"title": "h1"});
+        for key in ["parseRules", "parse_rules"] {
+            let req: ScrapeRequest = serde_json::from_value(
+                serde_json::json!({"url": "https://e.com", "formats": ["parse"], key: rules}),
+            )
+            .unwrap();
+            assert_eq!(req.parse_rules.as_ref(), Some(&rules));
+            let crawl: CrawlRequest = serde_json::from_value(
+                serde_json::json!({"url": "https://e.com", "formats": ["parse"], key: rules}),
+            )
+            .unwrap();
+            assert_eq!(crawl.parse_rules.as_ref(), Some(&rules));
+        }
+        let req: ScrapeRequest =
+            serde_json::from_value(serde_json::json!({"url": "https://e.com", "parseRules": null}))
+                .unwrap();
+        assert!(req.parse_rules.is_none());
+        assert!(ScrapeRequest::default().parse_rules.is_none());
+        let v = serde_json::to_value(ScrapeRequest::default()).unwrap();
+        assert!(v.get("parseRules").is_none());
+    }
+
+    #[test]
+    fn parsed_and_links_with_text_follow_the_body_lifecycle() {
+        let mut d = ScrapeData::default();
+        assert!(d.has_no_content(&[OutputFormat::Parse]));
+        assert!(d.has_no_content(&[OutputFormat::LinksWithText]));
+        assert!(!d.has_body());
+        // All-null fields read off an HTML page are an answer.
+        d.parsed = Some(serde_json::json!({"title": null}));
+        assert!(!d.has_no_content(&[OutputFormat::Parse]));
+        assert!(d.has_no_content(&[OutputFormat::LinksWithText]));
+        assert!(d.has_body());
+        d.links_with_text = Some(vec![]);
+        assert!(!d.has_no_content(&[OutputFormat::LinksWithText]));
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["parsed"], serde_json::json!({"title": null}));
+        assert_eq!(v["linksWithText"], serde_json::json!([]));
+        // Parsed fields read off an origin error page are its chrome.
+        d.metadata.status_code = 404;
+        d.warning = Some("Target returned 404 Not Found".into());
+        assert_eq!(
+            d.http_error().as_deref(),
+            Some("Target returned 404 Not Found")
+        );
+        // `linksWithText` alone keeps `links`' behaviour there.
+        let mut l = ScrapeData::default();
+        l.metadata.status_code = 404;
+        l.links_with_text = Some(vec![]);
+        assert!(l.http_error().is_none());
+        d.clear_body();
+        assert!(d.parsed.is_none() && d.links_with_text.is_none());
+        let v = serde_json::to_value(&d).unwrap();
+        assert!(v.get("parsed").is_none() && v.get("linksWithText").is_none());
+    }
+
+    #[test]
     fn has_no_content_catches_the_shapes_that_were_billed_for_nothing() {
         // pdf_too_large: the decompression-bomb guard refused the document, so
         // markdown is empty and only a warning records why.
@@ -1972,6 +2099,8 @@ mod tests {
             network: None,
             emails: None,
             phone_numbers: None,
+            parsed: None,
+            links_with_text: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -2387,6 +2516,8 @@ mod tests {
         ScrapeData {
             emails: None,
             phone_numbers: None,
+            parsed: None,
+            links_with_text: None,
             markdown: None,
             source_hash: None,
             html: None,

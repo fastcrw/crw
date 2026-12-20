@@ -65,9 +65,16 @@ pub struct CrawlArgs {
     /// saved paths. A file with the same name from an earlier run is replaced.
     #[arg(short, long = "out", alias = "output", value_name = "DIR")]
     pub out: Option<PathBuf>,
+
+    /// CSS rule map for `--format parse`: inline JSON or @path/to/rules.json.
+    #[arg(long, value_name = "RULES")]
+    pub parse_rules: Option<String>,
 }
 
 pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
+    let parse_rules =
+        crate::commands::scrape::load_parse_rules(&args.format, args.parse_rules.as_deref())?;
+
     // Auto-prepend https:// if no scheme is provided
     if !args.url.contains("://") {
         args.url = format!("https://{}", args.url);
@@ -156,6 +163,8 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         Format::Images => OutputFormat::Images,
         Format::Emails => OutputFormat::Emails,
         Format::PhoneNumbers => OutputFormat::PhoneNumbers,
+        Format::Parse => OutputFormat::Parse,
+        Format::LinksWithText => OutputFormat::LinksWithText,
     };
 
     let crawl_req = CrawlRequest {
@@ -173,6 +182,7 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         proxy_rotation: None,
         // No CLI flag for per-request headers, same as `crw scrape`.
         headers: std::collections::HashMap::new(),
+        parse_rules,
     };
 
     let id = Uuid::new_v4();
@@ -339,6 +349,10 @@ fn page_content(format: &Format, data: &ScrapeData) -> String {
         Format::Links => data.links.clone().unwrap_or_default().join("\n"),
         Format::Emails => data.emails.clone().unwrap_or_default().join("\n"),
         Format::PhoneNumbers => data.phone_numbers.clone().unwrap_or_default().join("\n"),
+        Format::Parse => crate::commands::scrape::parsed_json(data.parsed.as_ref()),
+        Format::LinksWithText => {
+            crate::commands::scrape::links_with_text_lines(data.links_with_text.clone())
+        }
         Format::Images => data
             .images
             .clone()
@@ -369,11 +383,14 @@ async fn save_page(path: &std::path::Path, content: &[u8]) -> std::io::Result<()
 fn file_extension(format: &Format) -> &'static str {
     match format {
         Format::Markdown => "md",
-        Format::Json => "json",
+        Format::Json | Format::Parse => "json",
         Format::Html | Format::Rawhtml => "html",
-        Format::Text | Format::Links | Format::Images | Format::Emails | Format::PhoneNumbers => {
-            "txt"
-        }
+        Format::Text
+        | Format::Links
+        | Format::Images
+        | Format::Emails
+        | Format::PhoneNumbers
+        | Format::LinksWithText => "txt",
     }
 }
 

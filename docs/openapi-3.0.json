@@ -1833,6 +1833,11 @@
             "maxItems": 10,
             "description": "URL patterns for `formats: [\"network\"]` (required with it): 1 to 10 whole-URL globs starting with `http://`, `https://` or `*://`, where `*` matches any run of characters. `/v1/scrape` only."
           },
+          "parseRules": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "CSS rule map for `formats: [\"parse\"]`, required with it and refused without it. Each key maps to a selector string (`\"h1\"` gives the text of the first match, `\"a@href\"` its attribute as written) or an object `{selector, type, output}` with `type` `item` (first match, default) or `list` (every match, at most 1000) and `output` `text` (default), `html`, `@<attribute>` or a nested rule map read inside each match (`:scope` is the match itself). At most 100 rules over 5 levels and 64 KiB. Selectors allow type, class, id, attribute, the descendant, `>` and `+` combinators, `:first-child`, `:last-child`, `:only-child`, `:empty`, `:scope` (at the top level `:scope@lang` reads `<html>`), `:nth-child(an+b)`, `:nth-last-child(an+b)` and `:not(...)`, with at most 8 comma-separated alternatives, 512 bytes, 32 compound selectors, 32 simple selectors per compound and 128-byte attribute values; `:has`, `:is`, `:where`, `~` and `*-of-type` are refused. `/v1` only."
+          },
           "screenshotSelector": {
             "type": "string",
             "minLength": 1,
@@ -2030,6 +2035,31 @@
                   "type": "string"
                 },
                 "description": "Present when `formats` includes `phoneNumbers`: E.164 numbers (`+14155550199`) from `tel:` links, JSON-LD and visible text, deduplicated, at most 100. A national number with no country code is returned only when it is a formatted North American number. `/v1` only."
+              },
+              "parsed": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Present when `formats` includes `parse` and the page is HTML: one value per `parseRules` key, `null` (item) or `[]` (list) when nothing matched, so a present `parsed` is a complete answer. Absent on a PDF or other non-HTML body, with the warning `parse needs an HTML page`. `/v1` only."
+              },
+              "linksWithText": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "text"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "description": "Present when `formats` includes `linksWithText`: the `links` URLs, in page order, each with its anchor text (or, when that is empty, its `aria-label`, `title` or image `alt`), at most 500 characters. At most 5000 links. `/v1` only."
               },
               "summary": {
                 "type": "string",
@@ -2282,6 +2312,11 @@
           },
           "jsonSchema": {
             "type": "object"
+          },
+          "parseRules": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "CSS rule map for `formats: [\"parse\"]`, required with it and refused without it. Each key maps to a selector string (`\"h1\"` gives the text of the first match, `\"a@href\"` its attribute as written) or an object `{selector, type, output}` with `type` `item` (first match, default) or `list` (every match, at most 1000) and `output` `text` (default), `html`, `@<attribute>` or a nested rule map read inside each match (`:scope` is the match itself). At most 100 rules over 5 levels and 64 KiB. Selectors allow type, class, id, attribute, the descendant, `>` and `+` combinators, `:first-child`, `:last-child`, `:only-child`, `:empty`, `:scope` (at the top level `:scope@lang` reads `<html>`), `:nth-child(an+b)`, `:nth-last-child(an+b)` and `:not(...)`, with at most 8 comma-separated alternatives, 512 bytes, 32 compound selectors, 32 simple selectors per compound and 128-byte attribute values; `:has`, `:is`, `:where`, `~` and `*-of-type` are refused. `/v1` only."
           },
           "renderJs": {
             "type": "boolean",
@@ -3022,7 +3057,9 @@
           "screenshot",
           "network",
           "emails",
-          "phoneNumbers"
+          "phoneNumbers",
+          "parse",
+          "linksWithText"
         ],
         "description": "`network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
       },
@@ -3037,7 +3074,9 @@
           "images",
           "json",
           "emails",
-          "phoneNumbers"
+          "phoneNumbers",
+          "parse",
+          "linksWithText"
         ],
         "description": "The crawl path runs extraction and the optional LLM `json` pass. It does not produce `summary`, `screenshot` or inline `changeTracking`; use `/v1/scrape` for those."
       },
@@ -3080,6 +3119,11 @@
           "jsonSchema": {
             "type": "object",
             "description": "JSON Schema for structured extraction, with `formats: [\"json\"]`."
+          },
+          "parseRules": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "CSS rule map for `formats: [\"parse\"]`, required with it and refused without it. Each key maps to a selector string (`\"h1\"` gives the text of the first match, `\"a@href\"` its attribute as written) or an object `{selector, type, output}` with `type` `item` (first match, default) or `list` (every match, at most 1000) and `output` `text` (default), `html`, `@<attribute>` or a nested rule map read inside each match (`:scope` is the match itself). At most 100 rules over 5 levels and 64 KiB. Selectors allow type, class, id, attribute, the descendant, `>` and `+` combinators, `:first-child`, `:last-child`, `:only-child`, `:empty`, `:scope` (at the top level `:scope@lang` reads `<html>`), `:nth-child(an+b)`, `:nth-last-child(an+b)` and `:not(...)`, with at most 8 comma-separated alternatives, 512 bytes, 32 compound selectors, 32 simple selectors per compound and 128-byte attribute values; `:has`, `:is`, `:where`, `~` and `*-of-type` are refused. `/v1` only."
           },
           "renderJs": {
             "type": "boolean",

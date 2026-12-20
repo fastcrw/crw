@@ -35,6 +35,7 @@ fn main() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
     let md = data.markdown.unwrap();

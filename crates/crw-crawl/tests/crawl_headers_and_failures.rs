@@ -53,6 +53,7 @@ fn request(url: String) -> CrawlRequest {
         proxy_list: Vec::new(),
         proxy_rotation: None,
         headers: std::collections::HashMap::new(),
+        parse_rules: None,
     }
 }
 

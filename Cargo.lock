@@ -1148,6 +1148,7 @@ version = "0.60.1"
 dependencies = [
  "anydoc",
  "crw-core",
+ "cssparser 0.38.0",
  "ego-tree",
  "flate2",
  "futures",
@@ -1166,6 +1167,7 @@ dependencies = [
  "regex",
  "reqwest",
  "scraper",
+ "selectors 0.41.0",
  "serde",
  "serde_json",
  "sha2",

@@ -1382,6 +1382,13 @@ fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError>
                         .into(),
                 ));
             }
+            if matches!(f, OutputFormat::Parse | OutputFormat::LinksWithText) {
+                return Err(CrwError::InvalidRequest(
+                    "scrapeOptions.formats does not support parse or linksWithText on \
+                     /v1/search; use /v1/scrape. Allowed: markdown, html, rawHtml, links."
+                        .into(),
+                ));
+            }
         }
         if let Some(t) = opts.timeout
             && (t == 0 || t > SEARCH_ENRICH_DEADLINE_MAX_MS)
@@ -1650,6 +1657,7 @@ async fn enrich_with_scrape(
                 store_in_cache: Some(false),
                 cache_scope: None,
                 network_urls: Vec::new(),
+                parse_rules: None,
                 web_bot_auth: false,
             };
             let deadline = Deadline::from_request_ms(deadline_ms);

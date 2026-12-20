@@ -92,6 +92,8 @@ pub(crate) fn validate_crawl_renderer(req: &CrawlRequest, state: &AppState) -> C
                 .into(),
         ));
     }
+    crw_extract::parse_rules::validate_request(&req.formats, req.parse_rules.as_ref())
+        .map_err(CrwError::InvalidRequest)?;
     validate_renderer_pin(req.renderer, req.render_js, state)
 }
 
@@ -1266,6 +1268,7 @@ mod tests {
             proxy_list: Vec::new(),
             proxy_rotation: None,
             headers: std::collections::HashMap::new(),
+            parse_rules: None,
         }
     }
 

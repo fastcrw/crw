@@ -126,6 +126,10 @@ struct Cli {
     #[arg(long, value_name = "URL")]
     llm_base_url: Option<String>,
 
+    /// CSS rule map for `--format parse`: inline JSON or @path/to/rules.json
+    #[arg(long, value_name = "RULES")]
+    parse_rules: Option<String>,
+
     /// Shortcut for `crw setup --reset` — wipe config.toml, sentinel, and shell blocks.
     #[arg(long, conflicts_with = "url")]
     reset: bool,
@@ -274,6 +278,7 @@ async fn main() {
                     llm_key: cli.llm_key,
                     llm_model: cli.llm_model,
                     llm_base_url: cli.llm_base_url,
+                    parse_rules: cli.parse_rules,
                 };
                 commands::scrape::run(args).await
             } else {
