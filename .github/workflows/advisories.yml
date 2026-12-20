@@ -1,0 +1,37 @@
+name: Advisories
+
+# Version-update Dependabot only bumps direct dependencies and reads the GitHub
+# Advisory Database, so a RustSec advisory on a transitive crate in Cargo.lock
+# never reaches a PR. cargo-deny reads the RustSec database directly. It runs
+# when a lockfile or manifest changes, and daily so a new advisory against an
+# unchanged lockfile still shows up.
+on:
+  push:
+    branches: [main]
+    paths: ["**/Cargo.lock", "**/Cargo.toml", ".github/workflows/advisories.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["**/Cargo.lock", "**/Cargo.toml", ".github/workflows/advisories.yml"]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest: ["Cargo.toml", "fuzz/Cargo.toml"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          command-arguments: advisories
+          manifest-path: ${{ matrix.manifest }}
