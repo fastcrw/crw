@@ -21,6 +21,8 @@ on:
       - "Cargo.lock"
       - ".github/workflows/openapi-check.yml"
       - "scripts/check-openapi.sh"
+      - "scripts/openapi-downgrade.py"
+      - "docs/openapi-3.0.json"
   pull_request:
     branches: [main]
     paths:
@@ -32,6 +34,8 @@ on:
       - "Cargo.lock"
       - ".github/workflows/openapi-check.yml"
       - "scripts/check-openapi.sh"
+      - "scripts/openapi-downgrade.py"
+      - "docs/openapi-3.0.json"
 
 permissions:
   contents: read

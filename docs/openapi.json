@@ -2150,6 +2150,51 @@
           "timeout": {
             "type": "integer",
             "description": "Custom timeout in seconds (default: 120)"
+          },
+          "filterByPath": {
+            "type": "boolean",
+            "default": true,
+            "description": "When the URL has a path, return only URLs under it (/docs/api keeps /docs/api/*). A root URL is never scoped. Set false to map the whole site from a deep URL"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of URLs to discover. The server clamps it to its hard ceiling"
+          },
+          "ignoreQueryParameters": {
+            "type": "boolean",
+            "description": "Coarse filter switch. true strips every non-preserved query param; false disables all URL filtering (raw URLs). Omit to use the server default"
+          },
+          "stripTrackingParams": {
+            "type": "boolean",
+            "description": "Strip known tracking query params (UTM, fbclid, etc.) from discovered URLs. Omit to use the server default"
+          },
+          "dropActionUrls": {
+            "type": "boolean",
+            "description": "Drop action/mutation URLs (add-to-cart, checkout, logout, etc.) from results entirely. Omit to use the server default"
+          },
+          "extraTrackingParams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Additional query param names to treat as tracking, on top of the built-in list. Keys are normalised (lowercase, - folded to _)"
+          },
+          "extraActionParams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Additional query param names to treat as action params, on top of the built-in list. Keys are normalised"
+          },
+          "preserveParams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Query param names to always keep, even when tracking or action filters are active. Keys are normalised"
           }
         }
       },
