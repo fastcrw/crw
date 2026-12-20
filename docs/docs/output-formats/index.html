@@ -404,6 +404,16 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>Phone numbers on the whole page, as E.164 (<code>+14155550199</code>). <code>/v1</code> only, no model call</td>
 </tr>
 <tr>
+<td>Parse</td>
+<td><code>parse</code></td>
+<td>Fields picked out of the page by your CSS rules in <code>parseRules</code>, returned in <code>data.parsed</code>. <code>/v1</code> only, no model call. See <a href="#parse">Parse</a></td>
+</tr>
+<tr>
+<td>Links With Text</td>
+<td><code>linksWithText</code></td>
+<td>The <code>links</code> URLs with each link&#39;s anchor text, as <code>{ url, text }</code>. <code>/v1</code> only. See <a href="#links-with-text">Links With Text</a></td>
+</tr>
+<tr>
 <td>Extract</td>
 <td><code>extract</code></td>
 <td>Alias for <code>json</code> — accepted for Firecrawl compatibility</td>
@@ -511,6 +521,132 @@ add <code>markdown</code> to <code>formats</code> or set <code>renderJs: true</c
   }
 }</code></pre>
 <p>The response is trimmed to the two fields; <code>metadata</code> and the other usual fields are there too.</p>
+<h2 id="parse">Parse</h2>
+<p><code>parse</code> picks fixed fields out of a page with CSS selectors you supply in <code>parseRules</code>, with no model call. The same
+rules give the same output on every page with that layout, so it suits product grids, listings, tables and docs
+navigation that you scrape many times.</p>
+<pre data-lang="bash"><code class="language-bash">curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H &quot;Authorization: Bearer YOUR_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;url&quot;: &quot;https://books.toscrape.com/&quot;,
+    &quot;formats&quot;: [&quot;parse&quot;, &quot;linksWithText&quot;],
+    &quot;parseRules&quot;: {
+      &quot;heading&quot;: &quot;h1&quot;,
+      &quot;books&quot;: {
+        &quot;selector&quot;: &quot;article.product_pod&quot;,
+        &quot;type&quot;: &quot;list&quot;,
+        &quot;output&quot;: {
+          &quot;title&quot;: &quot;h3 a@title&quot;,
+          &quot;price&quot;: &quot;.price_color&quot;,
+          &quot;url&quot;: &quot;h3 a@href&quot;,
+          &quot;rating&quot;: &quot;p.star-rating@class&quot;
+        }
+      }
+    }
+  }'</code></pre>
+<pre data-lang="json"><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;data&quot;: {
+    &quot;parsed&quot;: {
+      &quot;books&quot;: [
+        {
+          &quot;price&quot;: &quot;£51.77&quot;,
+          &quot;rating&quot;: &quot;star-rating Three&quot;,
+          &quot;title&quot;: &quot;A Light in the Attic&quot;,
+          &quot;url&quot;: &quot;catalogue/a-light-in-the-attic_1000/index.html&quot;
+        },
+        {
+          &quot;price&quot;: &quot;£53.74&quot;,
+          &quot;rating&quot;: &quot;star-rating One&quot;,
+          &quot;title&quot;: &quot;Tipping the Velvet&quot;,
+          &quot;url&quot;: &quot;catalogue/tipping-the-velvet_999/index.html&quot;
+        }
+      ],
+      &quot;heading&quot;: &quot;All products&quot;
+    },
+    &quot;linksWithText&quot;: [
+      {
+        &quot;url&quot;: &quot;https://books.toscrape.com/index.html&quot;,
+        &quot;text&quot;: &quot;Books to Scrape&quot;
+      },
+      {
+        &quot;url&quot;: &quot;https://books.toscrape.com/index.html&quot;,
+        &quot;text&quot;: &quot;Home&quot;
+      },
+      {
+        &quot;url&quot;: &quot;https://books.toscrape.com/catalogue/category/books_1/index.html&quot;,
+        &quot;text&quot;: &quot;Books&quot;
+      }
+    ]
+  }
+}</code></pre>
+<p>The response is trimmed to two of the 20 books and three of the 94 links; <code>metadata</code> and the other usual fields are
+there too.</p>
+<h3 id="rules">Rules</h3>
+<p><code>parseRules</code> maps each output key to a rule. A rule is a string or an object.</p>
+<ul>
+<li><code>&quot;&lt;selector&gt;&quot;</code>: the text of the first match, with whitespace runs collapsed to one space and trimmed.</li>
+<li><code>&quot;&lt;selector&gt;@&lt;attribute&gt;&quot;</code>: that attribute of the first match, as written in the page (<code>a@href</code> may be a
+relative URL). The split is on the last <code>@</code> outside <code>[...]</code> and quotes, so <code>a[href*=&quot;@&quot;]@href</code> works; write <code>\@</code>
+for a literal <code>@</code> in a selector.</li>
+<li><code>{ &quot;selector&quot;: &quot;&lt;selector&gt;&quot;, &quot;type&quot;: &quot;item&quot; | &quot;list&quot;, &quot;output&quot;: ... }</code>: <code>type</code> is <code>item</code> (the first match, the
+default) or <code>list</code> (every match, in page order). <code>output</code> is <code>text</code> (the default), <code>html</code> (the element&#39;s outer
+HTML), <code>@&lt;attribute&gt;</code>, or a nested rule map that is read inside each match.</li>
+</ul>
+<p>Inside a nested rule map, a selector matches the container&#39;s descendants, and <code>:scope</code> alone means the container
+itself: <code>&quot;:scope@data-sku&quot;</code> reads the attribute of the matched element, and <code>:scope &gt; b</code> its direct children. At the
+top level the container is the <code>&lt;html&gt;</code> element. A selector never matches its own container, so read the attributes
+of <code>&lt;html&gt;</code> with <code>:scope</code>, for example <code>&quot;lang&quot;: &quot;:scope@lang&quot;</code>.</p>
+<p>When nothing matches, an <code>item</code> is <code>null</code> and a <code>list</code> is <code>[]</code>; a missing attribute is <code>null</code>. A <code>parsed</code> object full
+of <code>null</code> is still an answer: the page was read and the selectors matched nothing.</p>
+<h3 id="selectors">Selectors</h3>
+<p>Selectors are CSS with these parts: type, universal, <code>#id</code>, <code>.class</code> and attribute selectors (every operator, <code>i</code>
+and <code>s</code> flags), the descendant, <code>&gt;</code> and <code>+</code> combinators, the pseudo-classes <code>:first-child</code>, <code>:last-child</code>,
+<code>:only-child</code>, <code>:empty</code>, <code>:scope</code>, <code>:nth-child(an+b)</code>, <code>:nth-last-child(an+b)</code> and <code>:not(...)</code> with simple selectors
+inside, and up to 8 comma-separated alternatives (those inside <code>:not(...)</code> included). A selector is at most 512 bytes,
+with at most 32 compound selectors (those inside <code>:not(...)</code> included) and 32 simple selectors in each; an attribute
+name or value inside <code>[...]</code> is at most 128 bytes.</p>
+<p>Anything else is a 400 that names the rule, for example <code>tr:has(td)</code> (<code>:has</code>), <code>h2 ~ p</code> (<code>~</code>), <code>:is</code>, <code>:where</code>,
+<code>*-of-type</code> pseudo-classes, <code>:nth-child(2 of .x)</code>, pseudo-elements and <code>:root</code> (use <code>:scope</code>). Most of them have the same workaround: make a
+<code>list</code> rule over the containers, and select inside each one with nested rules. Instead of <code>tr:has(td)</code>:</p>
+<pre data-lang="json"><code class="language-json">{
+  &quot;rows&quot;: {
+    &quot;selector&quot;: &quot;tr&quot;,
+    &quot;type&quot;: &quot;list&quot;,
+    &quot;output&quot;: { &quot;cells&quot;: { &quot;selector&quot;: &quot;td&quot;, &quot;type&quot;: &quot;list&quot; } }
+  }
+}</code></pre>
+<h3 id="which-html-and-limits">Which HTML, and limits</h3>
+<ul>
+<li>Rules read the whole fetched (or rendered) page, not the main-content cut: <code>onlyMainContent</code>, <code>cssSelector</code>,
+<code>xpath</code>, <code>includeTags</code> and <code>excludeTags</code> narrow the markdown, not <code>parse</code>.</li>
+<li><code>parse</code> alone does not trigger a browser render. For a page that builds its content with JavaScript, set
+<code>renderJs: true</code> or add <code>markdown</code> to <code>formats</code>.</li>
+<li>On a PDF or another non-HTML body, <code>parsed</code> is absent and <code>warnings</code> holds <code>parse needs an HTML page</code>. A request
+for <code>parse</code> alone on such a body fails on <code>/v1/scrape</code> with <code>no_usable_content</code> and is not billed. In a batch or a
+crawl such a page still counts as delivered (a known limit).</li>
+<li>At most 100 rules over every level, 5 levels of nesting, keys of 1 to 128 bytes and 64 KiB of rules. A broken rule
+is a 400 before anything is fetched, and the message names its key path, such as
+<code>parseRules.books.output.price</code>.</li>
+<li>A list stops at 1000 entries (warning <code>parse list &#39;&lt;path&gt;&#39; truncated at 1000</code>), <code>parsed</code> stops at 2 MiB of JSON
+(warning <code>parse output truncated at 2 MiB</code>), and the rules get 1 second of matching per page (parsing the page is not
+counted): past it, the unfilled fields are <code>null</code> or <code>[]</code> and <code>warnings</code> holds
+<code>parse truncated: time limit reached</code>. Ordinary pages finish in milliseconds; only a pathological page gets near the
+limit, and whether it reaches it depends on the machine. The limit is checked between elements, so a single very
+large element (for example a multi-megabyte attribute matched with a case-insensitive <code>*=</code>) can take longer before
+the result comes back truncated. A page with a <code>class</code> attribute over 64 KiB is not parsed:
+every field is <code>null</code> or <code>[]</code> and <code>warnings</code> holds <code>parse skipped: a class attribute is over 64 KiB</code>.</li>
+<li><code>parse</code> and <code>parseRules</code> work on <code>/v1/scrape</code>, <code>/v1/batch/scrape</code> and <code>/v1/crawl</code> (top level or in
+<code>scrapeOptions</code>), and in <code>crw scrape</code> and <code>crw crawl</code> as <code>--format parse --parse-rules &lt;json|@file&gt;</code>. <code>/v1/search</code>
+rejects the format in <code>scrapeOptions</code>, and the <code>/v2</code> surfaces do not accept it.</li>
+</ul>
+<h2 id="links-with-text">Links With Text</h2>
+<p><code>linksWithText</code> returns the same URLs as <code>links</code>, in the same order and with the same exclusions, each with its
+anchor text: <code>[{ &quot;url&quot;: &quot;...&quot;, &quot;text&quot;: &quot;...&quot; }]</code>. The text is the link&#39;s text with whitespace collapsed; when that
+is empty, its <code>aria-label</code>, then its <code>title</code>, then the <code>alt</code> of an image inside it, else <code>&quot;&quot;</code>. Text is cut at 500
+characters, and the list at 5000 links or 1 MiB with a warning. On a PDF it is <code>[]</code>, as <code>links</code> is. It reads the whole
+page, works where <code>parse</code> does, and is <code>/v1</code> only.</p>
 <h2 id="screenshot">Screenshot</h2>
 <p><code>formats: [&quot;screenshot&quot;]</code> returns <code>data.screenshot</code> as a <code>data:</code> URL. By default it is a PNG of the first 1280x800 of the page; <code>screenshotFullPage: true</code> captures the whole page (height capped at 15,000 px).</p>
 <p>On <code>/v1/scrape</code> and <code>/v1/batch/scrape</code> three more fields shape the capture:</p>
@@ -694,6 +830,16 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>string[]</code></td>
 </tr>
 <tr>
+<td><code>parse</code></td>
+<td><code>parsed</code></td>
+<td><code>object</code></td>
+</tr>
+<tr>
+<td><code>linksWithText</code></td>
+<td><code>linksWithText</code></td>
+<td><code>{ url, text }[]</code></td>
+</tr>
+<tr>
 <td><code>json</code> / <code>extract</code></td>
 <td><code>json</code></td>
 <td><code>object</code></td>
@@ -761,6 +907,16 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>phoneNumbers</code></td>
 <td><code>string[] / null</code></td>
 <td><code>formats</code> includes <code>phoneNumbers</code></td>
+</tr>
+<tr>
+<td><code>parsed</code></td>
+<td><code>object / null</code></td>
+<td><code>formats</code> includes <code>parse</code> and the page is HTML</td>
+</tr>
+<tr>
+<td><code>linksWithText</code></td>
+<td><code>object[] / null</code></td>
+<td><code>formats</code> includes <code>linksWithText</code></td>
 </tr>
 <tr>
 <td><code>json</code></td>
