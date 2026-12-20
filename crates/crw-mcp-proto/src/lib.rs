@@ -223,6 +223,14 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                         "type": "boolean",
                         "description": "Strip nav/footer; main content only (default true)"
                     },
+                    "markdownIncludeLinks": {
+                        "type": "boolean",
+                        "description": "false: links as text only"
+                    },
+                    "markdownIncludeImages": {
+                        "type": "boolean",
+                        "description": "false: no images"
+                    },
                     "includeTags": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -1457,7 +1465,11 @@ mod tests {
     ///
     /// Raised 4100 -> 4200 for `includeDomains` / `excludeDomains` on
     /// `crw_search` (about 90 est-tok, descriptions cut to four words each).
-    const TOOLS_LIST_TOKEN_CEILING: usize = 4200;
+    ///
+    /// Raised 4200 -> 4260 for `markdownIncludeLinks` / `markdownIncludeImages`
+    /// on `crw_scrape` (about 55 est-tok, descriptions cut to a few words; the
+    /// list sat at 4198 before them).
+    const TOOLS_LIST_TOKEN_CEILING: usize = 4260;
 
     #[test]
     fn tools_list_token_budget() {

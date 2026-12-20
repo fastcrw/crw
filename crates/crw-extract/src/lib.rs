@@ -25,6 +25,7 @@ pub mod filter;
 pub mod judge;
 pub mod markdown;
 mod md_links;
+pub mod md_strip;
 pub mod parse_rules;
 pub use md_links::absolutize_markdown_links;
 pub mod pdf;
@@ -1044,6 +1045,16 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         warnings.extend(warning);
         links
     });
+    // The outline of the whole page, before the main-content cut, as the
+    // links and images formats read it. A non-HTML body has no headings.
+    let headings = formats.contains(&OutputFormat::Headings).then(|| {
+        if treat_as_plain {
+            return Vec::new();
+        }
+        let (headings, capped) = readability::extract_headings(raw_html);
+        warnings.extend(capped);
+        headings
+    });
 
     // JSON extraction is handled asynchronously in scrape_url after extract() returns.
     let json = None;
@@ -1080,6 +1091,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         phone_numbers,
         parsed,
         links_with_text,
+        headings,
         json,
         summary: None,
         llm_usage: None,

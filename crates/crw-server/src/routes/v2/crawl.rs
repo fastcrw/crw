@@ -170,6 +170,9 @@ pub async fn start_crawl(
         proxy_rotation: v2.proxy_rotation,
         headers: opts.headers,
         parse_rules: None,
+        // `/v1` only: a v2 crawl keeps its markdown as it is.
+        markdown_include_links: None,
+        markdown_include_images: None,
     };
     validate_crawl_renderer(&req, &state)?;
 

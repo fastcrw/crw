@@ -130,6 +130,14 @@ struct Cli {
     #[arg(long, value_name = "RULES")]
     parse_rules: Option<String>,
 
+    /// Markdown without link destinations: each link keeps only its text
+    #[arg(long)]
+    no_links: bool,
+
+    /// Markdown without images (alt text included)
+    #[arg(long)]
+    no_images: bool,
+
     /// Shortcut for `crw setup --reset` — wipe config.toml, sentinel, and shell blocks.
     #[arg(long, conflicts_with = "url")]
     reset: bool,
@@ -279,6 +287,8 @@ async fn main() {
                     llm_model: cli.llm_model,
                     llm_base_url: cli.llm_base_url,
                     parse_rules: cli.parse_rules,
+                    no_links: cli.no_links,
+                    no_images: cli.no_images,
                 };
                 commands::scrape::run(args).await
             } else {

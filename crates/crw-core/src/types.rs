@@ -35,6 +35,9 @@ pub enum OutputFormat {
     Parse,
     /// `a[href]` links with their anchor text. `/v1` only, like [`Self::Emails`].
     LinksWithText,
+    /// The page outline, `h1` to `h6` in document order. `/v1` only, like
+    /// [`Self::Emails`].
+    Headings,
 }
 
 impl OutputFormat {
@@ -102,6 +105,7 @@ impl<'de> Deserialize<'de> for OutputFormat {
             "phoneNumbers" if v1 => Ok(OutputFormat::PhoneNumbers),
             "parse" if v1 => Ok(OutputFormat::Parse),
             "linksWithText" if v1 => Ok(OutputFormat::LinksWithText),
+            "headings" if v1 => Ok(OutputFormat::Headings),
             // The error text stays `parse_loose`'s: `/v2/search` deserializes
             // through this impl and its messages must not change.
             _ => OutputFormat::parse_loose(&s).map_err(serde::de::Error::custom),
@@ -484,6 +488,16 @@ pub struct ScrapeRequest {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub web_bot_auth: bool,
+    /// `false` writes each markdown link as its text alone
+    /// (`markdownIncludeLinks`). `None` and `true` keep the markdown as it is.
+    /// A presentation pass over the returned `markdown` only, run after every
+    /// verdict (`crw_extract::md_strip`); `/v1` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_include_links: Option<bool>,
+    /// `false` drops markdown images, alt text included
+    /// (`markdownIncludeImages`). Same rules as `markdown_include_links`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_include_images: Option<bool>,
 }
 
 /// A document parser directive (Firecrawl `parsers` entry). Accepts either the
@@ -637,8 +651,30 @@ impl Default for ScrapeRequest {
             store_in_cache: None,
             cache_scope: None,
             web_bot_auth: false,
+            markdown_include_links: None,
+            markdown_include_images: None,
         }
     }
+}
+
+/// The 400 for a markdown switch set to `false` on a request whose `formats`
+/// leave out `markdown`: there is nothing to apply it to. Shared by scrape,
+/// batch and crawl (HTTP and MCP).
+pub fn validate_markdown_options(
+    formats: &[OutputFormat],
+    include_links: Option<bool>,
+    include_images: Option<bool>,
+) -> Result<(), crate::error::CrwError> {
+    if (include_links == Some(false) || include_images == Some(false))
+        && !formats.contains(&OutputFormat::Markdown)
+    {
+        return Err(crate::error::CrwError::InvalidRequest(
+            "markdownIncludeLinks and markdownIncludeImages apply to the markdown format; \
+             add \"markdown\" to formats"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -863,6 +899,15 @@ pub struct LinkWithText {
     pub text: String,
 }
 
+/// One `h1` to `h6` of a scraped page, returned when `formats` includes
+/// `headings`. `text` is whitespace-collapsed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Heading {
+    pub level: u8,
+    pub text: String,
+}
+
 /// Data returned for a single scraped page.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -996,6 +1041,10 @@ pub struct ScrapeData {
     /// `formats` includes `"linksWithText"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links_with_text: Option<Vec<LinkWithText>>,
+    /// The page outline; `Some` (possibly empty) only when `formats` includes
+    /// `"headings"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headings: Option<Vec<Heading>>,
     /// Why this document has no body: an anti-bot verdict stamped at the scrape
     /// choke (`single::scrape_url`), or — on the crawl and batch paths, which
     /// return documents rather than one envelope — `HTTP_ERROR_VENDOR` for an
@@ -1138,12 +1187,15 @@ impl ScrapeData {
         if status < 400 {
             return None;
         }
-        // Contact lists and parsed fields read from an error page are that
-        // page's chrome, not the page that was asked for; with no text field to
-        // measure, they count as an error page.
+        // Contact lists, parsed fields and headings read from an error page are
+        // that page's chrome and outline, not the page that was asked for; with
+        // no text field to measure, they count as an error page.
         let text_len = self.rendered_text_len().or_else(|| {
-            (self.emails.is_some() || self.phone_numbers.is_some() || self.parsed.is_some())
-                .then_some(0)
+            (self.emails.is_some()
+                || self.phone_numbers.is_some()
+                || self.parsed.is_some()
+                || self.headings.is_some())
+            .then_some(0)
         });
         if !unrenderable_pdf && text_len? >= ERROR_PAGE_MAX_TEXT {
             return None;
@@ -1227,6 +1279,7 @@ impl ScrapeData {
             // and the selectors matched nothing. A non-HTML body leaves it `None`.
             OutputFormat::Parse => self.parsed.is_some(),
             OutputFormat::LinksWithText => self.links_with_text.is_some(),
+            OutputFormat::Headings => self.headings.is_some(),
             // An extraction that returns `{}` or `[]` found none of the schema's
             // fields; a bare number or bool is still a real answer.
             OutputFormat::Json => self.json.as_ref().is_some_and(|v| match v {
@@ -1260,6 +1313,7 @@ impl ScrapeData {
         self.phone_numbers = None;
         self.parsed = None;
         self.links_with_text = None;
+        self.headings = None;
         self.json = None;
         self.basis = None;
         self.summary = None;
@@ -1285,6 +1339,7 @@ impl ScrapeData {
             || self.phone_numbers.is_some()
             || self.parsed.is_some()
             || self.links_with_text.is_some()
+            || self.headings.is_some()
             || self.json.is_some()
             || self.summary.is_some()
             || self.chunks.is_some()
@@ -1542,6 +1597,12 @@ pub struct CrawlRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub parse_rules: Option<serde_json::Value>,
+    /// See [`ScrapeRequest::markdown_include_links`]; applied to every page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_include_links: Option<bool>,
+    /// See [`ScrapeRequest::markdown_include_images`]; applied to every page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_include_images: Option<bool>,
 }
 
 /// Resolve the effective `render_js` decision from a per-request value and the
@@ -1602,6 +1663,7 @@ mod tests {
             phone_numbers: None,
             parsed: None,
             links_with_text: None,
+            headings: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -1913,6 +1975,74 @@ mod tests {
     }
 
     #[test]
+    fn headings_is_a_v1_token_only() {
+        let parsed: OutputFormat = serde_json::from_value(serde_json::json!("headings")).unwrap();
+        assert_eq!(parsed, OutputFormat::Headings);
+        assert_eq!(
+            serde_json::to_value(OutputFormat::Headings).unwrap(),
+            serde_json::json!("headings")
+        );
+        let v2 = OutputFormat::parse_loose("headings").unwrap_err();
+        let err = with_v2_formats(|| {
+            serde_json::from_value::<OutputFormat>(serde_json::json!("headings")).unwrap_err()
+        });
+        assert_eq!(err.to_string(), v2);
+    }
+
+    #[test]
+    fn headings_follow_the_contact_lifecycle() {
+        let mut d = ScrapeData::default();
+        assert!(d.has_no_content(&[OutputFormat::Headings]));
+        assert!(!d.has_body());
+        // An empty outline on a read page is a complete answer.
+        d.headings = Some(vec![]);
+        assert!(!d.has_no_content(&[OutputFormat::Headings]));
+        assert!(d.has_body());
+        // Read from an error page, it is that page's outline.
+        d.metadata.status_code = 404;
+        assert!(d.http_error().is_some());
+        d.metadata.status_code = 200;
+        d.headings = Some(vec![Heading {
+            level: 2,
+            text: "Pricing".into(),
+        }]);
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(
+            v["headings"],
+            serde_json::json!([{"level": 2, "text": "Pricing"}])
+        );
+        d.clear_body();
+        assert!(d.headings.is_none());
+        assert!(serde_json::to_value(&d).unwrap().get("headings").is_none());
+    }
+
+    #[test]
+    fn markdown_switches_need_markdown_only_when_false() {
+        use OutputFormat::{Links, Markdown};
+        assert!(validate_markdown_options(&[Links], None, None).is_ok());
+        assert!(validate_markdown_options(&[Links], Some(true), Some(true)).is_ok());
+        assert!(validate_markdown_options(&[Markdown], Some(false), Some(false)).is_ok());
+        for (l, i) in [(Some(false), None), (None, Some(false))] {
+            let err = validate_markdown_options(&[Links], l, i).unwrap_err();
+            assert!(
+                err.to_string().contains("add \"markdown\" to formats"),
+                "{err}"
+            );
+        }
+        // Absent switches serialize to nothing, so a request echo is unchanged.
+        let v = serde_json::to_value(ScrapeRequest::default()).unwrap();
+        assert!(v.get("markdownIncludeLinks").is_none());
+        let r: ScrapeRequest = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com",
+            "markdownIncludeLinks": false,
+            "markdownIncludeImages": true,
+        }))
+        .unwrap();
+        assert_eq!(r.markdown_include_links, Some(false));
+        assert_eq!(r.markdown_include_images, Some(true));
+    }
+
+    #[test]
     fn has_no_content_catches_the_shapes_that_were_billed_for_nothing() {
         // pdf_too_large: the decompression-bomb guard refused the document, so
         // markdown is empty and only a warning records why.
@@ -2101,6 +2231,7 @@ mod tests {
             phone_numbers: None,
             parsed: None,
             links_with_text: None,
+            headings: None,
             markdown: Some("Just a moment... Humans only".into()),
             source_hash: Some("sha256:abc".into()),
             html: Some("<html>challenge</html>".into()),
@@ -2518,6 +2649,7 @@ mod tests {
             phone_numbers: None,
             parsed: None,
             links_with_text: None,
+            headings: None,
             markdown: None,
             source_hash: None,
             html: None,

@@ -154,7 +154,20 @@ pub async fn scrape(
     //
     // The body stays in the envelope: the caller can still read the error page
     // and `metadata.statusCode`. Only a genuine wall gets `clear_body()` below.
-    if let Some(error_msg) = data.http_error() {
+    let mut data = data;
+    let http_error = data.http_error();
+    // The markdown switches are presentation only: applied after the last
+    // verdict that reads the markdown, on the error page's body too (as batch
+    // and crawl return it).
+    let present = |data: &mut ScrapeData| {
+        crw_extract::md_strip::present_markdown(
+            data,
+            req.markdown_include_links != Some(false),
+            req.markdown_include_images != Some(false),
+        );
+    };
+    if let Some(error_msg) = http_error {
+        present(&mut data);
         return Ok(Json(ApiResponse {
             success: false,
             data: Some(data),
@@ -185,7 +198,6 @@ pub async fn scrape(
         // Drop the interstitial/challenge shell so the caller gets a clean block
         // instead of the "Just a moment / Humans only" wall as markdown. Runs
         // after the http_error gate above, which reads the content lengths.
-        let mut data = data;
         data.clear_body();
         return Ok(Json(ApiResponse {
             success: false,
@@ -226,6 +238,7 @@ pub async fn scrape(
         }));
     }
 
+    present(&mut data);
     // Promote data.warning to ApiResponse.warning so it's visible at top level
     let warning = data.warning.clone();
     let mut resp = ApiResponse::ok(data);

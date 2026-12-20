@@ -103,6 +103,8 @@ async fn crawl(url: String, screen: Option<FinalUrlScreen>) -> CrawlState {
             proxy_rotation: None,
             headers: std::collections::HashMap::new(),
             parse_rules: None,
+            markdown_include_links: None,
+            markdown_include_images: None,
         },
         renderer: renderer(),
         max_concurrency: 1,

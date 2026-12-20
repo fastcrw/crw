@@ -116,6 +116,12 @@ async fn call_tool_inner(state: &AppState, tool_name: &str, args: Value) -> Resu
             if let Some(reason) = wall_error(&data) {
                 return Err(reason);
             }
+            let mut data = data;
+            crw_extract::md_strip::present_markdown(
+                &mut data,
+                req.markdown_include_links != Some(false),
+                req.markdown_include_images != Some(false),
+            );
             serde_json::to_value(&data).map_err(|e| format!("serialize error: {e}"))
         }
         "crw_crawl" => {

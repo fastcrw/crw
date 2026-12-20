@@ -411,6 +411,7 @@ mod tests {
             phone_numbers: None,
             parsed: None,
             links_with_text: None,
+            headings: None,
             markdown: Some("# hi".to_string()),
             source_hash: None,
             html: None,

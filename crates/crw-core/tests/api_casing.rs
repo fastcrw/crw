@@ -48,6 +48,7 @@ fn sample_scrape_data() -> ScrapeData {
             url: "https://e.com".into(),
             text: "e".into(),
         }]),
+        headings: None,
         markdown: Some("# Hi".into()),
         source_hash: Some("abc".into()),
         html: Some("<p>hi</p>".into()),

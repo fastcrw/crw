@@ -752,6 +752,12 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
             }
         }
 
+        // Presentation only, after every verdict and the extraction above.
+        crw_extract::md_strip::present_markdown(
+            &mut data,
+            req.markdown_include_links != Some(false),
+            req.markdown_include_images != Some(false),
+        );
         results.push(data);
 
         // Send progress with empty data to avoid O(N²) cloning.
