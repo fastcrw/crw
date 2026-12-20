@@ -43,6 +43,11 @@ fn sample_scrape_data() -> ScrapeData {
         network: None,
         emails: None,
         phone_numbers: None,
+        parsed: Some(serde_json::json!({"productName": "x"})),
+        links_with_text: Some(vec![crw_core::types::LinkWithText {
+            url: "https://e.com".into(),
+            text: "e".into(),
+        }]),
         markdown: Some("# Hi".into()),
         source_hash: Some("abc".into()),
         html: Some("<p>hi</p>".into()),

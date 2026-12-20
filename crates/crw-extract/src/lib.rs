@@ -25,6 +25,7 @@ pub mod filter;
 pub mod judge;
 pub mod markdown;
 mod md_links;
+pub mod parse_rules;
 pub use md_links::absolutize_markdown_links;
 pub mod pdf;
 pub mod plaintext;
@@ -157,6 +158,8 @@ pub struct ExtractOptions<'a> {
     /// Expand table `rowspan`/`colspan` into a flat grid before markdown
     /// conversion. From `ExtractionConfig::normalize_tables`; ships false.
     pub normalize_tables: bool,
+    /// The request's `parseRules`, read only when `formats` has `parse`.
+    pub parse_rules: Option<&'a serde_json::Value>,
 }
 
 /// Owned counterpart to [`ExtractOptions`], used to ship an extraction job
@@ -195,6 +198,7 @@ pub struct OwnedExtractInput {
     pub debug: bool,
     pub debug_sink: Option<Arc<Mutex<DebugCollector>>>,
     pub normalize_tables: bool,
+    pub parse_rules: Option<serde_json::Value>,
 }
 
 impl OwnedExtractInput {
@@ -230,6 +234,7 @@ impl OwnedExtractInput {
             debug: self.debug,
             debug_sink: self.debug_sink.clone(),
             normalize_tables: self.normalize_tables,
+            parse_rules: self.parse_rules.as_ref(),
         }
     }
 }
@@ -446,6 +451,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         debug: _,
         debug_sink: _,
         normalize_tables,
+        parse_rules,
     } = opts;
 
     // A NUL is never text, and Postgres `text` / `jsonb` refuse it, so one in
@@ -1025,6 +1031,20 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
     // headers and footers. A non-HTML body is read as text.
     let (emails, phone_numbers) = contact_fields(formats, raw_html, treat_as_plain, &mut warnings);
 
+    // Rules target the real DOM, so `parse` reads the whole page as `links`
+    // does, not the main-content cut, and ignores cssSelector/xpath.
+    let parsed = parse_rules::parsed_field(
+        formats,
+        parse_rules,
+        (!treat_as_plain).then_some(raw_html),
+        &mut warnings,
+    );
+    let links_with_text = formats.contains(&OutputFormat::LinksWithText).then(|| {
+        let (links, warning) = readability::extract_links_with_text(raw_html, source_url);
+        warnings.extend(warning);
+        links
+    });
+
     // JSON extraction is handled asynchronously in scrape_url after extract() returns.
     let json = None;
 
@@ -1058,6 +1078,8 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         images,
         emails,
         phone_numbers,
+        parsed,
+        links_with_text,
         json,
         summary: None,
         llm_usage: None,
@@ -1449,6 +1471,7 @@ mod private_tests {
                 debug: false,
                 debug_sink: None,
                 normalize_tables: false,
+                parse_rules: None,
             })
             .unwrap();
             let md = data.markdown.unwrap();
@@ -1500,6 +1523,7 @@ mod private_tests {
             debug: false,
             debug_sink: None,
             normalize_tables: false,
+            parse_rules: None,
         })
         .unwrap();
 
@@ -1556,6 +1580,7 @@ mod private_tests {
                     debug: false,
                     debug_sink: None,
                     normalize_tables: false,
+                    parse_rules: None,
                 })
                 .unwrap()
             })
@@ -1759,6 +1784,7 @@ mod private_tests {
             debug: false,
             debug_sink: None,
             normalize_tables: false,
+            parse_rules: None,
         })
         .unwrap();
         let md = data.markdown.unwrap_or_default();

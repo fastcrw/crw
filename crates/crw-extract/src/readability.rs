@@ -1,4 +1,4 @@
-use crw_core::types::ScrapedImage;
+use crw_core::types::{LinkWithText, ScrapedImage};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{Html, Selector};
@@ -714,35 +714,122 @@ pub(crate) fn select_attr(doc: &Html, selector: &str, attr: &str) -> Option<Stri
 /// Extract all links from HTML.
 pub fn extract_links(html: &str, base_url: &str) -> Vec<String> {
     let document = Html::parse_document(html);
-    let sel = match Selector::parse("a[href]") {
-        Ok(s) => s,
-        Err(_) => return vec![],
-    };
-
-    let base = url::Url::parse(base_url).ok();
-
-    document
-        .select(&sel)
-        .filter_map(|el| {
-            let href = el.value().attr("href")?;
-            if href.starts_with('#')
-                || href.starts_with("javascript:")
-                || href.starts_with("mailto:")
-                || href.starts_with("data:")
-                || href.starts_with("tel:")
-                || href.starts_with("blob:")
-            {
-                return None;
-            }
-            if let Some(base) = &base {
-                base.join(href).ok().map(|u| u.to_string())
-            } else if href.starts_with("http") {
-                Some(href.to_string())
-            } else {
-                None
-            }
-        })
+    resolved_links(&document, base_url)
+        .map(|(_, url)| url)
         .collect()
+}
+
+static A_HREF: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href]").unwrap());
+
+/// Every `a[href]` in document order with its URL joined against the source
+/// URL (not `<base href>`). Fragment-only, `javascript:`, `mailto:`, `data:`,
+/// `tel:` and `blob:` hrefs are skipped (case-sensitive prefixes); duplicates
+/// are kept. `links` and `linksWithText` both read it, so they list the same
+/// URLs.
+fn resolved_links<'a>(
+    document: &'a Html,
+    base_url: &str,
+) -> impl Iterator<Item = (scraper::ElementRef<'a>, String)> + 'a {
+    let base = url::Url::parse(base_url).ok();
+    document.select(&A_HREF).filter_map(move |el| {
+        let href = el.value().attr("href")?;
+        if href.starts_with('#')
+            || href.starts_with("javascript:")
+            || href.starts_with("mailto:")
+            || href.starts_with("data:")
+            || href.starts_with("tel:")
+            || href.starts_with("blob:")
+        {
+            return None;
+        }
+        let url = if let Some(base) = &base {
+            base.join(href).ok().map(|u| u.to_string())
+        } else if href.starts_with("http") {
+            Some(href.to_string())
+        } else {
+            None
+        }?;
+        Some((el, url))
+    })
+}
+
+pub const LINKS_WITH_TEXT_MAX: usize = 5_000;
+pub const LINK_TEXT_MAX_CHARS: usize = 500;
+/// Raw text bytes read per anchor before whitespace is collapsed.
+pub const LINK_TEXT_MAX_RAW: usize = 16 * 1024;
+/// Nodes read per anchor for its text and image alt.
+pub const LINK_TEXT_MAX_NODES: usize = 4_096;
+pub const LINKS_WITH_TEXT_MAX_BYTES: usize = 1024 * 1024;
+
+/// `linksWithText`: the [`extract_links`] URLs with their anchor text, capped
+/// at [`LINKS_WITH_TEXT_MAX`] entries and [`LINKS_WITH_TEXT_MAX_BYTES`] of URL
+/// and text. The second value is the warning when a cap cut the list.
+pub fn extract_links_with_text(html: &str, base_url: &str) -> (Vec<LinkWithText>, Option<String>) {
+    let document = Html::parse_document(html);
+    let mut out = Vec::new();
+    let mut bytes = 0;
+    for (el, url) in resolved_links(&document, base_url) {
+        if out.len() == LINKS_WITH_TEXT_MAX {
+            return (
+                out,
+                Some(format!(
+                    "linksWithText truncated at {LINKS_WITH_TEXT_MAX} links"
+                )),
+            );
+        }
+        let text = link_text(el);
+        bytes += url.len() + text.len();
+        if bytes > LINKS_WITH_TEXT_MAX_BYTES {
+            return (out, Some("linksWithText truncated at 1 MiB".into()));
+        }
+        out.push(LinkWithText { url, text });
+    }
+    (out, None)
+}
+
+/// The link's collapsed text; when empty, its `aria-label`, then `title`, then
+/// the first non-empty `alt` of an image inside it, else `""`. At most
+/// [`LINK_TEXT_MAX_CHARS`] characters.
+fn link_text(el: scraper::ElementRef<'_>) -> String {
+    use crate::parse_rules::collapse_ws;
+    // ponytail: one walk of at most LINK_TEXT_MAX_NODES nodes and
+    // LINK_TEXT_MAX_RAW text bytes, taking the first image alt on the way.
+    // Anchors nest inside SVG, so reading each anchor's whole subtree is
+    // quadratic on a page of nested anchors.
+    let mut raw = String::new();
+    let mut alt = None;
+    for node in el.descendants().take(LINK_TEXT_MAX_NODES) {
+        match node.value() {
+            scraper::Node::Text(t) if raw.len() < LINK_TEXT_MAX_RAW => {
+                let room = LINK_TEXT_MAX_RAW - raw.len();
+                let mut end = t.len().min(room);
+                while !t.is_char_boundary(end) {
+                    end -= 1;
+                }
+                raw.push_str(&t[..end]);
+            }
+            scraper::Node::Element(e) if alt.is_none() && e.name() == "img" => {
+                alt = e.attr("alt");
+            }
+            _ => {}
+        }
+    }
+    let text = collapse_ws(&raw);
+    let text = if text.is_empty() {
+        ["aria-label", "title"]
+            .iter()
+            .filter_map(|a| el.value().attr(a))
+            .map(collapse_ws)
+            .chain(alt.map(collapse_ws))
+            .find(|t| !t.is_empty())
+            .unwrap_or_default()
+    } else {
+        text
+    };
+    match text.char_indices().nth(LINK_TEXT_MAX_CHARS) {
+        Some((i, _)) => text[..i].to_string(),
+        None => text,
+    }
 }
 
 /// `background-image: url(...)` extractor. Mirrors Firecrawl's `URL_REGEX`
@@ -1973,5 +2060,152 @@ mod tests {
     fn text_density_pure_text_fragment_is_positive() {
         let d = text_density("<p>hello world</p>");
         assert!(d > 0.0 && d <= 1.0, "density out of range: {d}");
+    }
+
+    /// `extract_links` exactly as it was before `linksWithText` shared its
+    /// walker: the reference for the byte-identical check below.
+    fn extract_links_before(html: &str, base_url: &str) -> Vec<String> {
+        let document = Html::parse_document(html);
+        let sel = Selector::parse("a[href]").unwrap();
+        let base = url::Url::parse(base_url).ok();
+        document
+            .select(&sel)
+            .filter_map(|el| {
+                let href = el.value().attr("href")?;
+                if href.starts_with('#')
+                    || href.starts_with("javascript:")
+                    || href.starts_with("mailto:")
+                    || href.starts_with("data:")
+                    || href.starts_with("tel:")
+                    || href.starts_with("blob:")
+                {
+                    return None;
+                }
+                if let Some(base) = &base {
+                    base.join(href).ok().map(|u| u.to_string())
+                } else if href.starts_with("http") {
+                    Some(href.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn links_stay_byte_identical_and_links_with_text_lists_the_same_urls() {
+        let hrefs = [
+            "/a",
+            "HTTPS://Example.COM/Up",
+            "https://example.com/a",
+            "JavaScript:void(0)",
+            "javascript:void(0)",
+            "MAILTO:x@example.com",
+            "mailto:x@example.com",
+            "Tel:+1",
+            "#top",
+            "?q=1",
+            "//cdn.example.com/x",
+            "data:text/plain,x",
+            "http://[bad",
+            "/a",
+        ];
+        let body: String = (0..6_000)
+            .map(|i| format!("<a href=\"{}\">l{i}</a>", hrefs[i % hrefs.len()]))
+            .collect();
+        let html = format!(
+            "<html><head><base href=\"https://other.example/\"></head><body>{body}</body></html>"
+        );
+        for base in ["https://example.com/dir/page", "not a url"] {
+            let before = extract_links_before(&html, base);
+            let links = extract_links(&html, base);
+            assert_eq!(links, before, "base {base}");
+            let (with_text, warning) = extract_links_with_text(&html, base);
+            assert!(warning.is_none());
+            assert_eq!(
+                with_text.iter().map(|l| l.url.clone()).collect::<Vec<_>>(),
+                links
+            );
+        }
+        assert_eq!(
+            extract_links(&html, "https://example.com/").len(),
+            6_000 / 14 * 9 + 6
+        );
+    }
+
+    #[test]
+    fn links_with_text_falls_back_to_aria_label_title_then_image_alt() {
+        let html = r#"<a href="/1">  Some
+            <b>text</b> </a>
+            <a href="/2" aria-label=" Aria  label " title="T"><img alt="I"></a>
+            <a href="/3" aria-label="" title="Title"><img alt="I"></a>
+            <a href="/4"><img src="x"><img alt="Alt text"><img alt="Later"></a>
+            <a href="/5"></a>
+            <a href="/6"><img alt=" "><img alt="Only the first alt is read"></a>"#;
+        let (links, warning) = extract_links_with_text(html, "https://example.com/");
+        assert!(warning.is_none());
+        let got: Vec<(&str, &str)> = links
+            .iter()
+            .map(|l| (l.url.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("https://example.com/1", "Some text"),
+                ("https://example.com/2", "Aria label"),
+                ("https://example.com/3", "Title"),
+                ("https://example.com/4", "Alt text"),
+                ("https://example.com/5", ""),
+                ("https://example.com/6", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn links_with_text_reads_a_bounded_part_of_each_anchor() {
+        // Text past the first 16 KiB is not read: a whitespace prefix that
+        // long leaves the anchor to its title.
+        let pad = " ".repeat(LINK_TEXT_MAX_RAW);
+        // The cut falls inside the two bytes of `é` and backs off to a char
+        // boundary.
+        let cut = format!("x{}é", " ".repeat(LINK_TEXT_MAX_RAW - 2));
+        let html = format!("<a href=\"/1\" title=\"T\">{pad}late</a><a href=\"/2\">{cut}</a>");
+        let (links, _) = extract_links_with_text(&html, "https://e.com/");
+        assert_eq!(links[0].text, "T");
+        assert_eq!(links[1].text, "x");
+        // Past 4,096 nodes nothing more is read, text or image.
+        let deep = format!(
+            "<a href=\"/3\" title=\"T\">{}late<img alt=\"A\"></a>",
+            "<i></i>".repeat(LINK_TEXT_MAX_NODES)
+        );
+        let (links, _) = extract_links_with_text(&deep, "https://e.com/");
+        assert_eq!(links[0].text, "T");
+    }
+
+    #[test]
+    fn links_with_text_caps_text_entries_and_bytes() {
+        let long = "é".repeat(LINK_TEXT_MAX_CHARS + 10);
+        let (links, _) =
+            extract_links_with_text(&format!("<a href=\"/x\">{long}</a>"), "https://e.com/");
+        assert_eq!(links[0].text.chars().count(), LINK_TEXT_MAX_CHARS);
+
+        let many = "<a href=\"/x\">x</a>".repeat(LINKS_WITH_TEXT_MAX + 1);
+        let (links, warning) = extract_links_with_text(&many, "https://e.com/");
+        assert_eq!(links.len(), LINKS_WITH_TEXT_MAX);
+        assert_eq!(
+            warning.as_deref(),
+            Some("linksWithText truncated at 5000 links")
+        );
+
+        let path = "p".repeat(400);
+        let text = "t".repeat(LINK_TEXT_MAX_CHARS);
+        let big = format!("<a href=\"/{path}\">{text}</a>").repeat(2_000);
+        let (links, warning) = extract_links_with_text(&big, "https://e.com/");
+        let bytes: usize = links.iter().map(|l| l.url.len() + l.text.len()).sum();
+        assert!(
+            bytes <= LINKS_WITH_TEXT_MAX_BYTES && links.len() < 2_000,
+            "{bytes}"
+        );
+        assert_eq!(warning.as_deref(), Some("linksWithText truncated at 1 MiB"));
     }
 }

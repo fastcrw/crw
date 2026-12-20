@@ -252,6 +252,8 @@ const BASE_FORMATS: &[&str] = &[
     // `/v1` only; deterministic, no model call.
     "emails",
     "phoneNumbers",
+    "parse",
+    "linksWithText",
 ];
 
 /// Formats that additionally need an LLM (server key or per-request BYOK key).

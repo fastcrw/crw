@@ -409,6 +409,8 @@ mod tests {
             network: None,
             emails: None,
             phone_numbers: None,
+            parsed: None,
+            links_with_text: None,
             markdown: Some("# hi".to_string()),
             source_hash: None,
             html: None,

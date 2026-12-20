@@ -19,6 +19,8 @@ Request multiple formats in a single scrape call.
 | Network | `network` | Background responses (XHR, fetch, any request the page made) whose URL matches your `networkUrls` patterns, returned next to the page. `/v1/scrape` only. See [Network responses](#network-responses) |
 | Emails | `emails` | Email addresses on the whole page, deduplicated. `/v1` only, no model call |
 | Phone Numbers | `phoneNumbers` | Phone numbers on the whole page, as E.164 (`+14155550199`). `/v1` only, no model call |
+| Parse | `parse` | Fields picked out of the page by your CSS rules in `parseRules`, returned in `data.parsed`. `/v1` only, no model call. See [Parse](#parse) |
+| Links With Text | `linksWithText` | The `links` URLs with each link's anchor text, as `{ url, text }`. `/v1` only. See [Links With Text](#links-with-text) |
 | Extract | `extract` | Alias for `json` — accepted for Firecrawl compatibility |
 
 ## Which Format Should You Choose?
@@ -125,6 +127,152 @@ add `markdown` to `formats` or set `renderJs: true`.
 ```
 
 The response is trimmed to the two fields; `metadata` and the other usual fields are there too.
+
+## Parse
+
+`parse` picks fixed fields out of a page with CSS selectors you supply in `parseRules`, with no model call. The same
+rules give the same output on every page with that layout, so it suits product grids, listings, tables and docs
+navigation that you scrape many times.
+
+```bash
+curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://books.toscrape.com/",
+    "formats": ["parse", "linksWithText"],
+    "parseRules": {
+      "heading": "h1",
+      "books": {
+        "selector": "article.product_pod",
+        "type": "list",
+        "output": {
+          "title": "h3 a@title",
+          "price": ".price_color",
+          "url": "h3 a@href",
+          "rating": "p.star-rating@class"
+        }
+      }
+    }
+  }'
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "parsed": {
+      "books": [
+        {
+          "price": "£51.77",
+          "rating": "star-rating Three",
+          "title": "A Light in the Attic",
+          "url": "catalogue/a-light-in-the-attic_1000/index.html"
+        },
+        {
+          "price": "£53.74",
+          "rating": "star-rating One",
+          "title": "Tipping the Velvet",
+          "url": "catalogue/tipping-the-velvet_999/index.html"
+        }
+      ],
+      "heading": "All products"
+    },
+    "linksWithText": [
+      {
+        "url": "https://books.toscrape.com/index.html",
+        "text": "Books to Scrape"
+      },
+      {
+        "url": "https://books.toscrape.com/index.html",
+        "text": "Home"
+      },
+      {
+        "url": "https://books.toscrape.com/catalogue/category/books_1/index.html",
+        "text": "Books"
+      }
+    ]
+  }
+}
+```
+
+The response is trimmed to two of the 20 books and three of the 94 links; `metadata` and the other usual fields are
+there too.
+
+### Rules
+
+`parseRules` maps each output key to a rule. A rule is a string or an object.
+
+- `"<selector>"`: the text of the first match, with whitespace runs collapsed to one space and trimmed.
+- `"<selector>@<attribute>"`: that attribute of the first match, as written in the page (`a@href` may be a
+  relative URL). The split is on the last `@` outside `[...]` and quotes, so `a[href*="@"]@href` works; write `\@`
+  for a literal `@` in a selector.
+- `{ "selector": "<selector>", "type": "item" | "list", "output": ... }`: `type` is `item` (the first match, the
+  default) or `list` (every match, in page order). `output` is `text` (the default), `html` (the element's outer
+  HTML), `@<attribute>`, or a nested rule map that is read inside each match.
+
+Inside a nested rule map, a selector matches the container's descendants, and `:scope` alone means the container
+itself: `":scope@data-sku"` reads the attribute of the matched element, and `:scope > b` its direct children. At the
+top level the container is the `<html>` element. A selector never matches its own container, so read the attributes
+of `<html>` with `:scope`, for example `"lang": ":scope@lang"`.
+
+When nothing matches, an `item` is `null` and a `list` is `[]`; a missing attribute is `null`. A `parsed` object full
+of `null` is still an answer: the page was read and the selectors matched nothing.
+
+### Selectors
+
+Selectors are CSS with these parts: type, universal, `#id`, `.class` and attribute selectors (every operator, `i`
+and `s` flags), the descendant, `>` and `+` combinators, the pseudo-classes `:first-child`, `:last-child`,
+`:only-child`, `:empty`, `:scope`, `:nth-child(an+b)`, `:nth-last-child(an+b)` and `:not(...)` with simple selectors
+inside, and up to 8 comma-separated alternatives (those inside `:not(...)` included). A selector is at most 512 bytes,
+with at most 32 compound selectors (those inside `:not(...)` included) and 32 simple selectors in each; an attribute
+name or value inside `[...]` is at most 128 bytes.
+
+Anything else is a 400 that names the rule, for example `tr:has(td)` (`:has`), `h2 ~ p` (`~`), `:is`, `:where`,
+`*-of-type` pseudo-classes, `:nth-child(2 of .x)`, pseudo-elements and `:root` (use `:scope`). Most of them have the same workaround: make a
+`list` rule over the containers, and select inside each one with nested rules. Instead of `tr:has(td)`:
+
+```json
+{
+  "rows": {
+    "selector": "tr",
+    "type": "list",
+    "output": { "cells": { "selector": "td", "type": "list" } }
+  }
+}
+```
+
+### Which HTML, and limits
+
+- Rules read the whole fetched (or rendered) page, not the main-content cut: `onlyMainContent`, `cssSelector`,
+  `xpath`, `includeTags` and `excludeTags` narrow the markdown, not `parse`.
+- `parse` alone does not trigger a browser render. For a page that builds its content with JavaScript, set
+  `renderJs: true` or add `markdown` to `formats`.
+- On a PDF or another non-HTML body, `parsed` is absent and `warnings` holds `parse needs an HTML page`. A request
+  for `parse` alone on such a body fails on `/v1/scrape` with `no_usable_content` and is not billed. In a batch or a
+  crawl such a page still counts as delivered (a known limit).
+- At most 100 rules over every level, 5 levels of nesting, keys of 1 to 128 bytes and 64 KiB of rules. A broken rule
+  is a 400 before anything is fetched, and the message names its key path, such as
+  `parseRules.books.output.price`.
+- A list stops at 1000 entries (warning `parse list '<path>' truncated at 1000`), `parsed` stops at 2 MiB of JSON
+  (warning `parse output truncated at 2 MiB`), and the rules get 1 second of matching per page (parsing the page is not
+  counted): past it, the unfilled fields are `null` or `[]` and `warnings` holds
+  `parse truncated: time limit reached`. Ordinary pages finish in milliseconds; only a pathological page gets near the
+  limit, and whether it reaches it depends on the machine. The limit is checked between elements, so a single very
+  large element (for example a multi-megabyte attribute matched with a case-insensitive `*=`) can take longer before
+  the result comes back truncated. A page with a `class` attribute over 64 KiB is not parsed:
+  every field is `null` or `[]` and `warnings` holds `parse skipped: a class attribute is over 64 KiB`.
+- `parse` and `parseRules` work on `/v1/scrape`, `/v1/batch/scrape` and `/v1/crawl` (top level or in
+  `scrapeOptions`), and in `crw scrape` and `crw crawl` as `--format parse --parse-rules <json|@file>`. `/v1/search`
+  rejects the format in `scrapeOptions`, and the `/v2` surfaces do not accept it.
+
+## Links With Text
+
+`linksWithText` returns the same URLs as `links`, in the same order and with the same exclusions, each with its
+anchor text: `[{ "url": "...", "text": "..." }]`. The text is the link's text with whitespace collapsed; when that
+is empty, its `aria-label`, then its `title`, then the `alt` of an image inside it, else `""`. Text is cut at 500
+characters, and the list at 5000 links or 1 MiB with a warning. On a PDF it is `[]`, as `links` is. It reads the whole
+page, works where `parse` does, and is `/v1` only.
 
 ## Screenshot
 
@@ -300,6 +448,8 @@ Each format populates a corresponding field in the response `data` object:
 | `rawHtml` | `rawHtml` | `string` |
 | `plainText` | `plainText` | `string` |
 | `links` | `links` | `string[]` |
+| `parse` | `parsed` | `object` |
+| `linksWithText` | `linksWithText` | `{ url, text }[]` |
 | `json` / `extract` | `json` | `object` |
 | `summary` | `summary` (+ `llmUsage`) | `string` (+ `object`) |
 | `changeTracking` | `changeTracking` | `object` |
@@ -330,6 +480,8 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `links` | `string[] / null` | `formats` includes `links` |
 | `emails` | `string[] / null` | `formats` includes `emails` |
 | `phoneNumbers` | `string[] / null` | `formats` includes `phoneNumbers` |
+| `parsed` | `object / null` | `formats` includes `parse` and the page is HTML |
+| `linksWithText` | `object[] / null` | `formats` includes `linksWithText` |
 | `json` | `object / null` | `formats` includes `json` AND `jsonSchema` provided AND LLM configured |
 | `summary` | `string / null` | `formats` includes `summary` AND LLM configured |
 | `changeTracking` | `object / null` | `formats` includes `changeTracking` |

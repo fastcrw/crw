@@ -20,6 +20,10 @@ pub enum Format {
     Images,
     Emails,
     PhoneNumbers,
+    /// Fields picked by `--parse-rules`, as JSON.
+    Parse,
+    /// Links with their anchor text, one `url<TAB>text` line each.
+    LinksWithText,
 }
 
 #[derive(Args)]
@@ -87,13 +91,83 @@ pub struct ScrapeArgs {
     /// Override LLM base URL (for Chat Completions-compatible, Responses-compatible, or Azure endpoints).
     #[arg(long, value_name = "URL")]
     pub llm_base_url: Option<String>,
+
+    /// CSS rule map for `--format parse`: inline JSON or @path/to/rules.json.
+    /// Same grammar as the API's `parseRules`.
+    #[arg(long, value_name = "RULES")]
+    pub parse_rules: Option<String>,
+}
+
+/// Read and validate `--parse-rules` before anything is fetched. A bad rule
+/// map exits with code 2 and the message the API gives.
+pub(crate) fn load_parse_rules(
+    format: &Format,
+    arg: Option<&str>,
+) -> Result<Option<serde_json::Value>, CmdError> {
+    let fail = |msg: String| {
+        eprintln!("error: {msg}");
+        CmdError::code_only(2)
+    };
+    let rules = match arg {
+        None => None,
+        Some(s) => {
+            let (body, from) = match s.strip_prefix('@') {
+                Some(path) => (
+                    std::fs::read_to_string(path)
+                        .map_err(|e| fail(format!("failed to read {path}: {e}")))?,
+                    path,
+                ),
+                None => (s.to_string(), "--parse-rules"),
+            };
+            Some(
+                serde_json::from_str(&body)
+                    .map_err(|e| fail(format!("{from} is not valid JSON: {e}")))?,
+            )
+        }
+    };
+    let formats: &[OutputFormat] = match format {
+        Format::Parse => &[OutputFormat::Parse],
+        _ => &[],
+    };
+    crw_extract::parse_rules::validate_request(formats, rules.as_ref()).map_err(fail)?;
+    Ok(rules)
+}
+
+/// `--format links-with-text` output: one `url<TAB>text` line per link.
+pub(crate) fn links_with_text_lines(links: Option<Vec<crw_core::types::LinkWithText>>) -> String {
+    links
+        .unwrap_or_default()
+        .iter()
+        .map(|l| format!("{}\t{}", l.url, l.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `--format parse` output: `parsed` as pretty JSON, empty when absent.
+pub(crate) fn parsed_json(parsed: Option<&serde_json::Value>) -> String {
+    parsed
+        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+        .unwrap_or_default()
 }
 
 pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
+    // --summary/--extract replace the requested formats, so parse would be
+    // dropped without a word.
+    if (args.summary || args.extract.is_some())
+        && (args.parse_rules.is_some() || matches!(args.format, Format::Parse))
+    {
+        eprintln!(
+            "error: --parse-rules and --format parse cannot be combined with --summary or \
+             --extract"
+        );
+        return Err(CmdError::code_only(2));
+    }
+    let parse_rules = load_parse_rules(&args.format, args.parse_rules.as_deref())?;
+
     // Local document short-circuit: when the positional arg is an existing file
     // on disk (not a URL), parse it directly (PDF and office documents).
     if std::path::Path::new(&args.url).is_file() {
-        return run_local_file(&args).await;
+        return run_local_file(&args, parse_rules).await;
     }
 
     // Auto-prepend https:// if no scheme is provided
@@ -238,6 +312,8 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             Format::Images => vec![OutputFormat::Images],
             Format::Emails => vec![OutputFormat::Emails],
             Format::PhoneNumbers => vec![OutputFormat::PhoneNumbers],
+            Format::Parse => vec![OutputFormat::Parse],
+            Format::LinksWithText => vec![OutputFormat::LinksWithText],
         }
     };
 
@@ -262,7 +338,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             ..Default::default()
         };
 
-        let req = build_request(
+        let mut req = build_request(
             args.url.clone(),
             request_formats.clone(),
             args.raw.then_some(false),
@@ -277,6 +353,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             args.prompt.clone(),
             extract_schema.clone(),
         );
+        req.parse_rules = parse_rules.clone();
 
         let http_renderer = match cli_renderer(&http_cfg, args.proxy.as_deref(), &stealth_config) {
             Ok(r) => Arc::new(r),
@@ -406,7 +483,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             }
         };
 
-        let req = build_request(
+        let mut req = build_request(
             args.url,
             request_formats,
             args.raw.then_some(false),
@@ -418,6 +495,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             args.prompt,
             extract_schema,
         );
+        req.parse_rules = parse_rules;
 
         // Size the request deadline so the configured renderer ladder
         // (http + lightpanda + chrome + per-tier CDP overhead) can run
@@ -542,6 +620,8 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
         Format::Links => data.links.unwrap_or_default().join("\n"),
         Format::Emails => data.emails.unwrap_or_default().join("\n"),
         Format::PhoneNumbers => data.phone_numbers.unwrap_or_default().join("\n"),
+        Format::Parse => parsed_json(data.parsed.as_ref()),
+        Format::LinksWithText => links_with_text_lines(data.links_with_text),
         Format::Images => data
             .images
             .unwrap_or_default()
@@ -658,7 +738,10 @@ async fn run_inline_llm_setup()
 /// Parse a local document file (PDF) directly, bypassing the network fetch.
 /// Supports markdown/json/text/links output plus `--summary`/`--extract` when a
 /// server-side LLM is configured.
-async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
+async fn run_local_file(
+    args: &ScrapeArgs,
+    parse_rules: Option<serde_json::Value>,
+) -> Result<(), CmdError> {
     let path = args.url.clone();
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -726,6 +809,8 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
             Format::Images => vec![OutputFormat::Images],
             Format::Emails => vec![OutputFormat::Emails],
             Format::PhoneNumbers => vec![OutputFormat::PhoneNumbers],
+            Format::Parse => vec![OutputFormat::Parse],
+            Format::LinksWithText => vec![OutputFormat::LinksWithText],
         }
     };
 
@@ -733,6 +818,7 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
         formats,
         json_schema: extract_schema,
         summary_prompt: args.prompt.clone(),
+        parse_rules,
         ..Default::default()
     };
 
@@ -788,6 +874,8 @@ async fn run_local_file(args: &ScrapeArgs) -> Result<(), CmdError> {
             Format::Links => data.links.unwrap_or_default().join("\n"),
             Format::Emails => data.emails.unwrap_or_default().join("\n"),
             Format::PhoneNumbers => data.phone_numbers.unwrap_or_default().join("\n"),
+            Format::Parse => parsed_json(data.parsed.as_ref()),
+            Format::LinksWithText => links_with_text_lines(data.links_with_text),
             Format::Images => data
                 .images
                 .unwrap_or_default()
@@ -845,6 +933,7 @@ fn build_request(
         });
     ScrapeRequest {
         network_urls: Vec::new(),
+        parse_rules: None,
         url,
         formats,
         only_main_content,
@@ -1042,7 +1131,9 @@ mod tests {
                 "links",
                 "images",
                 "emails",
-                "phone-numbers"
+                "phone-numbers",
+                "parse",
+                "links-with-text"
             ]
         );
     }
@@ -1391,14 +1482,116 @@ mod tests {
             llm_key: None,
             llm_model: None,
             llm_base_url: None,
+            parse_rules: None,
         }
+    }
+
+    /// A loopback listener that counts nothing but connection attempts.
+    fn listener() -> (std::net::TcpListener, String) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        (l, url)
+    }
+
+    fn no_connection(l: &std::net::TcpListener) {
+        match l.accept() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("a fetch reached the server: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_parse_rules_exit_2_before_any_fetch() {
+        let (l, url) = listener();
+        for (format, rules) in [
+            (Format::Parse, Some(r#"{"rows": "tr:has(td)"}"#)),
+            (Format::Parse, Some("{not json")),
+            (Format::Parse, Some("@/nonexistent/crw-rules.json")),
+            (Format::Parse, None),
+            (Format::Markdown, Some(r#"{"t": "h1"}"#)),
+        ] {
+            let mut args = base_scrape_args(url.clone());
+            args.format = format;
+            args.parse_rules = rules.map(str::to_string);
+            assert_eq!(run(args).await.unwrap_err().code, 2, "{rules:?}");
+        }
+        // Valid rules, but --summary/--extract would drop the parse format.
+        for extract in [false, true] {
+            let mut args = base_scrape_args(url.clone());
+            args.format = Format::Parse;
+            args.parse_rules = Some(r#"{"t": "h1"}"#.into());
+            args.summary = !extract;
+            args.extract = extract.then(|| r#"{"type": "object"}"#.into());
+            assert_eq!(run(args).await.unwrap_err().code, 2, "extract {extract}");
+        }
+        let crawl = crate::commands::crawl::CrawlArgs {
+            url: url.clone(),
+            depth: 0,
+            limit: 1,
+            format: Format::Parse,
+            js: false,
+            raw: false,
+            proxy: None,
+            stealth: false,
+            rate_limit: 2.0,
+            concurrency: 1,
+            timeout: 1_000,
+            out: None,
+            parse_rules: Some(r#"{"a": "h2 ~ p"}"#.into()),
+        };
+        assert_eq!(
+            crate::commands::crawl::run(crawl).await.unwrap_err().code,
+            2
+        );
+        no_connection(&l);
+    }
+
+    #[test]
+    fn parse_rules_load_inline_and_from_a_file() {
+        let rules =
+            r#"{"title": "h1", "links": {"selector": "a", "type": "list", "output": "@href"}}"#;
+        let v = load_parse_rules(&Format::Parse, Some(rules))
+            .unwrap()
+            .unwrap();
+        assert_eq!(v["title"], "h1");
+        let path = temp_file("rules", rules.as_bytes());
+        let from_file = load_parse_rules(&Format::Parse, Some(&format!("@{}", path.display())))
+            .unwrap()
+            .unwrap();
+        assert_eq!(from_file, v);
+        std::fs::remove_file(&path).ok();
+        assert!(load_parse_rules(&Format::Markdown, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn parse_and_links_with_text_print_json_and_tab_lines() {
+        let links = vec![
+            crw_core::types::LinkWithText {
+                url: "https://e.com/a".into(),
+                text: "A".into(),
+            },
+            crw_core::types::LinkWithText {
+                url: "https://e.com/b".into(),
+                text: String::new(),
+            },
+        ];
+        assert_eq!(
+            links_with_text_lines(Some(links)),
+            "https://e.com/a\tA\nhttps://e.com/b\t"
+        );
+        assert_eq!(parsed_json(None), "");
+        assert_eq!(
+            parsed_json(Some(&serde_json::json!({"t": null}))),
+            "{\n  \"t\": null\n}"
+        );
     }
 
     #[tokio::test]
     async fn run_local_file_rejects_a_plain_non_pdf_file() {
         let path = temp_file("not-pdf", b"just some plain text, not a PDF");
         let args = base_scrape_args(path.display().to_string());
-        let err = run_local_file(&args).await.unwrap_err();
+        let err = run_local_file(&args, None).await.unwrap_err();
         assert_eq!(err.code, 1);
         std::fs::remove_file(&path).ok();
     }
@@ -1422,7 +1615,7 @@ mod tests {
         let path = dir.join("document.pdf");
         std::fs::write(&path, b"not actually pdf bytes").unwrap();
         let args = base_scrape_args(path.display().to_string());
-        let result = run_local_file(&args).await;
+        let result = run_local_file(&args, None).await;
         assert!(
             result.is_ok(),
             "extension-routed PDF path must soft-fail, not error: {result:?}"
@@ -1436,7 +1629,7 @@ mod tests {
         // to route into the PDF parser.
         let path = temp_file("magic-noext", b"%PDF-1.4 not a real pdf body");
         let args = base_scrape_args(path.display().to_string());
-        let result = run_local_file(&args).await;
+        let result = run_local_file(&args, None).await;
         assert!(
             result.is_ok(),
             "magic-byte-routed PDF path must soft-fail, not error: {result:?}"
@@ -1450,7 +1643,7 @@ mod tests {
         bytes.extend_from_slice(b"%PDF-1.4 also fake");
         let path = temp_file("magic-bom", &bytes);
         let args = base_scrape_args(path.display().to_string());
-        let result = run_local_file(&args).await;
+        let result = run_local_file(&args, None).await;
         assert!(
             result.is_ok(),
             "BOM + magic-byte PDF path must soft-fail, not error: {result:?}"
@@ -1462,7 +1655,7 @@ mod tests {
     async fn run_local_file_missing_file_is_a_read_error() {
         let missing = std::env::temp_dir().join("crw-scrape-test-does-not-exist.pdf");
         let args = base_scrape_args(missing.display().to_string());
-        let err = run_local_file(&args).await.unwrap_err();
+        let err = run_local_file(&args, None).await.unwrap_err();
         assert_eq!(err.code, 1);
     }
 
@@ -1496,7 +1689,7 @@ mod tests {
         args.format = Format::Text;
         args.output = Some(out_path.display().to_string());
         // This is still rejected before any output is written (non-PDF).
-        let err = run_local_file(&args).await.unwrap_err();
+        let err = run_local_file(&args, None).await.unwrap_err();
         assert_eq!(err.code, 1);
         assert!(
             !out_path.exists(),

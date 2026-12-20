@@ -30,6 +30,7 @@ fn extract_markdown_format() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -75,6 +76,7 @@ fn extract_images_format_populates_from_raw_html() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -124,6 +126,7 @@ fn extract_all_formats() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -172,6 +175,7 @@ fn extract_metadata_populated() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -208,6 +212,7 @@ fn extract_empty_html() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -246,6 +251,7 @@ fn extract_with_include_exclude_tags() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -291,6 +297,7 @@ fn prepends_metadata_title_when_missing_from_markdown() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -334,6 +341,7 @@ fn does_not_duplicate_title_already_in_markdown() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -379,6 +387,7 @@ fn strips_site_name_suffix_from_title_when_prepending() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -432,6 +441,7 @@ fn preserves_en_dash_inside_title_parentheses() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -481,6 +491,7 @@ fn does_not_prepend_title_when_css_selector_provided() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -532,6 +543,7 @@ fn prepends_title_when_only_domain_selector_applies() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -584,6 +596,7 @@ fn extract_markdown(
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap()
 }
@@ -735,6 +748,7 @@ fn elementor_page_with_duplicated_nav_extracts_cleanly() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -816,6 +830,7 @@ fn text_plain_source_markdown_is_byte_for_byte_passthrough() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -882,6 +897,7 @@ fn structural_rung_backs_out_when_it_would_delete_the_page() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -939,6 +955,7 @@ fn include_tags_list_page_keeps_links_in_markdown() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
     let md = data.markdown.unwrap_or_default();
@@ -1001,6 +1018,7 @@ fn extract_chrome_page(
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap()
 }
@@ -1140,6 +1158,7 @@ fn inline_link_tag_does_not_split_paragraph() {
         debug: false,
         debug_sink: None,
         normalize_tables: false,
+        parse_rules: None,
     })
     .unwrap();
 
@@ -1148,4 +1167,95 @@ fn inline_link_tag_does_not_split_paragraph() {
         md.contains("published in 2005, with [RFC](/wiki/RFC) 4180, defining"),
         "{md}"
     );
+}
+
+fn extract_parse(
+    html: &str,
+    content_type: Option<&str>,
+    formats: &[OutputFormat],
+    rules: Option<&serde_json::Value>,
+) -> crw_core::types::ScrapeData {
+    crw_extract::extract(ExtractOptions {
+        raw_html: html,
+        content_type,
+        source_url: "https://example.com/shop/",
+        status_code: 200,
+        rendered_with: None,
+        elapsed_ms: 0,
+        render_decision: None,
+        credit_cost: 0,
+        warnings: Vec::new(),
+        formats,
+        only_main_content: true,
+        include_tags: &[],
+        exclude_tags: &[],
+        css_selector: Some("article"),
+        xpath: None,
+        chunk_strategy: None,
+        query: None,
+        filter_mode: None,
+        top_k: None,
+        domain_selectors: None,
+        captured_responses: &[],
+        llm_fallback: None,
+        debug: false,
+        debug_sink: None,
+        normalize_tables: false,
+        parse_rules: rules,
+    })
+    .unwrap()
+}
+
+/// `parse` reads the whole page (nav included, whatever cssSelector and
+/// onlyMainContent say) and `linksWithText` lists `links`' URLs with text.
+#[test]
+fn extract_parse_and_links_with_text_read_the_whole_page() {
+    let html = r#"<html><body><nav><a href="/pricing">Pricing</a></nav>
+        <article><h1>Shoes</h1><div class="p" data-sku="1"><b>Red</b></div></article></body></html>"#;
+    let rules = serde_json::json!({
+        "nav": "nav a@href",
+        "items": {"selector": ".p", "type": "list", "output": {"name": "b", "sku": ":scope@data-sku"}}
+    });
+    let formats = [
+        OutputFormat::Parse,
+        OutputFormat::LinksWithText,
+        OutputFormat::Links,
+    ];
+    let data = extract_parse(html, Some("text/html"), &formats, Some(&rules));
+    assert_eq!(
+        data.parsed,
+        Some(serde_json::json!({"nav": "/pricing", "items": [{"name": "Red", "sku": "1"}]}))
+    );
+    let lwt = data.links_with_text.unwrap();
+    assert_eq!(lwt.len(), 1);
+    assert_eq!(lwt[0].url, "https://example.com/pricing");
+    assert_eq!(lwt[0].text, "Pricing");
+    assert_eq!(
+        data.links,
+        Some(vec!["https://example.com/pricing".to_string()])
+    );
+    assert!(data.warnings.is_empty(), "{:?}", data.warnings);
+
+    // Not requested: both absent.
+    let data = extract_parse(html, Some("text/html"), &[OutputFormat::Markdown], None);
+    assert!(data.parsed.is_none() && data.links_with_text.is_none());
+}
+
+#[test]
+fn extract_parse_on_a_non_html_body_is_absent_with_a_warning() {
+    let rules = serde_json::json!({"t": "h1"});
+    let data = extract_parse(
+        "<h1>not markup</h1>",
+        Some("text/plain"),
+        &[OutputFormat::Parse],
+        Some(&rules),
+    );
+    assert!(data.parsed.is_none());
+    assert_eq!(data.warnings, vec!["parse needs an HTML page".to_string()]);
+    assert!(data.has_no_content(&[OutputFormat::Parse]));
+
+    // An HTML page where nothing matched is an answer.
+    let data = extract_parse("<p>x</p>", None, &[OutputFormat::Parse], Some(&rules));
+    assert_eq!(data.parsed, Some(serde_json::json!({"t": null})));
+    assert!(!data.has_no_content(&[OutputFormat::Parse]));
 }

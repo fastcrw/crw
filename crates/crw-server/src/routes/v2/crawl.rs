@@ -169,6 +169,7 @@ pub async fn start_crawl(
         proxy_list: v2.proxy_list,
         proxy_rotation: v2.proxy_rotation,
         headers: opts.headers,
+        parse_rules: None,
     };
     validate_crawl_renderer(&req, &state)?;
 

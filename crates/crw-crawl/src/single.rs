@@ -311,6 +311,8 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
         ));
     }
     validate_screenshot_options(req)?;
+    crw_extract::parse_rules::validate_request(&req.formats, req.parse_rules.as_ref())
+        .map_err(crw_core::error::CrwError::InvalidRequest)?;
     // The impersonated tier executes no JS and has no DOM to capture, so an
     // explicit pin on it is contradictory with both JS-rendering requests.
     // Mirrors the renderJs:false + screenshot rejection just above.
@@ -876,6 +878,7 @@ async fn scrape_url_inner(
             debug,
             debug_sink: sink,
             normalize_tables: extraction_cfg.normalize_tables,
+            parse_rules: req.parse_rules.clone(),
         }
     }
     // ── PDF document branch ────────────────────────────────────────────────
@@ -6052,6 +6055,43 @@ limited to access to our extensive developer APIs.</p>
         };
         let resolved = resolve_request_proxy(&req, &renderer).unwrap();
         assert!(resolved.is_some());
+    }
+
+    #[test]
+    fn scrape_template_refuses_bad_parse_rules_with_the_key_path() {
+        let req = |formats: Vec<OutputFormat>, rules: Option<serde_json::Value>| ScrapeRequest {
+            url: "https://example.com".into(),
+            formats,
+            parse_rules: rules,
+            ..Default::default()
+        };
+        let msg = |r: ScrapeRequest| validate_scrape_template(&r).unwrap_err().to_string();
+        assert!(
+            validate_scrape_template(&req(
+                vec![OutputFormat::Parse],
+                Some(serde_json::json!({"t": "h1"}))
+            ))
+            .is_ok()
+        );
+        assert!(msg(req(vec![OutputFormat::Parse], None)).contains("needs parseRules"));
+        assert!(
+            msg(req(
+                vec![OutputFormat::Markdown],
+                Some(serde_json::json!({"t": "h1"}))
+            ))
+            .contains("needs \"parse\" in formats")
+        );
+        let e = msg(req(
+            vec![OutputFormat::Parse],
+            Some(
+                serde_json::json!({"products": {"selector": ".p", "type": "list",
+                "output": {"price": "tr:has(td)"}}}),
+            ),
+        ));
+        assert!(
+            e.contains("parseRules.products.output.price: selector 'tr:has(td)' uses ':has()'"),
+            "{e}"
+        );
     }
 
     #[test]
