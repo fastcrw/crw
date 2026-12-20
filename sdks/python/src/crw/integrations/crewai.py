@@ -107,6 +107,8 @@ class CrwScrapeWebsiteTool(BaseTool):
             if k not in ("formats", "onlyMainContent")
         }
 
+        assert self._client is not None  # set in __init__
+
         result = self._client.scrape(
             url,
             formats=formats,
@@ -199,6 +201,8 @@ class CrwCrawlWebsiteTool(BaseTool):
             if k not in ("maxDepth", "maxPages")
         }
 
+        assert self._client is not None  # set in __init__
+
         pages = self._client.crawl(
             url,
             max_depth=max_depth,
@@ -283,6 +287,8 @@ class CrwMapWebsiteTool(BaseTool):
             if k not in ("maxDepth", "useSitemap")
         }
 
+        assert self._client is not None  # set in __init__
+
         links = self._client.map(
             url,
             max_depth=max_depth,
@@ -335,6 +341,8 @@ class CrwSearchWebTool(BaseTool):
         extra: dict[str, Any] = {
             k: v for k, v in self.config.items() if k != "limit"
         }
+
+        assert self._client is not None  # set in __init__
 
         results = self._client.search(query, limit=limit, **extra)
 

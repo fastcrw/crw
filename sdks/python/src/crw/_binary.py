@@ -125,7 +125,9 @@ def _download_binary(tag: str) -> Path:
                 # This needs no `filter=`, which only exists on 3.10.12+ while
                 # we support >=3.10.
                 if member.isreg() and member.name.endswith("crw-mcp"):
-                    (cache / BINARY_NAME).write_bytes(tar.extractfile(member).read())
+                    src = tar.extractfile(member)
+                    assert src is not None  # isreg() members always have a file object
+                    (cache / BINARY_NAME).write_bytes(src.read())
                     break
             else:
                 raise CrwBinaryNotFoundError(f"crw-mcp not found in {asset}")

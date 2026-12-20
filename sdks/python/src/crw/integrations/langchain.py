@@ -186,6 +186,7 @@ class CrwLoader(BaseLoader):
         client = self._get_client()
         kwargs = self._build_sdk_params()
 
+        assert self.query is not None  # __init__ requires it in search mode
         results = client.search(self.query, **kwargs)
 
         # Flat results: list of dicts
@@ -287,8 +288,9 @@ class CrwLoader(BaseLoader):
 
     def close(self) -> None:
         """Clean up the underlying CrwClient."""
-        if getattr(self, "_client", None) is not None:
-            self._client.close()
+        client = getattr(self, "_client", None)
+        if client is not None:
+            client.close()
             self._client = None
 
     def __del__(self) -> None:
