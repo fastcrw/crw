@@ -412,6 +412,11 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>The <code>links</code> URLs with each link&#39;s anchor text, as <code>{ url, text }</code>. <code>/v1</code> only. See <a href="#links-with-text">Links With Text</a></td>
 </tr>
 <tr>
+<td>Headings</td>
+<td><code>headings</code></td>
+<td>The page outline, <code>h1</code> to <code>h6</code> as <code>{ level, text }</code> in document order. <code>/v1</code> only, no model call. See <a href="#headings">Headings</a></td>
+</tr>
+<tr>
 <td>Extract</td>
 <td><code>extract</code></td>
 <td>Alias for <code>json</code> — accepted for Firecrawl compatibility</td>
@@ -467,6 +472,50 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <li>Last resort: fall back to plain text</li>
 </ol>
 <p>This ensures you always get meaningful output, even from unusual page structures.</p>
+<h3 id="markdown-without-links-or-images">Markdown without links or images</h3>
+<p>Two switches trim the returned markdown before it reaches a model, where link destinations and image
+references cost tokens and carry nothing the model can read:</p>
+<ul>
+<li><code>markdownIncludeLinks: false</code> writes each link as its text alone: <code>[install docs](https://...)</code> becomes
+<code>install docs</code>. Reference links lose their definitions, and an autolink keeps its address. A heading permalink
+whose text is only <code>#</code> (<code>## Setup [#](#setup)</code>) goes entirely.</li>
+<li><code>markdownIncludeImages: false</code> removes images, alt text included. A link that held only an image goes with it,
+and a line or list item left empty is dropped. Where an image sat between two words, one space stays.</li>
+</ul>
+<p>Both default to <code>true</code>. They work on <code>/v1/scrape</code>, <code>/v1/batch/scrape</code> and <code>/v1/crawl</code> (top level or in
+<code>scrapeOptions</code>), and on the <code>crw_scrape</code> MCP tool. In the CLI: <code>crw scrape --no-links --no-images</code>, also on
+<code>crw crawl</code>.</p>
+<p>On the Rust book&#39;s installation page this cuts the markdown from 6,816 to 5,788 bytes:</p>
+<pre data-lang="bash"><code class="language-bash">curl -X POST https://api.fastcrw.com/v1/scrape \
+  -H &quot;Authorization: Bearer YOUR_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{
+    &quot;url&quot;: &quot;https://doc.rust-lang.org/book/ch01-01-installation.html&quot;,
+    &quot;formats&quot;: [&quot;markdown&quot;],
+    &quot;markdownIncludeLinks&quot;: false,
+    &quot;markdownIncludeImages&quot;: false
+  }'</code></pre>
+<p>The start of the default markdown:</p>
+<pre data-lang="markdown"><code class="language-markdown">## [Installation](https://doc.rust-lang.org/book/ch01-01-installation.html#installation)
+
+Note: If you prefer not to use `rustup` for some reason, please see the [Other Rust Installation Methods page](https://forge.rust-lang.org/infra/other-installation-methods.html) for more options.</code></pre>
+<p>The same lines with both switches off:</p>
+<pre data-lang="markdown"><code class="language-markdown">## Installation
+
+Note: If you prefer not to use `rustup` for some reason, please see the Other Rust Installation Methods page for more options.</code></pre>
+<p>What they never change:</p>
+<ul>
+<li>Code. Fenced blocks, indented blocks and inline code spans keep every byte.</li>
+<li>Anything but <code>markdown</code>. <code>sourceHash</code>, <code>chunks</code>, <code>json</code>, <code>summary</code> and the success verdict all read the full
+markdown, so a page answers the same way with the switches on or off; <code>sourceHash</code> does not reproduce from the
+trimmed text.</li>
+<li>An unsafe result. If removing a link would change how the rest of the page reads (link text such as <code>1. Intro</code>
+alone on a line would turn into a list), the markdown comes back unchanged with the warning
+<code>markdown options not applied: ...</code>. A numbered list whose first item is only an image is one such case
+today: dropping that item would renumber the list.</li>
+</ul>
+<p>Setting either to <code>false</code> without <code>markdown</code> in <code>formats</code> is a 400. <code>/v1/search</code> and the <code>/v2</code> surfaces do not
+take them.</p>
 <h2 id="html">HTML</h2>
 <p>Returns cleaned HTML after the extraction pipeline:</p>
 <ul>
@@ -692,6 +741,44 @@ page, works where <code>parse</code> does, and is <code>/v1</code> only.</p>
 <p>That image decodes to the infobox alone: 310x969 px, about 51 KB (the browser reported the box as 309.75x968; edges are rounded outward to whole pixels).</p>
 <p>Each of these is a 400 before anything is fetched: one of the three fields without <code>screenshot</code> in <code>formats</code>, a selector together with <code>screenshotFullPage: true</code>, an empty or over-long selector, and a quality outside 1 to 100 or with <code>png</code>. A selector that matches no visible element, or that the page&#39;s browser refuses, is not an error: the scrape returns its other formats with the warning <code>screenshotSelector matched no visible element</code> (or <code>screenshotSelector is not a valid CSS selector</code>). When <code>screenshot</code> was the only format, nothing usable came back: <code>/v1/scrape</code> answers <code>success: false</code> with <code>errorCode: &quot;no_usable_content&quot;</code> and an error naming the selector problem, and in a batch the page carries a <code>block</code> and counts as failed. Neither is billed.</p>
 <p><code>/v2/scrape</code> and <code>/firecrawl/v2/scrape</code> keep the Firecrawl-compatible screenshot options (<code>screenshot</code>, <code>screenshot@fullPage</code>).</p>
+<h2 id="headings">Headings</h2>
+<p><code>headings</code> returns the page outline with no model call: every <code>h1</code> to <code>h6</code> of the whole page (before the
+main-content cut, so a heading in a sidebar counts), in document order.</p>
+<ul>
+<li><code>text</code> is whitespace-collapsed and capped at 1,000 characters; headings with no text are skipped.</li>
+<li>Hidden headings are skipped: inside <code>hidden</code>, <code>aria-hidden=&quot;true&quot;</code> or an inline <code>display: none</code>, and anything in
+<code>&lt;template&gt;</code>, <code>&lt;script&gt;</code>, <code>&lt;noscript&gt;</code> or <code>&lt;style&gt;</code>.</li>
+<li>At most 500 headings and 256 KiB of text; a capped list adds the warning <code>headings truncated at 500</code> or
+<code>headings truncated at 256 KiB</code>.</li>
+<li>PDFs and office documents return <code>[]</code>: no heading structure is read from them.</li>
+</ul>
+<p>It works on <code>/v1/scrape</code>, <code>/v1/batch/scrape</code> and <code>/v1/crawl</code>. <code>/v1/search</code> rejects it in <code>scrapeOptions</code>, and
+the <code>/v2</code> surfaces do not accept it. In the CLI: <code>crw scrape --format headings</code> prints one <code>#</code>-prefixed line per
+heading.</p>
+<pre data-lang="json"><code class="language-json">{
+  &quot;url&quot;: &quot;https://doc.rust-lang.org/book/ch01-01-installation.html&quot;,
+  &quot;formats&quot;: [&quot;headings&quot;]
+}</code></pre>
+<pre data-lang="json"><code class="language-json">{
+  &quot;success&quot;: true,
+  &quot;data&quot;: {
+    &quot;headings&quot;: [
+      { &quot;level&quot;: 2, &quot;text&quot;: &quot;Keyboard shortcuts&quot; },
+      { &quot;level&quot;: 1, &quot;text&quot;: &quot;The Rust Programming Language&quot; },
+      { &quot;level&quot;: 2, &quot;text&quot;: &quot;Installation&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Command Line Notation&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Installing rustup on Linux or macOS&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Installing rustup on Windows&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Troubleshooting&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Updating and Uninstalling&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Reading the Local Documentation&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Using Text Editors and IDEs&quot; },
+      { &quot;level&quot;: 3, &quot;text&quot;: &quot;Working Offline with This Book&quot; }
+    ]
+  }
+}</code></pre>
+<p><code>Keyboard shortcuts</code> heads the page&#39;s keyboard-help popup, which a stylesheet hides rather than the HTML: the
+outline reads the markup, not the rendered layout.</p>
 <h2 id="summary-llm">Summary (LLM)</h2>
 <p>Sends the scraped markdown to an LLM and returns a short prose digest of the page in <code>data.summary</code>. Token usage is reported in <code>data.llmUsage</code>.</p>
 <pre data-lang="json"><code class="language-json">{
@@ -915,6 +1002,11 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>linksWithText</code></td>
 <td><code>object[] / null</code></td>
 <td><code>formats</code> includes <code>linksWithText</code></td>
+</tr>
+<tr>
+<td><code>headings</code></td>
+<td><code>{ level, text }[] / null</code></td>
+<td><code>formats</code> includes <code>headings</code></td>
 </tr>
 <tr>
 <td><code>json</code></td>
