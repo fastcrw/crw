@@ -446,6 +446,12 @@ Browserless v2 requires this token in every CDP WebSocket URL (<code>?token=...<
 <li><strong>Commercial carve-out</strong>: if AGPL compliance is impractical for your use case (embedding in a proprietary product, offering a managed service without source disclosure), a commercial license is available — see the <a href="https://github.com/fastcrw/crw/blob/main/LICENSE">LICENSE</a> file and contact information in the repository.</li>
 </ul>
 <p><strong>What counts as a modification</strong>: any change to the Rust source in <code>crates/</code> or the build scripts that alters runtime behavior. Configuration-only changes (<code>.toml</code> files, <code>.env</code> files, <code>docker-compose.yml</code> overrides) do not constitute a modification of the software itself.</p>
+<h2 id="bundled-third-party-components">Bundled third-party components</h2>
+<p>Two components ship inside the binary under their own licences:</p>
+<ul>
+<li><strong>EasyPrivacy</strong> tracking-protection list, GPL-3.0-or-later (text in <code>crates/crw-renderer/data/LICENSE-GPL-3.0</code>).</li>
+<li><strong>autoconsent</strong> cookie banner rules and script, MPL-2.0, unmodified, version v19.4.0. Source: <a href="https://github.com/duckduckgo/autoconsent">https://github.com/duckduckgo/autoconsent</a> (tag <code>v19.4.0</code>). Licence text and the pinned checksum are in <code>crates/crw-renderer/data/autoconsent/</code>; <code>scripts/update-autoconsent.sh</code> refreshes it. The MPL-2.0 terms apply to those files only, not to the rest of fastCRW.</li>
+</ul>
 <h2 id="llm-features-and-trust-boundary">LLM features and trust boundary</h2>
 <p>CRW&#39;s <code>summary</code> format and <code>/v1/search</code> answer/summarize features need an LLM key. There are two deployment shapes; pick one and lock it down with the runtime guards listed below.</p>
 <p><strong>Solo / self-hosted (key in server config):</strong></p>

@@ -647,6 +647,12 @@ console.log(body.data.markdown);</code></pre></div><div class="code-tab-panel" d
 <td>Browser steps run on the page before it is read: <code>wait</code>, <code>click</code>, <code>write</code>, <code>press</code>, <code>scroll</code>. See <a href="#browser-actions">Browser actions</a></td>
 </tr>
 <tr>
+<td><code>dismissCookies</code></td>
+<td>boolean</td>
+<td><code>false</code></td>
+<td>Reject the page&#39;s cookie banner before it is read, where the site offers a reject choice. crw never chooses accept. See <a href="#cookie-banners">Cookie banners</a></td>
+</tr>
+<tr>
 <td><code>mode</code></td>
 <td>string</td>
 <td><code>standard</code></td>
@@ -669,7 +675,7 @@ afterwards is not part of it, so a second pass with different <code>formats</cod
 instead of paying for it again.</p>
 <p>Caches are per account, never shared between customers.</p>
 <p>Requests that carry anything caller-specific are never cached at all: your own
-headers, your own proxy, a stealth override, or a screenshot.</p>
+headers, your own proxy, a stealth override, a screenshot, or <code>dismissCookies</code>.</p>
 <pre data-lang="json"><code class="language-json">{ &quot;url&quot;: &quot;https://example.com&quot;, &quot;formats&quot;: [&quot;markdown&quot;], &quot;maxAge&quot;: 0 }</code></pre>
 <p>Use <code>maxAge</code> to choose your own trade-off:</p>
 <table>
@@ -824,6 +830,45 @@ a discount.</p>
 <li><strong>Self-hosted:</strong> the same, plus <code>POST /v1/batch/scrape</code> (run per URL).</li>
 <li>The deprecated root <code>/v2/scrape</code> alias never runs actions. Firecrawl&#39;s Python SDK v2 always calls that root path, so use the native <code>/v1/scrape</code> for actions.</li>
 <li>After a click that loads a new page, the next step looks for its element on the new page. A <code>wait</code> with a selector from that page makes the hand-off explicit.</li>
+</ul>
+<h2 id="cookie-banners">Cookie banners</h2>
+<p>Many pages cover their content with a cookie banner, and its text ends up in the markdown. Set <code>dismissCookies: true</code> to have the page loaded in a real browser and the banner rejected before the page is read. crw never chooses accept: a banner with no reject choice is hidden instead. The outcome is reported by the page&#39;s own consent script, so treat <code>rejected</code> as best effort.</p>
+<pre data-lang="json"><code class="language-json">{ &quot;url&quot;: &quot;https://example.com&quot;, &quot;dismissCookies&quot;: true }</code></pre>
+<p><code>data.metadata.cookieConsent</code> says how it went. It is present only when you set the flag, and only on <code>/v1</code> and <code>/firecrawl/v1</code> responses (not on <code>/firecrawl/v2</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>rejected</code></td>
+<td>The banner was rejected.</td>
+</tr>
+<tr>
+<td><code>hidden</code></td>
+<td>The banner has no reject choice and was hidden.</td>
+</tr>
+<tr>
+<td><code>notFound</code></td>
+<td>No banner was shown.</td>
+</tr>
+<tr>
+<td><code>failed</code></td>
+<td>The banner stayed up. The scrape still succeeds and carries the warning <code>cookie banner could not be dismissed</code>.</td>
+</tr>
+</tbody></table>
+<p>Rules:</p>
+<ul>
+<li>It needs a Chrome tier, the same as screenshots: it forces JS rendering, and <code>renderJs: false</code> or a <code>renderer</code> pin that is not <code>chrome</code>, <code>chrome_proxy</code> or <code>playwright</code> is a 400. A server with no Chrome tier answers 400 too; check <code>screenshot.supported</code> on <code>GET /v1/capabilities</code>.</li>
+<li>It rejects non-essential cookies where the site offers it. A site without a recognised banner is returned as it loads, with <code>cookieConsent: &quot;notFound&quot;</code>.</li>
+<li>A page with no banner is delayed by about 1.5 seconds while the check looks for one. A page with a banner waits
+until the reject finishes, at most 5 seconds.</li>
+<li>Each request starts from a clean browser state: a choice stored by an earlier request, yours or another
+caller&#39;s, never hides the banner, and the reject is not kept for later requests.</li>
+<li>The result is never served from a cache, and billing is unchanged: 1 credit per page.</li>
+<li>Where it runs: <code>/v1/scrape</code>, <code>/v1/batch/scrape</code>, <code>/firecrawl/v1/scrape</code>, <code>/firecrawl/v2/scrape</code>, the <code>crw_scrape</code> MCP tool and <code>crw scrape --dismiss-cookies</code>. <code>/firecrawl/v2/batch/scrape</code> and the deprecated root <code>/v2/scrape</code> alias ignore it. Firecrawl&#39;s <code>dismissPopups</code> is ignored everywhere.</li>
 </ul>
 <h2 id="auto-and-max-mode">Auto and max mode</h2>
 <div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com), Standard plan and up. A self-hosted engine ignores `mode`.</div></div><p>Some pages answer with an anti-bot challenge instead of content. The default <code>standard</code> mode reports those as a failed scrape, refunded. <code>mode</code> lets you pay to get through:</p>
