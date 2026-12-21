@@ -419,6 +419,11 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>The page outline, <code>h1</code> to <code>h6</code> as <code>{ level, text }</code> in document order. <code>/v1</code> only, no model call. See <a href="#headings">Headings</a></td>
 </tr>
 <tr>
+<td>Question</td>
+<td><code>question</code></td>
+<td>One question about the page, answered in <code>data.answer</code> from the page text alone. Needs the <code>question</code> string next to <code>formats</code>. <code>/v1</code> and <code>/firecrawl/v2</code> only. See <a href="#question-llm">Question</a></td>
+</tr>
+<tr>
 <td>Extract</td>
 <td><code>extract</code></td>
 <td>Alias for <code>json</code> — accepted for Firecrawl compatibility</td>
@@ -815,6 +820,35 @@ outline reads the markup, not the rendered layout.</p>
 <li>Server default: configure <code>[extraction.llm]</code> in <code>config.toml</code> (see <a href="configuration">Configuration</a>).</li>
 </ul>
 <p>If neither is set, requesting <code>formats: [&quot;summary&quot;]</code> returns a 422.</p>
+<h2 id="question-llm">Question (LLM)</h2>
+<p>Asks one question about the page and returns a short answer in <code>data.answer</code>. The model sees only the page text, so the answer is grounded in that page. When the page does not hold the answer, <code>data.answer</code> is exactly <code>The page does not answer this question.</code> Token usage is reported in <code>data.llmUsage</code>.</p>
+<p>On <code>/v1</code> send the format and a sibling <code>question</code> string:</p>
+<pre data-lang="json"><code class="language-json">{
+  &quot;url&quot;: &quot;https://example.com/pricing&quot;,
+  &quot;formats&quot;: [&quot;question&quot;],
+  &quot;question&quot;: &quot;How much does the Pro plan cost per month?&quot;
+}</code></pre>
+<p>On <code>/firecrawl/v2</code> send an object entry. The deprecated Firecrawl form <code>{&quot;type&quot;: &quot;query&quot;, &quot;prompt&quot;: &quot;...&quot;, &quot;mode&quot;: &quot;freeform&quot;}</code> is accepted as the same thing, and <code>mode</code> may be left out:</p>
+<pre data-lang="json"><code class="language-json">{
+  &quot;url&quot;: &quot;https://example.com/pricing&quot;,
+  &quot;formats&quot;: [{ &quot;type&quot;: &quot;question&quot;, &quot;question&quot;: &quot;How much does the Pro plan cost per month?&quot; }]
+}</code></pre>
+<p>Rules:</p>
+<ul>
+<li>One question per request, 1 to 10,000 characters. A blank or longer question, a <code>question</code> without the format, or the format without a question is a 400 before any fetch.</li>
+<li><code>{&quot;type&quot;: &quot;query&quot;, &quot;mode&quot;: &quot;directQuote&quot;}</code> is refused with a 400: quoting is a different feature.</li>
+<li><code>question</code> appears in the shared capabilities list, but root <code>/v2</code> scrape does not run it and behaves as it did before; use <code>/v1</code> or <code>/firecrawl/v2</code>.</li>
+<li>Crawl, <code>/v1/search</code> and MCP <code>crw_crawl</code> refuse it with a 400. Use <code>/v1/batch/scrape</code> to ask the same question of many URLs; every document carries its own <code>answer</code>.</li>
+<li>Like <code>summary</code>, it needs an LLM: <code>llmApiKey</code> in the body or a server <code>[extraction.llm]</code> config. Without one the request is a 400.</li>
+<li>If <code>markdown</code> is not also requested, crw computes it internally and strips it from the response. A question-only request also escalates to a browser when the plain fetch holds too little text to answer from, which <code>summary</code> does not.</li>
+<li>The page text is capped like <code>summary</code> (<code>maxContentChars</code>). A capped page adds the warning <code>question: page truncated to N bytes; the answer covers only the first part</code>.</li>
+<li>With <code>onlyMainContent</code> left on, text that lives only in the page footer or sidebar is not in what the model reads. Send <code>onlyMainContent: false</code> to ask about it.</li>
+<li>A failed model call never fails the scrape when other formats were requested: <code>data.answer</code> is absent and <code>data.warnings</code> carries one of <code>question failed: timeout</code>, <code>question failed: rate limited</code>, <code>question failed: provider error</code> or <code>question failed: empty response</code>. A question-only request that fails this way is reported as a failed scrape, and nothing is billed.</li>
+<li>A page with no text (an error page, a wall) gets no model call and the warning <code>question: page has no text to answer from</code>.</li>
+<li>The model call runs inside the request deadline but may overrun it by up to 10 seconds.</li>
+<li>On the hosted API the model is a managed one (<code>crw-fast</code>) and needs a paid plan, like <code>summary</code>.</li>
+</ul>
+<p>In the CLI: <code>crw scrape --question &quot;How much is Pro?&quot; https://example.com/pricing</code> prints the answer. It cannot be combined with <code>--summary</code>, <code>--extract</code>, <code>--parse-rules</code> or <code>--format parse</code>.</p>
 <h2 id="json-llm-extraction">JSON (LLM Extraction)</h2>
 <p>Sends the page content to an LLM (Anthropic or OpenAI) and extracts structured data matching a JSON schema.</p>
 <pre data-lang="json"><code class="language-json">{
@@ -937,6 +971,11 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>string</code> (+ <code>object</code>)</td>
 </tr>
 <tr>
+<td><code>question</code></td>
+<td><code>answer</code> (+ <code>llmUsage</code>)</td>
+<td><code>string</code> (+ <code>object</code>)</td>
+</tr>
+<tr>
 <td><code>changeTracking</code></td>
 <td><code>changeTracking</code></td>
 <td><code>object</code></td>
@@ -1019,6 +1058,11 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <td><code>summary</code></td>
 <td><code>string / null</code></td>
 <td><code>formats</code> includes <code>summary</code> AND LLM configured</td>
+</tr>
+<tr>
+<td><code>answer</code></td>
+<td><code>string / null</code></td>
+<td><code>formats</code> includes <code>question</code> AND LLM configured AND the model call succeeded</td>
 </tr>
 <tr>
 <td><code>changeTracking</code></td>

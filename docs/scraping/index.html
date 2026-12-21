@@ -713,6 +713,7 @@ a discount.</p>
 <li><code>html</code> or <code>rawHtml</code> is useful when downstream systems need original structure.</li>
 <li><code>links</code> is useful when you want lightweight discovery without page bodies. It returns <code>data.links</code> as a flat <code>string[]</code> of absolute URLs (no anchor text); when you need each link&#39;s text, read it from <code>markdown</code>, where links stay inline as <code>[text](url)</code>.</li>
 <li><code>summary</code> is the LLM-prose path — needs <code>llmApiKey</code> or a server <code>[extraction.llm]</code> config. Optional <code>summaryPrompt</code> lets the caller pick language/tone without weakening the safety wrapper.</li>
+<li><code>question</code> answers one question about the page in <code>data.answer</code>; send the question in the sibling <code>question</code> string. See <a href="output-formats#question-llm">Output Formats</a>.</li>
 <li><code>json</code> is the extraction path and should be paired with <code>jsonSchema</code>. On the hosted API, <code>json</code> and <code>summary</code> run a managed LLM and need a paid plan (Hobby or above); the FREE plan returns an error for them, so parse <code>markdown</code> or <code>links</code> there.</li>
 </ul>
 <p>If you ask for multiple formats, only those formats are populated in the response.</p>

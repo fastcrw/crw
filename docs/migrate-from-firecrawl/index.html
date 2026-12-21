@@ -596,6 +596,12 @@ console.log(result.json);</code></pre></div>
 <td>If you rely on OCR for scanned files, keep Firecrawl for those calls.</td>
 </tr>
 <tr>
+<td><strong><code>query</code> format</strong></td>
+<td><code>{&quot;type&quot;: &quot;query&quot;, &quot;prompt&quot;: &quot;...&quot;, &quot;mode&quot;: &quot;freeform&quot;}</code></td>
+<td>Answered on <code>/firecrawl/v2</code> in <code>data.answer</code>; <code>mode: &quot;directQuote&quot;</code> returns a 400. Root <code>/v2</code> ignores it. Native form: <code>{&quot;type&quot;: &quot;question&quot;, &quot;question&quot;: &quot;...&quot;}</code></td>
+<td>See <a href="output-formats#question-llm">Question</a>.</td>
+</tr>
+<tr>
 <td><strong>OCR mode on PDF</strong></td>
 <td><code>mode: &quot;ocr&quot;</code> supported</td>
 <td>Accepted for wire-compat; falls back to text-layer extraction with <code>pdf_scanned</code> warning</td>

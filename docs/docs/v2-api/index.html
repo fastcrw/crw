@@ -1342,6 +1342,7 @@ fetched. <code>maxAge</code> and <code>storeInCache</code> are honoured on this 
 <h3 id="unsupported-formats-graceful-warning">Unsupported formats (graceful warning)</h3>
 <p>The following formats are recognized but not produced by this engine. The request succeeds with the other requested formats; a <code>warning</code> field explains what was skipped:</p>
 <p><code>images</code>, <code>attributes</code>, <code>branding</code>, <code>audio</code>, <code>query</code>.</p>
+<p>On <code>/firecrawl/v2</code> (not root <code>/v2</code>) <code>query</code> with <code>mode</code> <code>freeform</code> or no mode is answered, and <code>{&quot;type&quot;: &quot;question&quot;, &quot;question&quot;: &quot;...&quot;}</code> is the native form; the answer is in <code>data.answer</code>. See <a href="output-formats#question-llm">Output Formats</a>.</p>
 <p><code>screenshot</code> IS produced (returned as a <code>data:image/png;base64,…</code> URL), but it needs a capture-capable browser tier — Chrome (<code>chrome</code>, <code>chrome_proxy</code>) or Playwright. Check <code>screenshot.supported</code> on <code>GET /v1/capabilities</code> first.</p>
 <hr>
 <h2 id="v2crawlstatus-shared-by-crawl-and-batch">V2CrawlStatus (shared by crawl and batch)</h2>
