@@ -361,6 +361,115 @@ async fn root_v2_scrape_still_ignores_actions() {
 }
 
 #[tokio::test]
+async fn firecrawl_v2_scrape_reads_dismiss_cookies() {
+    // `dismissCookies` contradicts `renderJs:false`, and that is rejected before
+    // any fetch: proof the Firecrawl surface read the flag.
+    let s = test_app();
+    let r = s
+        .post("/firecrawl/v2/scrape")
+        .json(&json!({
+            "url": "http://93.184.215.14/",
+            "renderJs": false,
+            "dismissCookies": true
+        }))
+        .await;
+    r.assert_status(StatusCode::BAD_REQUEST);
+    let body: Value = r.json();
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("'dismissCookies' runs in a browser")),
+        "got: {body}"
+    );
+}
+
+#[tokio::test]
+async fn root_v2_scrape_still_ignores_dismiss_cookies() {
+    // The same contradiction plus one the scrape rejects first. If the alias
+    // read `dismissCookies`, its error would name it; it must not.
+    let s = test_app();
+    let r = s
+        .post("/v2/scrape")
+        .json(&json!({
+            "url": "http://93.184.215.14/",
+            "formats": ["screenshot"],
+            "renderJs": false,
+            "dismissCookies": true
+        }))
+        .await;
+    r.assert_status(StatusCode::BAD_REQUEST);
+    let body: Value = r.json();
+    let err = body["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("screenshot") && !err.contains("dismissCookies"),
+        "got: {body}"
+    );
+}
+
+#[tokio::test]
+async fn root_v2_scrape_answers_a_non_bool_dismiss_cookies_like_an_absent_one() {
+    // The alias never read the field, so no value of it may change the answer.
+    let s = test_app();
+    let base = json!({
+        "url": "http://93.184.215.14/",
+        "formats": ["screenshot"],
+        "renderJs": false
+    });
+    let r = s.post("/v2/scrape").json(&base).await;
+    let want_status = r.status_code();
+    let want: Value = r.json();
+    for odd in [json!("yes"), json!(1), json!({}), json!([true])] {
+        let mut body = base.clone();
+        body["dismissCookies"] = odd.clone();
+        let r = s.post("/v2/scrape").json(&body).await;
+        assert_eq!(r.status_code(), want_status, "dismissCookies {odd}");
+        assert_eq!(r.json::<Value>(), want, "dismissCookies {odd}");
+    }
+}
+
+#[tokio::test]
+async fn firecrawl_v2_scrape_refuses_a_non_bool_dismiss_cookies() {
+    let s = test_app();
+    for odd in [json!("yes"), json!(1), json!({})] {
+        let r = s
+            .post("/firecrawl/v2/scrape")
+            .json(&json!({"url": "http://93.184.215.14/", "dismissCookies": odd}))
+            .await;
+        r.assert_status(StatusCode::BAD_REQUEST);
+        let body: Value = r.json();
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("dismissCookies must be a boolean")),
+            "dismissCookies {odd}, got: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn firecrawl_v2_scrape_ignores_dismiss_popups() {
+    // Firecrawl's `dismissPopups` is not read: the screenshot contradiction is
+    // the only error, and nothing about cookies.
+    let s = test_app();
+    let r = s
+        .post("/firecrawl/v2/scrape")
+        .json(&json!({
+            "url": "http://93.184.215.14/",
+            "formats": ["screenshot"],
+            "renderJs": false,
+            "dismissPopups": true
+        }))
+        .await;
+    r.assert_status(StatusCode::BAD_REQUEST);
+    let body: Value = r.json();
+    let err = body["error"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("screenshot") && !err.contains("ookie"),
+        "got: {body}"
+    );
+}
+
+#[tokio::test]
 async fn v1_scrape_rejects_actions_with_render_js_false() {
     let s = test_app();
     let r = s

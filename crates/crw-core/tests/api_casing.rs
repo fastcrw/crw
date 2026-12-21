@@ -111,6 +111,7 @@ fn sample_scrape_data() -> ScrapeData {
             page_count: Some(3),
             source_filename: Some("f.pdf".into()),
             extra: Default::default(),
+            cookie_consent: Some(crw_core::types::CookieConsent::Rejected),
         },
         debug_extraction: None,
         content_type: Some("text/html".into()),
@@ -122,6 +123,14 @@ fn sample_scrape_data() -> ScrapeData {
         cached: false,
         residential_bytes: None,
     }
+}
+
+/// `cookieConsent` is the one metadata key a `dismissCookies` request adds.
+#[test]
+fn cookie_consent_metadata_key_is_camel_case() {
+    let v = serde_json::to_value(sample_scrape_data()).unwrap();
+    assert_eq!(v["metadata"]["cookieConsent"], "rejected");
+    assert!(v["metadata"].get("cookie_consent").is_none());
 }
 
 #[test]

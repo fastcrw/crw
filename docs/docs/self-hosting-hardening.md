@@ -140,6 +140,13 @@ What this means in practice:
 
 **What counts as a modification**: any change to the Rust source in `crates/` or the build scripts that alters runtime behavior. Configuration-only changes (`.toml` files, `.env` files, `docker-compose.yml` overrides) do not constitute a modification of the software itself.
 
+## Bundled third-party components
+
+Two components ship inside the binary under their own licences:
+
+- **EasyPrivacy** tracking-protection list, GPL-3.0-or-later (text in `crates/crw-renderer/data/LICENSE-GPL-3.0`).
+- **autoconsent** cookie banner rules and script, MPL-2.0, unmodified, version v19.4.0. Source: https://github.com/duckduckgo/autoconsent (tag `v19.4.0`). Licence text and the pinned checksum are in `crates/crw-renderer/data/autoconsent/`; `scripts/update-autoconsent.sh` refreshes it. The MPL-2.0 terms apply to those files only, not to the rest of fastCRW.
+
 ## LLM features and trust boundary
 
 CRW's `summary` format and `/v1/search` answer/summarize features need an LLM key. There are two deployment shapes; pick one and lock it down with the runtime guards listed below.

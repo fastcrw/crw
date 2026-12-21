@@ -180,6 +180,7 @@ That is the default CRW success shape: requested content plus a compact metadata
 | `debug` | boolean | `false` | When `true`, includes a `debugExtraction` field in the response with a trace of every extraction candidate considered and why one was selected. |
 | `parsers` | object[] | PDF auto-parsed | Firecrawl-compatible document parser directives. Omit for the default (PDFs auto-converted to markdown). Pass `[]` to disable PDF parsing. Pass `[{"type":"pdf","maxPages":10}]` to cap pages. Accepted fields: `type` (`"pdf"`), `mode` (`"auto"` \| `"fast"` \| `"ocr"`), `maxPages`. |
 | `actions` | object[] | -- | Browser steps run on the page before it is read: `wait`, `click`, `write`, `press`, `scroll`. See [Browser actions](#browser-actions) |
+| `dismissCookies` | boolean | `false` | Reject the page's cookie banner before it is read, where the site offers a reject choice. crw never chooses accept. See [Cookie banners](#cookie-banners) |
 | `mode` | string | `standard` | Cloud only. `standard`, `auto` or `max`. `auto` and `max` get through anti-bot walls and are billed by the traffic the page used. See [Auto and max mode](#auto-and-max-mode) |
 | `maxCredits` | number | -- | Cloud only, with `mode: "auto"` or `"max"`. The most this page may cost in credits, from 2 to 1000. A page that would cost more is stopped and not charged |
 
@@ -196,7 +197,7 @@ instead of paying for it again.
 Caches are per account, never shared between customers.
 
 Requests that carry anything caller-specific are never cached at all: your own
-headers, your own proxy, a stealth override, or a screenshot.
+headers, your own proxy, a stealth override, a screenshot, or `dismissCookies`.
 
 ```json
 { "url": "https://example.com", "formats": ["markdown"], "maxAge": 0 }
@@ -340,6 +341,34 @@ Where actions run:
 - **Self-hosted:** the same, plus `POST /v1/batch/scrape` (run per URL).
 - The deprecated root `/v2/scrape` alias never runs actions. Firecrawl's Python SDK v2 always calls that root path, so use the native `/v1/scrape` for actions.
 - After a click that loads a new page, the next step looks for its element on the new page. A `wait` with a selector from that page makes the hand-off explicit.
+
+## Cookie banners
+
+Many pages cover their content with a cookie banner, and its text ends up in the markdown. Set `dismissCookies: true` to have the page loaded in a real browser and the banner rejected before the page is read. crw never chooses accept: a banner with no reject choice is hidden instead. The outcome is reported by the page's own consent script, so treat `rejected` as best effort.
+
+```json
+{ "url": "https://example.com", "dismissCookies": true }
+```
+
+`data.metadata.cookieConsent` says how it went. It is present only when you set the flag, and only on `/v1` and `/firecrawl/v1` responses (not on `/firecrawl/v2`):
+
+| Value | Meaning |
+|---|---|
+| `rejected` | The banner was rejected. |
+| `hidden` | The banner has no reject choice and was hidden. |
+| `notFound` | No banner was shown. |
+| `failed` | The banner stayed up. The scrape still succeeds and carries the warning `cookie banner could not be dismissed`. |
+
+Rules:
+
+- It needs a Chrome tier, the same as screenshots: it forces JS rendering, and `renderJs: false` or a `renderer` pin that is not `chrome`, `chrome_proxy` or `playwright` is a 400. A server with no Chrome tier answers 400 too; check `screenshot.supported` on `GET /v1/capabilities`.
+- It rejects non-essential cookies where the site offers it. A site without a recognised banner is returned as it loads, with `cookieConsent: "notFound"`.
+- A page with no banner is delayed by about 1.5 seconds while the check looks for one. A page with a banner waits
+  until the reject finishes, at most 5 seconds.
+- Each request starts from a clean browser state: a choice stored by an earlier request, yours or another
+  caller's, never hides the banner, and the reject is not kept for later requests.
+- The result is never served from a cache, and billing is unchanged: 1 credit per page.
+- Where it runs: `/v1/scrape`, `/v1/batch/scrape`, `/firecrawl/v1/scrape`, `/firecrawl/v2/scrape`, the `crw_scrape` MCP tool and `crw scrape --dismiss-cookies`. `/firecrawl/v2/batch/scrape` and the deprecated root `/v2/scrape` alias ignore it. Firecrawl's `dismissPopups` is ignored everywhere.
 
 ## Auto and max mode
 

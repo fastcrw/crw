@@ -46,6 +46,7 @@ impl PageFetcher for ActionsTier {
         _deadline: Deadline,
     ) -> CrwResult<FetchResult> {
         Ok(FetchResult {
+            cookie_consent: None,
             url: url.to_string(),
             final_url: None,
             status_code: self.status_code,

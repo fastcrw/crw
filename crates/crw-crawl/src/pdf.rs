@@ -606,6 +606,7 @@ fn build_scrape_data(
         basis_warnings: Vec::new(),
         llm_input_hash: None,
         metadata: PageMetadata {
+            cookie_consent: None,
             title: extract.title,
             description: None,
             og_title: None,

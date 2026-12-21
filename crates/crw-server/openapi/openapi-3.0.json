@@ -1845,6 +1845,11 @@
             "additionalProperties": true,
             "description": "CSS rule map for `formats: [\"parse\"]`, required with it and refused without it. Each key maps to a selector string (`\"h1\"` gives the text of the first match, `\"a@href\"` its attribute as written) or an object `{selector, type, output}` with `type` `item` (first match, default) or `list` (every match, at most 1000) and `output` `text` (default), `html`, `@<attribute>` or a nested rule map read inside each match (`:scope` is the match itself). At most 100 rules over 5 levels and 64 KiB. Selectors allow type, class, id, attribute, the descendant, `>` and `+` combinators, `:first-child`, `:last-child`, `:only-child`, `:empty`, `:scope` (at the top level `:scope@lang` reads `<html>`), `:nth-child(an+b)`, `:nth-last-child(an+b)` and `:not(...)`, with at most 8 comma-separated alternatives, 512 bytes, 32 compound selectors, 32 simple selectors per compound and 128-byte attribute values; `:has`, `:is`, `:where`, `~` and `*-of-type` are refused. `/v1` only."
           },
+          "dismissCookies": {
+            "type": "boolean",
+            "default": false,
+            "description": "Reject the page's cookie banner before it is read, where the site offers a reject choice. crw never chooses accept; the outcome is reported by the page's own consent script, so treat `rejected` as best effort. Needs a Chrome renderer tier: refused with `renderJs: false` or a renderer that is not `chrome`, `chrome_proxy` or `playwright`, and never served from the cache. The outcome is in `metadata.cookieConsent`. A banner that could not be dismissed adds a warning and does not fail the scrape."
+          },
           "screenshotSelector": {
             "type": "string",
             "minLength": 1,
@@ -2541,6 +2546,16 @@
           },
           "statusCode": {
             "type": "integer"
+          },
+          "cookieConsent": {
+            "type": "string",
+            "enum": [
+              "rejected",
+              "hidden",
+              "notFound",
+              "failed"
+            ],
+            "description": "How the cookie banner step ended. Present only when the request set `dismissCookies`, on `/v1` and `/firecrawl/v1` responses (not on `/firecrawl/v2`). `rejected`: the banner was rejected; `hidden`: it was hidden without a reject choice; `notFound`: no banner was shown; `failed`: it stayed up."
           }
         }
       },

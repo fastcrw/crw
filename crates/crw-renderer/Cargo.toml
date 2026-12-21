@@ -2,8 +2,9 @@
 name = "crw-renderer"
 version.workspace = true
 edition.workspace = true
-# AGPL for the code; the bundled EasyPrivacy list (data/) is GPLv3-or-later.
-license = "AGPL-3.0 AND GPL-3.0-or-later"
+# AGPL for the code; the bundled EasyPrivacy list (data/) is GPLv3-or-later and
+# the bundled consent script and rules (data/autoconsent/) are MPL-2.0.
+license = "AGPL-3.0 AND GPL-3.0-or-later AND MPL-2.0"
 repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true

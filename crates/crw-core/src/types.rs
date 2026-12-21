@@ -469,6 +469,16 @@ pub struct ScrapeRequest {
     /// jpeg/webp quality, 1 to 100 (`screenshotQuality`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_quality: Option<u8>,
+    /// Reject cookie consent banners before the page is read
+    /// (`dismissCookies`). Opt-in: absent or `false` leaves the render exactly
+    /// as it was. Forces a Chrome render; the result is reported in
+    /// `metadata.cookieConsent`.
+    #[serde(
+        default,
+        alias = "dismiss_cookies",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dismiss_cookies: Option<bool>,
     /// How old a cached copy of this fetch may be, in milliseconds. `None` is
     /// the published default (one hour), `0` always fetches, and anything above
     /// the 24 hour ceiling is clamped. Documented at `docs/docs/scraping.md`.
@@ -659,6 +669,7 @@ impl Default for ScrapeRequest {
             screenshot_selector: None,
             screenshot_format: None,
             screenshot_quality: None,
+            dismiss_cookies: None,
             max_age: None,
             store_in_cache: None,
             cache_scope: None,
@@ -667,6 +678,28 @@ impl Default for ScrapeRequest {
             markdown_include_images: None,
         }
     }
+}
+
+impl ScrapeRequest {
+    /// Whether the caller asked for cookie banners to be rejected.
+    pub fn wants_dismiss_cookies(&self) -> bool {
+        self.dismiss_cookies == Some(true)
+    }
+}
+
+/// How a `dismissCookies` render ended. Reported as `metadata.cookieConsent`
+/// only on requests that set the flag, so every other response is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CookieConsent {
+    /// The banner's own reject path ran to the end.
+    Rejected,
+    /// A banner that offers no reject was hidden instead.
+    Hidden,
+    /// No banner was found before the time cap.
+    NotFound,
+    /// A banner was found and could not be dismissed.
+    Failed,
 }
 
 /// The 400 for a markdown switch set to `false` on a request whose `formats`
@@ -759,6 +792,10 @@ pub struct PageMetadata {
     /// URL-sourced pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_filename: Option<String>,
+    /// How a `dismissCookies` request ended. `None` (and absent from the
+    /// wire) unless the request set the flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_consent: Option<CookieConsent>,
     /// All raw `<meta>` tags (name/property → content) not already surfaced as
     /// a named field above, flattened onto the metadata object to match
     /// Firecrawl (e.g. `twitter:creator`, `author`, `keywords`, `og:type`).
@@ -1731,6 +1768,7 @@ mod tests {
             basis_warnings: Vec::new(),
             llm_input_hash: None,
             metadata: PageMetadata {
+                cookie_consent: None,
                 title: None,
                 description: None,
                 og_title: None,
@@ -2300,6 +2338,7 @@ mod tests {
             basis_warnings: Vec::new(),
             llm_input_hash: None,
             metadata: PageMetadata {
+                cookie_consent: None,
                 title: None,
                 description: None,
                 og_title: None,
@@ -2670,6 +2709,7 @@ mod tests {
 
     fn min_metadata(source_url: &str) -> PageMetadata {
         PageMetadata {
+            cookie_consent: None,
             title: None,
             description: None,
             og_title: None,
@@ -3280,6 +3320,58 @@ mod tests {
             assert!(back.get(key).is_none(), "{key} must stay off the wire");
         }
         assert_eq!(ScreenshotFormat::default(), ScreenshotFormat::Png);
+    }
+
+    #[test]
+    fn dismiss_cookies_reads_camel_and_snake_and_ignores_dismiss_popups() {
+        for body in [
+            serde_json::json!({ "url": "https://example.com", "dismissCookies": true }),
+            serde_json::json!({ "url": "https://example.com", "dismiss_cookies": true }),
+        ] {
+            let req: ScrapeRequest = serde_json::from_value(body).unwrap();
+            assert_eq!(req.dismiss_cookies, Some(true));
+            assert!(req.wants_dismiss_cookies());
+            let back = serde_json::to_value(&req).unwrap();
+            assert_eq!(back["dismissCookies"], true);
+            assert!(back.get("dismiss_cookies").is_none());
+        }
+        let popups: ScrapeRequest = serde_json::from_value(
+            serde_json::json!({ "url": "https://example.com", "dismissPopups": true }),
+        )
+        .unwrap();
+        assert_eq!(popups.dismiss_cookies, None);
+        assert!(!popups.wants_dismiss_cookies());
+        let off: ScrapeRequest = serde_json::from_value(
+            serde_json::json!({ "url": "https://example.com", "dismissCookies": false }),
+        )
+        .unwrap();
+        assert!(!off.wants_dismiss_cookies());
+    }
+
+    #[test]
+    fn dismiss_cookies_absent_stays_off_the_wire() {
+        let req: ScrapeRequest =
+            serde_json::from_value(serde_json::json!({ "url": "https://example.com" })).unwrap();
+        assert_eq!(req.dismiss_cookies, None);
+        assert_eq!(ScrapeRequest::default().dismiss_cookies, None);
+        let back = serde_json::to_value(&req).unwrap();
+        assert!(back.get("dismissCookies").is_none());
+        let meta = serde_json::to_value(PageMetadata::default()).unwrap();
+        assert!(meta.get("cookieConsent").is_none());
+    }
+
+    #[test]
+    fn cookie_consent_serializes_camel_case() {
+        for (v, wire) in [
+            (CookieConsent::Rejected, "rejected"),
+            (CookieConsent::Hidden, "hidden"),
+            (CookieConsent::NotFound, "notFound"),
+            (CookieConsent::Failed, "failed"),
+        ] {
+            assert_eq!(serde_json::to_value(v).unwrap(), serde_json::json!(wire));
+            let back: CookieConsent = serde_json::from_value(serde_json::json!(wire)).unwrap();
+            assert_eq!(back, v);
+        }
     }
 
     #[test]
@@ -6158,6 +6250,9 @@ pub struct FetchResult {
     /// camoufox / lightpanda paths (they never capture). The `data:` URL
     /// prefix is added in `single.rs`, not here.
     pub screenshot: Option<String>,
+    /// How the cookie banner step ended on a `dismissCookies` render. `None`
+    /// for every other path, including tiers that cannot run it.
+    pub cookie_consent: Option<CookieConsent>,
     /// A wall verdict the renderer already reached, carried forward as data.
     ///
     /// Set in exactly two places. The ladder tail sets it when the JS ladder ran

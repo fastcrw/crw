@@ -274,6 +274,10 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                         "type": "array",
                         "items": { "type": "object" },
                         "description": "Browser steps first, as {type:click,selector}: wait{milliseconds|selector} click{selector} write{text} press{key} scroll{direction}. optional:true skips missing elements"
+                    },
+                    "dismissCookies": {
+                        "type": "boolean",
+                        "description": "Reject the cookie banner first (Chrome; never accepts)"
                     }
                 },
                 "required": ["url"]
@@ -1482,8 +1486,9 @@ mod tests {
     /// list sat at 4198 before them).
     ///
     /// Raised 4260 -> 4310 for the `question` format and property on
-    /// `crw_scrape` (descriptions cut to one short line each).
-    const TOOLS_LIST_TOKEN_CEILING: usize = 4310;
+    /// `crw_scrape` (descriptions cut to one short line each), then
+    /// 4310 -> 4340 for `dismissCookies` (description cut to six words).
+    const TOOLS_LIST_TOKEN_CEILING: usize = 4340;
 
     #[test]
     fn tools_list_token_budget() {
@@ -1497,6 +1502,20 @@ mod tests {
             est_tokens,
             TOOLS_LIST_TOKEN_CEILING
         );
+    }
+
+    #[test]
+    fn crw_scrape_schema_advertises_dismiss_cookies() {
+        let tools = tool_definitions(false, DEFAULT_MAX_LENGTH);
+        let scrape = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "crw_scrape")
+            .unwrap();
+        let flag = &scrape["inputSchema"]["properties"]["dismissCookies"];
+        assert_eq!(flag["type"], "boolean");
+        assert!(flag["description"].as_str().unwrap().contains("cookie"));
     }
 
     #[test]

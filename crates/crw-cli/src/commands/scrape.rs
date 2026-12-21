@@ -48,6 +48,10 @@ pub struct ScrapeArgs {
     #[arg(long)]
     pub js: bool,
 
+    /// Reject the cookie banner before reading the page (implies --js, needs Chrome)
+    #[arg(long)]
+    pub dismiss_cookies: bool,
+
     /// Extract only elements matching this CSS selector
     #[arg(long, value_name = "SELECTOR")]
     pub css: Option<String>,
@@ -345,7 +349,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
     //
     // When `--js` is set the user is explicitly opting into JS rendering, so
     // we skip phase 1 and spawn browsers up front.
-    let force_js = args.js;
+    let force_js = args.js || args.dismiss_cookies;
 
     let mut data: Option<crw_core::types::ScrapeData> = None;
     let mut keep_alive_guards: Vec<crw_renderer::browser::ManagedBrowser> = Vec::new();
@@ -519,6 +523,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
         );
         req.parse_rules = parse_rules;
         req.question = args.question;
+        req.dismiss_cookies = args.dismiss_cookies.then_some(true);
 
         // Size the request deadline so the configured renderer ladder
         // (http + lightpanda + chrome + per-tier CDP overhead) can run
@@ -1022,6 +1027,7 @@ fn build_request(
             prompt: None,
         });
     ScrapeRequest {
+        dismiss_cookies: None,
         network_urls: Vec::new(),
         parse_rules: None,
         question: None,
@@ -1621,6 +1627,20 @@ mod tests {
         path
     }
 
+    #[test]
+    fn dismiss_cookies_flag_parses_and_defaults_off() {
+        #[derive(clap::Parser)]
+        struct W {
+            #[command(flatten)]
+            a: ScrapeArgs,
+        }
+        use clap::Parser;
+        let on = W::try_parse_from(["w", "https://example.com", "--dismiss-cookies"]).unwrap();
+        assert!(on.a.dismiss_cookies);
+        let off = W::try_parse_from(["w", "https://example.com"]).unwrap();
+        assert!(!off.a.dismiss_cookies);
+    }
+
     fn base_scrape_args(url: String) -> ScrapeArgs {
         ScrapeArgs {
             url,
@@ -1628,6 +1648,7 @@ mod tests {
             output: None,
             raw: false,
             js: false,
+            dismiss_cookies: false,
             css: None,
             xpath: None,
             proxy: None,

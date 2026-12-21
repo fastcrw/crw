@@ -1723,6 +1723,25 @@ const PER_RENDER_RESOLVE_LIMIT: usize = 8;
 static RESOLVE_LIMIT: LazyLock<tokio::sync::Semaphore> =
     LazyLock::new(|| tokio::sync::Semaphore::new(256));
 
+/// Out-of-process iframes that get the consent script, per render. The
+/// bootstrap's frame table keeps at most this many frames, so a frame past it
+/// would run the script and never be counted; a page with dozens of ad frames
+/// would also pay a bundle injection for each.
+const CONSENT_FRAME_LIMIT: usize = 16;
+
+/// The consent script for a newly attached child, or `None`: only iframes, and
+/// only while fewer than [`CONSENT_FRAME_LIMIT`] have been given it. `used`
+/// counts the slots taken.
+fn consent_frame_script(
+    script: Option<&'static str>,
+    child_type: &str,
+    used: &mut usize,
+) -> Option<&'static str> {
+    let script = script.filter(|_| child_type == "iframe" && *used < CONSENT_FRAME_LIMIT)?;
+    *used += 1;
+    Some(script)
+}
+
 /// Answer every `Fetch.requestPaused` event: validate the destination, apply
 /// the ad/resource blocklist when one is configured, then continue or fail
 /// (`BlockedByClient`). Runs forever until cancelled (the future is dropped
@@ -1747,6 +1766,7 @@ async fn run_intercept_pump(
     session_id: &str,
     ctx: &OutboundCtx,
     outstanding: &Outstanding,
+    consent_script: Option<&'static str>,
 ) {
     use futures::future::{BoxFuture, FutureExt};
     use futures::stream::{FuturesUnordered, StreamExt};
@@ -1761,6 +1781,7 @@ async fn run_intercept_pump(
     // have to be recognised as ours, and only ours: answering a session we did
     // not attach risks double-continuing a request another consumer owns.
     let mut child_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut consent_frames = 0usize;
 
     loop {
         // No hard in-flight cap: a cap that makes this loop stop calling
@@ -1830,6 +1851,8 @@ async fn run_intercept_pump(
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
+                let consent_script =
+                    consent_frame_script(consent_script, &child_type, &mut consent_frames);
                 in_flight.push(
                     async move {
                         // The child is attached paused, so its FIRST request —
@@ -1940,6 +1963,35 @@ async fn run_intercept_pump(
                                     .inc();
                             }
                             return;
+                        }
+                        // A cross-site iframe is its own process, so the page-level
+                        // new-document script never reaches it. A consent dialog
+                        // served from such a frame is found only if the script is
+                        // injected here, while the child is still paused. Iframes
+                        // only, at most `CONSENT_FRAME_LIMIT` per render; best-effort,
+                        // the frame just goes undetected.
+                        if let Some(script) = consent_script
+                            && conn
+                                .send_recv(
+                                    "Page.enable",
+                                    serde_json::json!({}),
+                                    Some(&child),
+                                    cmd_timeout,
+                                )
+                                .await
+                                .is_ok()
+                            && conn
+                                .send_recv(
+                                    "Page.addScriptToEvaluateOnNewDocument",
+                                    serde_json::json!({ "source": script }),
+                                    Some(&child),
+                                    cmd_timeout,
+                                )
+                                .await
+                                .is_ok()
+                        {
+                            crate::consent::CHILD_INJECTIONS
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                         // Auto-attach does not cascade, so ask the child to
                         // attach ITS children too; otherwise an iframe nested
@@ -2243,6 +2295,8 @@ struct CdpCaptures {
     responses: Vec<CapturedNetworkResponse>,
     network: Vec<NetworkResponse>,
     network_missed: usize,
+    /// How the cookie banner step ended; `Some` only on `dismissCookies` renders.
+    cookie_consent: Option<crw_core::types::CookieConsent>,
 }
 
 impl CdpCaptures {
@@ -3192,6 +3246,7 @@ impl CdpRenderer {
             captured_responses: captures.responses,
             network: captures.network,
             screenshot: screenshot.data,
+            cookie_consent: captures.cookie_consent,
             block: None,
             residential_bytes: None,
             actions,
@@ -3249,7 +3304,13 @@ impl CdpRenderer {
         // closes. Browser actions get a context of their own too, proxy or not:
         // a `write` + `press Enter` can log in, and in the default context that
         // session's cookies would ride along on the next caller's render of the
-        // same host. `None` keeps the prior browser-level behaviour unchanged.
+        // same host. Cookie rejection (`dismissCookies`) gets one for the same
+        // reason in both directions: the CMP stores the reject in a cookie, so in
+        // the default context the next caller would see no banner, and a choice
+        // stored earlier (the default path's accept clicker) would hide the
+        // banner from the flagged request, which then reports `notFound` over an
+        // accepted consent. `None` keeps the prior browser-level behaviour
+        // unchanged.
         let ctx_proxy: Option<Option<String>> =
             match crate::REQUEST_PROXY.try_with(|p| p.clone()).ok().flatten() {
                 Some(entry) => {
@@ -3266,7 +3327,9 @@ impl CdpRenderer {
                     }
                     Some(Some(entry.chrome_proxy_server().to_string()))
                 }
-                None if crate::actions_requested() => Some(None),
+                None if crate::actions_requested() || crate::dismiss_cookies_requested() => {
+                    Some(None)
+                }
                 None => None,
             };
         let proxy_ctx: Option<String> = match ctx_proxy {
@@ -3417,6 +3480,7 @@ impl CdpRenderer {
             captured_responses: captures.responses,
             network: captures.network,
             screenshot: screenshot.data,
+            cookie_consent: captures.cookie_consent,
             block: None,
             residential_bytes: None,
             actions,
@@ -4029,6 +4093,25 @@ impl CdpRenderer {
         )
         .await?;
 
+        // Cookie banner rejection (`dismissCookies`): the consent script runs in
+        // the main world of every new document, so it sees the page from its first
+        // byte and can hide a banner early. Best-effort: a failed injection leaves
+        // a render that simply reports `notFound`, never a failed scrape.
+        if crate::dismiss_cookies_requested()
+            && let consent_js = crate::consent::script()
+            && !consent_js.is_empty()
+            && let Err(e) = conn
+                .send_recv(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    serde_json::json!({ "source": consent_js }),
+                    Some(&session_id),
+                    self.page_timeout,
+                )
+                .await
+        {
+            tracing::debug!(error = %e, "consent script injection failed");
+        }
+
         // Split the caller headers into the UA override (CDP sets a UA via
         // `setUserAgentOverride`, not via extra headers) and everything else.
         // A caller-supplied `User-Agent` wins over the tier default, the same
@@ -4384,6 +4467,10 @@ impl CdpRenderer {
             .flatten()
             .unwrap_or(self.nav_budget)
             .min(deadline.remaining());
+        // Owned here, outside the timed phase, so a navigation budget that cuts the
+        // phase short still leaves what the consent polls saw.
+        let mut consent_seen =
+            crate::dismiss_cookies_requested().then(crate::consent::ConsentSeen::default);
         let work = async {
             // Tier 0 metric M2: time Page.navigate send → loadEventFired.
             let nav_t0 = Instant::now();
@@ -4423,7 +4510,14 @@ impl CdpRenderer {
             // Post-navigate phase runs inside a budget race. On budget hit
             // we attempt a partial-DOM snapshot and return `truncated = true`;
             // `single.rs` decides success on md length.
-            let phase = self.post_navigate_phase(conn, &session_id, url, wait_for_ms, &net_tracker);
+            let phase = self.post_navigate_phase(
+                conn,
+                &session_id,
+                url,
+                wait_for_ms,
+                &net_tracker,
+                consent_seen.as_mut(),
+            );
             // `nav_budget` was sized before the navigation, so a slow origin's
             // load (6.5 s on milanwillowglen.com) pushed this race past the
             // tier's outer timeout, which ends with the request's deadline:
@@ -4702,6 +4796,9 @@ impl CdpRenderer {
             &session_id,
             &outbound_ctx,
             &outstanding,
+            crate::dismiss_cookies_requested()
+                .then(crate::consent::script)
+                .filter(|s| !s.is_empty()),
         );
         let outcome = if auth_active {
             let auth_pump =
@@ -4898,6 +4995,7 @@ impl CdpRenderer {
                 responses: captured_drained,
                 network,
                 network_missed,
+                cookie_consent: consent_seen.as_ref().map(|s| s.outcome()),
             },
             screenshot,
             target_id,
@@ -4915,6 +5013,7 @@ impl CdpRenderer {
         url: &str,
         wait_for_ms: Option<u64>,
         net: &NetworkActivityTracker,
+        consent: Option<&mut crate::consent::ConsentSeen>,
     ) -> CrwResult<String> {
         // Phase-timing measurement (latency-qn): which post-navigate phase eats
         // the render time? Emitted on the `render_phases` debug target (off in
@@ -4927,7 +5026,13 @@ impl CdpRenderer {
         // the SPA-readiness threshold prematurely (the banner copy alone
         // can clear 800 chars). Auto-mode only: if the caller pinned a
         // wait, they own the timing.
-        if wait_for_ms.is_none() {
+        //
+        // A `dismissCookies` request never takes the accept clicker: it waits for
+        // the consent script's reject outcome instead, even when the caller pinned
+        // a wait, because it asked for this step explicitly.
+        if let Some(seen) = consent {
+            crate::consent::await_outcome(conn, session_id, seen, crate::consent::CAP).await;
+        } else if wait_for_ms.is_none() {
             Self::dismiss_consent(conn, session_id).await;
         }
 
@@ -5839,6 +5944,25 @@ mod tests {
         // flight — quiet-period idle should still hold.
         t.record_request_end();
         assert!(t.is_idle(0));
+    }
+
+    use super::{CONSENT_FRAME_LIMIT, consent_frame_script};
+
+    #[test]
+    fn consent_injection_stops_at_the_frame_limit() {
+        let mut used = 0;
+        let injected = (0..CONSENT_FRAME_LIMIT + 4)
+            .filter(|_| consent_frame_script(Some("s"), "iframe", &mut used).is_some())
+            .count();
+        assert_eq!(injected, CONSENT_FRAME_LIMIT);
+        assert_eq!(
+            CONSENT_FRAME_LIMIT, 16,
+            "matches the bootstrap's frame table"
+        );
+        let mut used = 0;
+        assert_eq!(consent_frame_script(Some("s"), "worker", &mut used), None);
+        assert_eq!(consent_frame_script(None, "iframe", &mut used), None);
+        assert_eq!(used, 0, "only an injected iframe takes a slot");
     }
 
     use super::is_browserless_direct_ws;
