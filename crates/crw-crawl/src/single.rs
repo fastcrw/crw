@@ -318,6 +318,7 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
     validate_screenshot_options(req)?;
     crw_extract::parse_rules::validate_request(&req.formats, req.parse_rules.as_ref())
         .map_err(crw_core::error::CrwError::InvalidRequest)?;
+    crw_core::types::validate_question(req)?;
     // The impersonated tier executes no JS and has no DOM to capture, so an
     // explicit pin on it is contradictory with both JS-rendering requests.
     // Mirrors the renderJs:false + screenshot rejection just above.
@@ -675,7 +676,7 @@ async fn scrape_url_inner(
     let may_escalate = effective_render_js != Some(false)
         && !needs_temp_fetcher
         && !renderer.js_renderer_names().is_empty()
-        && req.formats.contains(&OutputFormat::Markdown);
+        && wants_page_markdown(&req.formats);
     let cache_key = cacheable.then(|| {
         // The resolved proxy reaches this function only through the task-local
         // `scrape_url` scoped it into. Keyed on the server address, never on
@@ -1040,7 +1041,7 @@ async fn scrape_url_inner(
         // out unsigned.
         && !req.web_bot_auth
         && !renderer.js_renderer_names().is_empty()
-        && req.formats.contains(&OutputFormat::Markdown)
+        && wants_page_markdown(&req.formats)
         // Never JS-render a PDF: even when parsing is disabled (`parsers: []`)
         // the document has no DOM to escalate into.
         && !crw_extract::pdf::is_document_content_type(fetch_result.content_type.as_deref());
@@ -1729,11 +1730,27 @@ async fn scrape_url_inner(
                 data.warnings.push(format!("summary failed: {e}"));
             }
         }
-        // If the caller didn't explicitly ask for markdown, strip the
-        // internally-computed markdown from the response.
-        if !req.formats.contains(&OutputFormat::Markdown) {
-            data.markdown = None;
-        }
+    }
+
+    // After the summary leg and before the strip below, so a request asking for
+    // both gives the question the full page.
+    if formats_include_question(&req.formats) && !unusable {
+        let Some(llm) = effective_llm else {
+            return Err(crw_core::error::CrwError::ExtractionError(
+                "Question format requires an LLM config. Either set [extraction.llm] in server config, or pass 'llmApiKey' in the request body.".into()
+            ));
+        };
+        crate::question::run_question_leg(&mut data, req, llm, Some(deadline)).await?;
+    }
+
+    // `summary` and `question` read markdown that is computed internally when
+    // the caller did not ask for it; strip it once both legs have run. Gated on
+    // `unusable` like the legs, so a summary-only 404 keeps its markdown.
+    if (formats_include_summary(&req.formats) || formats_include_question(&req.formats))
+        && !unusable
+        && !req.formats.contains(&OutputFormat::Markdown)
+    {
+        data.markdown = None;
     }
 
     // Drain the per-request debug sink into ScrapeData. The sink is the
@@ -2202,7 +2219,7 @@ fn is_empty_truncated_render(
     markdown: Option<&str>,
 ) -> bool {
     truncated
-        && formats.contains(&OutputFormat::Markdown)
+        && wants_page_markdown(formats)
         && markdown.map(|m| m.trim().is_empty()).unwrap_or(true)
 }
 
@@ -2995,6 +3012,18 @@ fn formats_include_json(formats: &[OutputFormat]) -> bool {
 
 fn formats_include_summary(formats: &[OutputFormat]) -> bool {
     formats.contains(&OutputFormat::Summary)
+}
+
+fn formats_include_question(formats: &[OutputFormat]) -> bool {
+    formats.contains(&OutputFormat::Question)
+}
+
+/// Whether the request is read from the page markdown, so an empty or
+/// shell-only fetch is worth a browser retry: `markdown` is the response body
+/// and `question` answers from it. `summary` and `json` do not escalate on
+/// their own.
+fn wants_page_markdown(formats: &[OutputFormat]) -> bool {
+    formats.contains(&OutputFormat::Markdown) || formats_include_question(formats)
 }
 
 /// Build an `LlmConfig` from per-request BYOK fields, falling back to the

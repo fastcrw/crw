@@ -359,8 +359,9 @@ pub(crate) fn is_firecrawl_surface(matched: &str) -> bool {
 
 pub(crate) fn to_internal(
     v2: V2ScrapeRequest,
+    firecrawl: bool,
 ) -> Result<(ScrapeRequest, formats::DecomposedFormats, String), CrwError> {
-    let decomposed = decompose(&v2.formats).map_err(CrwError::InvalidRequest)?;
+    let decomposed = decompose(&v2.formats, firecrawl).map_err(CrwError::InvalidRequest)?;
     let tier = proxy_tier(&v2.proxy).to_string();
     // "stealth" → residential chrome tier; otherwise let the renderer chain
     // decide ("auto"). An explicit `renderer` pin always wins.
@@ -395,6 +396,7 @@ pub(crate) fn to_internal(
     let req = ScrapeRequest {
         url: v2.url,
         formats: decomposed.formats.clone(),
+        question: decomposed.question.clone(),
         only_main_content: v2.only_main_content,
         include_tags: v2.include_tags,
         exclude_tags: v2.exclude_tags,
@@ -453,7 +455,7 @@ pub async fn scrape(
         .await
         .map_err(CrwError::InvalidRequest)?;
 
-    let (mut req, decomposed, tier) = to_internal(v2)?;
+    let (mut req, decomposed, tier) = to_internal(v2, is_firecrawl_surface(matched.as_str()))?;
     req.actions = actions;
     req.web_bot_auth = web_bot_auth;
     validate_renderer_pin(req.renderer, req.render_js, &state)?;
@@ -467,6 +469,14 @@ pub async fn scrape(
             "summary format requires LLM config: set CRW_EXTRACTION__LLM__API_KEY \
              in server config or pass llm_api_key in the request body"
                 .into(),
+        )));
+    }
+    if req.formats.contains(&OutputFormat::Question)
+        && llm_config.is_none()
+        && req.llm_api_key.is_none()
+    {
+        return Err(V2Error::from(CrwError::InvalidRequest(
+            crate::routes::scrape::NO_LLM_FOR_QUESTION.into(),
         )));
     }
 
@@ -548,7 +558,7 @@ mod tests {
 
     fn internal(body: serde_json::Value) -> ScrapeRequest {
         let v2: V2ScrapeRequest = serde_json::from_value(body).unwrap();
-        to_internal(v2).unwrap().0
+        to_internal(v2, false).unwrap().0
     }
 
     #[test]
@@ -616,7 +626,7 @@ mod tests {
             v2.proxy_rotation,
             Some(crw_core::proxy::ProxyRotation::RoundRobin)
         );
-        let (req, _, _) = to_internal(v2).unwrap();
+        let (req, _, _) = to_internal(v2, false).unwrap();
         assert_eq!(req.proxy_list, vec!["http://u:p@1.2.3.4:8080"]);
         assert_eq!(
             req.proxy_rotation,
@@ -638,7 +648,7 @@ mod tests {
         ] {
             let body = serde_json::json!({ "url": "http://example.com", "renderJs": wire });
             let v2: V2ScrapeRequest = serde_json::from_value(body).unwrap();
-            let (req, _, _) = to_internal(v2).unwrap();
+            let (req, _, _) = to_internal(v2, false).unwrap();
             assert_eq!(req.render_js, expected, "renderJs {wire} must survive");
         }
     }
@@ -647,7 +657,7 @@ mod tests {
     fn v2_scrape_render_js_snake_case_alias() {
         let body = serde_json::json!({ "url": "http://example.com", "render_js": false });
         let v2: V2ScrapeRequest = serde_json::from_value(body).unwrap();
-        let (req, _, _) = to_internal(v2).unwrap();
+        let (req, _, _) = to_internal(v2, false).unwrap();
         assert_eq!(req.render_js, Some(false));
     }
 
@@ -657,7 +667,7 @@ mod tests {
         // applies — omitting the field is not the same as sending false.
         let body = serde_json::json!({ "url": "http://example.com" });
         let v2: V2ScrapeRequest = serde_json::from_value(body).unwrap();
-        let (req, _, _) = to_internal(v2).unwrap();
+        let (req, _, _) = to_internal(v2, false).unwrap();
         assert_eq!(req.render_js, None);
     }
 
@@ -679,6 +689,7 @@ mod tests {
             images: None,
             json: None,
             summary: None,
+            answer: None,
             llm_usage: None,
             chunks: None,
             warning: None,
@@ -756,7 +767,7 @@ mod tests {
         assert_eq!(v2.proxy_list, vec!["http://1.2.3.4:8080"]);
         // `proxy` MODE is independent of the proxy_list BYOP URLs.
         assert_eq!(v2.proxy, "stealth");
-        let (req, _, _) = to_internal(v2).unwrap();
+        let (req, _, _) = to_internal(v2, false).unwrap();
         assert_eq!(req.proxy_list.len(), 1);
     }
 }

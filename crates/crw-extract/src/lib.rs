@@ -102,7 +102,21 @@ pub mod answer;
 pub mod llm;
 pub mod llm_gate;
 pub mod pricing;
+pub mod question;
 pub mod summary;
+
+/// Whether `formats` need the page markdown computed: it is the response body
+/// for `markdown` and the model's input for `json`, `summary` and `question`.
+pub fn needs_markdown_internally(formats: &[OutputFormat]) -> bool {
+    [
+        OutputFormat::Markdown,
+        OutputFormat::Json,
+        OutputFormat::Summary,
+        OutputFormat::Question,
+    ]
+    .iter()
+    .any(|f| formats.contains(f))
+}
 
 /// Options for the high-level extraction pipeline.
 pub struct ExtractOptions<'a> {
@@ -613,13 +627,10 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         )
     };
 
-    // Step 5: Produce requested formats. `Summary` also needs markdown
-    // internally — the summary path feeds the markdown into the LLM and then
-    // strips it from the response unless the caller also asked for markdown.
-    let md = if formats.contains(&OutputFormat::Markdown)
-        || formats.contains(&OutputFormat::Json)
-        || formats.contains(&OutputFormat::Summary)
-    {
+    // Step 5: Produce requested formats. `Summary` and `Question` also need
+    // markdown internally: those paths feed the markdown into the LLM and then
+    // strip it from the response unless the caller also asked for markdown.
+    let md = if needs_markdown_internally(formats) {
         if treat_as_plain {
             // Not HTML — `content_html` (== raw_html) is already the final
             // body. Do not run it through an HTML-to-markdown converter.
@@ -1094,6 +1105,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         headings,
         json,
         summary: None,
+        answer: None,
         llm_usage: None,
         chunks,
         warning: orphan_chunk_warning,

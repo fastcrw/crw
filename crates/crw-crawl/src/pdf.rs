@@ -500,11 +500,9 @@ fn build_scrape_data(
     elapsed_ms: u64,
 ) -> ScrapeData {
     let formats = &req.formats;
-    // Markdown is the input to Json/Summary too, so produce it whenever any of
-    // those is requested (matches the HTML path's behavior).
-    let want_markdown = formats.contains(&OutputFormat::Markdown)
-        || formats.contains(&OutputFormat::Json)
-        || formats.contains(&OutputFormat::Summary);
+    // Markdown is the input to Json/Summary/Question too, so produce it whenever
+    // any of those is requested (matches the HTML path's behavior).
+    let want_markdown = crw_extract::needs_markdown_internally(formats);
 
     let mut warnings = extract.warnings;
     // An office document carries its sniffed MIME type; a PDF carries none.
@@ -592,6 +590,7 @@ fn build_scrape_data(
         headings,
         json: None,
         summary: None,
+        answer: None,
         llm_usage: None,
         chunks,
         warning: None,
@@ -722,9 +721,23 @@ pub async fn apply_llm_formats(
                 data.warnings.push(format!("summary failed: {e}"));
             }
         }
-        if !req.formats.contains(&OutputFormat::Markdown) {
-            data.markdown = None;
-        }
+    }
+
+    if req.formats.contains(&OutputFormat::Question) {
+        let Some(llm) = llm_config else {
+            return Err(CrwError::ExtractionError(
+                "Question format requires an LLM config. Set [extraction.llm] in server config."
+                    .into(),
+            ));
+        };
+        crate::question::run_question_leg(data, req, llm, None).await?;
+    }
+
+    if (req.formats.contains(&OutputFormat::Summary)
+        || req.formats.contains(&OutputFormat::Question))
+        && !req.formats.contains(&OutputFormat::Markdown)
+    {
+        data.markdown = None;
     }
 
     Ok(())

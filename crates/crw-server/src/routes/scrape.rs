@@ -41,6 +41,11 @@ pub(crate) fn scrape_deadline(
     }
 }
 
+/// The 400 for a `question` request no model can serve (no server LLM, no
+/// per-request key). Shared with the Firecrawl-surface scrape handler.
+pub(crate) const NO_LLM_FOR_QUESTION: &str = "question format requires LLM config: set \
+    CRW_EXTRACTION__LLM__API_KEY in server config or pass llmApiKey in the request body";
+
 pub async fn scrape(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -106,9 +111,18 @@ pub async fn scrape(
                 .into(),
         )));
     }
+    if req.formats.contains(&OutputFormat::Question)
+        && llm_config.is_none()
+        && req.llm_api_key.is_none()
+    {
+        return Err(AppError::from(CrwError::InvalidRequest(
+            NO_LLM_FOR_QUESTION.into(),
+        )));
+    }
     if let Some(cfg) = llm_config
         && let Some(header_name) = cfg.require_byok_header.as_deref()
         && (req.formats.contains(&OutputFormat::Summary)
+            || req.formats.contains(&OutputFormat::Question)
             || req.formats.contains(&OutputFormat::Json))
         && req.llm_api_key.is_none()
     {

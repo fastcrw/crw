@@ -731,7 +731,8 @@
                           "description": "Formats that additionally need an LLM: a server key (llm.serverKeyConfigured) or a per-request llmApiKey. Requesting them without one is a hard error, never a silent downgrade. When llm.requireByokHeader is set the server key is NOT sufficient: the scrape and extract paths reject these formats unless the request carries llmApiKey.",
                           "example": [
                             "json",
-                            "summary"
+                            "summary",
+                            "question"
                           ]
                         },
                         "changeTrackingModesLlmRequired": {
@@ -1772,10 +1773,16 @@
             "maxLength": 500,
             "description": "User-supplied instructions appended to the summary system prompt (capped at 500 chars)"
           },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000,
+            "description": "One question about the page. Required with `formats: [\"question\"]` and refused without it. The short answer comes back in `data.answer`; when the page does not hold it the answer is `The page does not answer this question.` Needs an LLM. Refused on crawl and search. On `/firecrawl/v2` send `{\"type\": \"question\", \"question\": \"...\"}` instead."
+          },
           "maxContentChars": {
             "type": "integer",
             "minimum": 1,
-            "description": "Maximum bytes of scraped content sent to LLM for 'summary' format (capped at 200 KB)"
+            "description": "Maximum bytes of scraped content sent to LLM for the 'summary' and 'question' formats (capped at 200 KB)"
           },
           "renderer": {
             "type": "string",
@@ -2095,6 +2102,10 @@
               "summary": {
                 "type": "string",
                 "description": "LLM summary; present when `formats` includes `summary`."
+              },
+              "answer": {
+                "type": "string",
+                "description": "Answer to the request's `question`; present when `formats` includes `question` and the model call succeeded. `The page does not answer this question.` when the page does not hold the answer. A failed call leaves it absent and names the cause in `warnings`."
               },
               "llmUsage": {
                 "type": "object",
@@ -3101,9 +3112,10 @@
           "phoneNumbers",
           "parse",
           "linksWithText",
-          "headings"
+          "headings",
+          "question"
         ],
-        "description": "`network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
+        "description": "`question` is `/v1` only and needs the sibling `question` string. `network` is `/v1/scrape` only and needs `networkUrls`. Aliases accepted in addition to these: `extract` and `llm-extract` for `json`, `change-tracking` for `changeTracking`, `screenshot@fullPage` for `screenshot`."
       },
       "CrawlOutputFormat": {
         "type": "string",

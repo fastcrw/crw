@@ -148,7 +148,7 @@ pub async fn parse(
     let format_specs = opts
         .formats
         .unwrap_or_else(|| vec![FormatSpec::String("markdown".to_string())]);
-    let decomposed = decompose(&format_specs).map_err(CrwError::InvalidRequest)?;
+    let decomposed = decompose(&format_specs, false).map_err(CrwError::InvalidRequest)?;
 
     let req = ScrapeRequest {
         url: String::new(),

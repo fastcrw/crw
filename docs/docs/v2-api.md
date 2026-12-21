@@ -716,6 +716,8 @@ The following formats are recognized but not produced by this engine. The reques
 
 `images`, `attributes`, `branding`, `audio`, `query`.
 
+On `/firecrawl/v2` (not root `/v2`) `query` with `mode` `freeform` or no mode is answered, and `{"type": "question", "question": "..."}` is the native form; the answer is in `data.answer`. See [Output Formats](output-formats#question-llm).
+
 `screenshot` IS produced (returned as a `data:image/png;base64,…` URL), but it needs a capture-capable browser tier — Chrome (`chrome`, `chrome_proxy`) or Playwright. Check `screenshot.supported` on `GET /v1/capabilities` first.
 
 ---

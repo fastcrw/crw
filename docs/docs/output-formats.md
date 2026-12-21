@@ -22,6 +22,7 @@ Request multiple formats in a single scrape call.
 | Parse | `parse` | Fields picked out of the page by your CSS rules in `parseRules`, returned in `data.parsed`. `/v1` only, no model call. See [Parse](#parse) |
 | Links With Text | `linksWithText` | The `links` URLs with each link's anchor text, as `{ url, text }`. `/v1` only. See [Links With Text](#links-with-text) |
 | Headings | `headings` | The page outline, `h1` to `h6` as `{ level, text }` in document order. `/v1` only, no model call. See [Headings](#headings) |
+| Question | `question` | One question about the page, answered in `data.answer` from the page text alone. Needs the `question` string next to `formats`. `/v1` and `/firecrawl/v2` only. See [Question](#question-llm) |
 | Extract | `extract` | Alias for `json` — accepted for Firecrawl compatibility |
 
 ## Which Format Should You Choose?
@@ -475,6 +476,46 @@ When the content is truncated, the response's `data.warnings` array carries a `c
 
 If neither is set, requesting `formats: ["summary"]` returns a 422.
 
+## Question (LLM)
+
+Asks one question about the page and returns a short answer in `data.answer`. The model sees only the page text, so the answer is grounded in that page. When the page does not hold the answer, `data.answer` is exactly `The page does not answer this question.` Token usage is reported in `data.llmUsage`.
+
+On `/v1` send the format and a sibling `question` string:
+
+```json
+{
+  "url": "https://example.com/pricing",
+  "formats": ["question"],
+  "question": "How much does the Pro plan cost per month?"
+}
+```
+
+On `/firecrawl/v2` send an object entry. The deprecated Firecrawl form `{"type": "query", "prompt": "...", "mode": "freeform"}` is accepted as the same thing, and `mode` may be left out:
+
+```json
+{
+  "url": "https://example.com/pricing",
+  "formats": [{ "type": "question", "question": "How much does the Pro plan cost per month?" }]
+}
+```
+
+Rules:
+
+- One question per request, 1 to 10,000 characters. A blank or longer question, a `question` without the format, or the format without a question is a 400 before any fetch.
+- `{"type": "query", "mode": "directQuote"}` is refused with a 400: quoting is a different feature.
+- `question` appears in the shared capabilities list, but root `/v2` scrape does not run it and behaves as it did before; use `/v1` or `/firecrawl/v2`.
+- Crawl, `/v1/search` and MCP `crw_crawl` refuse it with a 400. Use `/v1/batch/scrape` to ask the same question of many URLs; every document carries its own `answer`.
+- Like `summary`, it needs an LLM: `llmApiKey` in the body or a server `[extraction.llm]` config. Without one the request is a 400.
+- If `markdown` is not also requested, crw computes it internally and strips it from the response. A question-only request also escalates to a browser when the plain fetch holds too little text to answer from, which `summary` does not.
+- The page text is capped like `summary` (`maxContentChars`). A capped page adds the warning `question: page truncated to N bytes; the answer covers only the first part`.
+- With `onlyMainContent` left on, text that lives only in the page footer or sidebar is not in what the model reads. Send `onlyMainContent: false` to ask about it.
+- A failed model call never fails the scrape when other formats were requested: `data.answer` is absent and `data.warnings` carries one of `question failed: timeout`, `question failed: rate limited`, `question failed: provider error` or `question failed: empty response`. A question-only request that fails this way is reported as a failed scrape, and nothing is billed.
+- A page with no text (an error page, a wall) gets no model call and the warning `question: page has no text to answer from`.
+- The model call runs inside the request deadline but may overrun it by up to 10 seconds.
+- On the hosted API the model is a managed one (`crw-fast`) and needs a paid plan, like `summary`.
+
+In the CLI: `crw scrape --question "How much is Pro?" https://example.com/pricing` prints the answer. It cannot be combined with `--summary`, `--extract`, `--parse-rules` or `--format parse`.
+
 ## JSON (LLM Extraction)
 
 Sends the page content to an LLM (Anthropic or OpenAI) and extracts structured data matching a JSON schema.
@@ -559,6 +600,7 @@ Each format populates a corresponding field in the response `data` object:
 | `linksWithText` | `linksWithText` | `{ url, text }[]` |
 | `json` / `extract` | `json` | `object` |
 | `summary` | `summary` (+ `llmUsage`) | `string` (+ `object`) |
+| `question` | `answer` (+ `llmUsage`) | `string` (+ `object`) |
 | `changeTracking` | `changeTracking` | `object` |
 
 ## Full Response Schema
@@ -592,6 +634,7 @@ The exact shape of `data` depends on what you requested. Do not assume every fie
 | `headings` | `{ level, text }[] / null` | `formats` includes `headings` |
 | `json` | `object / null` | `formats` includes `json` AND `jsonSchema` provided AND LLM configured |
 | `summary` | `string / null` | `formats` includes `summary` AND LLM configured |
+| `answer` | `string / null` | `formats` includes `question` AND LLM configured AND the model call succeeded |
 | `changeTracking` | `object / null` | `formats` includes `changeTracking` |
 | `network` | `object[] / null` | `formats` includes `network`. See [Network responses](#network-responses) |
 | `llmUsage` | `object / null` | Set on any LLM-touching request — see [LLM Usage](#llm-usage-object) |
