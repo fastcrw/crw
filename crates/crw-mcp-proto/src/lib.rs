@@ -277,7 +277,7 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                     },
                     "dismissCookies": {
                         "type": "boolean",
-                        "description": "Reject the cookie banner first (Chrome; never accepts)"
+                        "description": "Reject cookie banners (Chrome; never accepts)"
                     }
                 },
                 "required": ["url"]
