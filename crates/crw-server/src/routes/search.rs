@@ -1613,6 +1613,7 @@ async fn enrich_with_scrape(
                 Err(e) => return (idx, Err(format!("semaphore closed: {e}"))),
             };
             let scrape_req = ScrapeRequest {
+                dismiss_cookies: None,
                 url: url.clone(),
                 formats,
                 only_main_content: only_main,

@@ -79,6 +79,7 @@ fn crawl_status_serde_rename() {
 #[test]
 fn page_metadata_skip_serializing_none() {
     let meta = PageMetadata {
+        cookie_consent: None,
         title: Some("Test".into()),
         description: None,
         og_title: None,
@@ -118,6 +119,7 @@ fn page_metadata_extra_flattens_and_roundtrips() {
         serde_json::Value::String("@x".into()),
     );
     let meta = PageMetadata {
+        cookie_consent: None,
         title: Some("T".into()),
         description: None,
         og_title: None,
@@ -212,6 +214,7 @@ fn scrape_data_skip_serializing_none() {
         basis_warnings: Vec::new(),
         llm_input_hash: None,
         metadata: PageMetadata {
+            cookie_consent: None,
             title: None,
             description: None,
             og_title: None,
@@ -385,6 +388,7 @@ fn scrape_data_serializes_debug_extraction_as_camel_case() {
         basis_warnings: Vec::new(),
         llm_input_hash: None,
         metadata: PageMetadata {
+            cookie_consent: None,
             title: None,
             description: None,
             og_title: None,

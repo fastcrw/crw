@@ -99,6 +99,12 @@ pub struct V2ScrapeRequest {
     /// there.
     #[serde(default)]
     pub actions: Option<serde_json::Value>,
+    /// Cookie banner rejection. Read on `/firecrawl/v2` only, where it must be a
+    /// JSON boolean (see [`firecrawl_dismiss_cookies`]); the root `/v2` alias is
+    /// frozen and ignores it whatever it holds, so it is kept raw like
+    /// `actions`. Firecrawl's separate `dismissPopups` is not read anywhere.
+    #[serde(default)]
+    pub dismiss_cookies: Option<serde_json::Value>,
     /// Firecrawl's `webBotAuth`. Read on `/firecrawl/v2` only, where it must be
     /// a JSON boolean (see [`firecrawl_web_bot_auth`]); the root `/v2` alias
     /// ignores it whatever it holds. Kept raw, with presence, so an explicit
@@ -148,6 +154,24 @@ pub(crate) fn firecrawl_web_bot_auth(
         }
     }
     Ok(on)
+}
+
+/// The `dismissCookies` a Firecrawl-surface body asks for. A non-boolean is a
+/// 400 there; root `/v2` is frozen and never reads it, whatever it holds.
+pub(crate) fn firecrawl_dismiss_cookies(
+    raw: Option<serde_json::Value>,
+    matched: &str,
+) -> Result<Option<bool>, CrwError> {
+    if !is_firecrawl_surface(matched) {
+        return Ok(None);
+    }
+    match raw {
+        None => Ok(None),
+        Some(serde_json::Value::Bool(on)) => Ok(Some(on)),
+        Some(_) => Err(CrwError::InvalidRequest(
+            "dismissCookies must be a boolean".into(),
+        )),
+    }
 }
 
 /// A present `webBotAuth` must be a JSON boolean; `null`, `1` or `"yes"` is a
@@ -448,6 +472,7 @@ pub async fn scrape(
         .actions
         .take()
         .filter(|_| is_firecrawl_surface(matched.as_str()));
+    let dismiss_cookies = firecrawl_dismiss_cookies(v2.dismiss_cookies.take(), matched.as_str())?;
 
     let parsed_url = url::Url::parse(&v2.url)
         .map_err(|e| CrwError::InvalidRequest(format!("Invalid URL: {e}")))?;
@@ -457,6 +482,7 @@ pub async fn scrape(
 
     let (mut req, decomposed, tier) = to_internal(v2, is_firecrawl_surface(matched.as_str()))?;
     req.actions = actions;
+    req.dismiss_cookies = dismiss_cookies;
     req.web_bot_auth = web_bot_auth;
     validate_renderer_pin(req.renderer, req.render_js, &state)?;
 
@@ -701,6 +727,7 @@ mod tests {
             basis_warnings: Vec::new(),
             llm_input_hash: None,
             metadata: PageMetadata {
+                cookie_consent: None,
                 title: None,
                 description: None,
                 og_title: None,

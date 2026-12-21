@@ -902,6 +902,7 @@ impl PageFetcher for CamoufoxRenderer {
             deadline_exceeded: deadline.remaining().is_zero(),
             captured_responses: Vec::new(),
             network: Vec::new(),
+            cookie_consent: None,
             // Camoufox is an HTTP sidecar (no CDP) — it never captures.
             screenshot: None,
             block: None,

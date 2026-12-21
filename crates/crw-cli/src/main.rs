@@ -279,6 +279,7 @@ async fn main() {
                     output: cli.output,
                     raw: cli.raw,
                     js: cli.js,
+                    dismiss_cookies: false,
                     css: cli.css,
                     xpath: cli.xpath,
                     proxy: cli.proxy,

@@ -305,6 +305,7 @@ mod tests {
 
     fn fetch_result(html: &str) -> FetchResult {
         FetchResult {
+            cookie_consent: None,
             url: "https://example.com".into(),
             final_url: None,
             status_code: 200,

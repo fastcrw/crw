@@ -1122,6 +1122,7 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
         cached: false,
         residential_bytes: None,
         metadata: PageMetadata {
+            cookie_consent: None,
             title: meta.title,
             description: meta.description,
             og_title: meta.og_title,

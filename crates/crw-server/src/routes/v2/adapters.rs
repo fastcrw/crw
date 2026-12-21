@@ -455,6 +455,7 @@ mod tests {
             basis_warnings: Vec::new(),
             llm_input_hash: None,
             metadata: PageMetadata {
+                cookie_consent: None,
                 title: Some("T".into()),
                 description: None,
                 og_title: None,

@@ -1755,6 +1755,7 @@ pub(crate) fn build_http_fetch_result(
     };
 
     Ok(FetchResult {
+        cookie_consent: None,
         url: url.to_string(),
         final_url,
         status_code: status,

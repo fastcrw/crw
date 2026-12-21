@@ -58,6 +58,8 @@ pub mod cdp_conn;
 pub mod clearance;
 #[cfg(feature = "cloak")]
 pub mod cloak;
+#[cfg(feature = "cdp")]
+pub mod consent;
 pub mod detector;
 pub mod egress;
 #[cfg(feature = "cdp")]
@@ -167,6 +169,14 @@ tokio::task_local! {
     /// read in `cdp.rs` to capture matching responses and by the routing
     /// below to keep the request on a Chrome tier. `None` = no capture.
     pub static REQUEST_NETWORK: Option<Arc<[String]>>;
+}
+
+tokio::task_local! {
+    /// Whether the current scrape asked for cookie banners to be rejected
+    /// (`dismissCookies`). Set by [`crw_crawl::single::scrape_url`]; read in
+    /// `cdp.rs` to inject the consent script and by the routing below to keep
+    /// the request on a Chrome tier. Unset or `false` = existing behaviour.
+    pub static REQUEST_DISMISS_COOKIES: bool;
 }
 
 /// What every cloak call of one scrape shares. The ladder can reach the cloak
@@ -304,6 +314,12 @@ pub fn network_requested() -> bool {
     REQUEST_NETWORK.try_with(|n| n.is_some()).unwrap_or(false)
 }
 
+/// Whether the current task asked for cookie banners to be rejected (reads
+/// [`REQUEST_DISMISS_COOKIES`]). `false` when unset / outside a scope.
+pub fn dismiss_cookies_requested() -> bool {
+    REQUEST_DISMISS_COOKIES.try_with(|d| *d).unwrap_or(false)
+}
+
 /// The current scrape's `networkUrls` patterns, if any.
 pub fn current_network_patterns() -> Option<Arc<[String]>> {
     REQUEST_NETWORK.try_with(Clone::clone).ok().flatten()
@@ -316,11 +332,14 @@ pub fn current_actions() -> Option<Arc<[crw_core::actions::ScrapeAction]>> {
 
 /// Whether this request must be served by a tier that drives a full Chrome
 /// page ([`renderer_can_screenshot`]): a screenshot to capture, actions to
-/// run or network responses to capture. Every ROUTING decision the screenshot format used to make reads this
+/// run, network responses to capture or a cookie banner to reject. Every ROUTING decision the screenshot format used to make reads this
 /// instead, so the two can never disagree about which tiers may serve them;
 /// capture-only decisions keep reading [`current_screenshot_req`].
 pub fn page_session_required() -> bool {
-    screenshot_requested() || actions_requested() || network_requested()
+    screenshot_requested()
+        || actions_requested()
+        || network_requested()
+        || dismiss_cookies_requested()
 }
 
 /// The start of a fail-closed message for [`page_session_required`].
@@ -329,6 +348,8 @@ fn page_session_reason() -> &'static str {
         "browser actions were requested"
     } else if network_requested() {
         "network capture was requested"
+    } else if dismiss_cookies_requested() {
+        "cookie dismissal was requested"
     } else {
         "a screenshot was requested"
     }
@@ -4371,11 +4392,17 @@ impl FallbackRenderer {
         // another tier can run them: in-ladder, a merely thin Chrome result would
         // replay the caller's list on the residential tier (a form submitted twice).
         // Held out, chrome_proxy still recovers a genuine hard block.
+        //
+        // Cookie dismissal gets the same hold-out, for cost: a flagged request is a
+        // Chrome-only request, and keeping chrome_proxy in the main ladder is the
+        // configuration measured above (success -2pp, p90 +69%, residential GB on
+        // plans without proxy access).
         let auto_egress_arm: Option<Arc<dyn PageFetcher>> = if self.auto_egress_escalation
             && !is_user_pinned
             && !proxy_active
             && (!page_session_required()
-                || (actions_requested() && renderers.iter().any(|r| r.name() != "chrome_proxy")))
+                || ((actions_requested() || dismiss_cookies_requested())
+                    && renderers.iter().any(|r| r.name() != "chrome_proxy")))
         {
             let arm = self
                 .js_renderers
@@ -5938,10 +5965,12 @@ impl FallbackRenderer {
         // Never for browser actions: cloak replays the page over HTTP, so its body
         // would come back with the caller's list silently not applied. Nor for
         // `network`: cloak captures no responses, so the result would read as
-        // "nothing matched".
+        // "nothing matched". Nor for `dismissCookies`: the banner would come back
+        // with no reject attempted.
         if (route_to_cloak || cloak_after_egress_route)
             && !actions_requested()
             && !network_requested()
+            && !dismiss_cookies_requested()
             && let Some(arm) = &self.cloak_arm
         {
             let kind = RendererKind::Cloak;
@@ -6358,6 +6387,7 @@ mod tests {
 
     fn page(html: String) -> FetchResult {
         FetchResult {
+            cookie_consent: None,
             url: "https://www.zmenu.com/".to_string(),
             final_url: None,
             status_code: 200,
@@ -6986,6 +7016,7 @@ mod tests {
                 MockBehavior::Panic(msg) => panic!("{msg}"),
             };
             Ok(FetchResult {
+                cookie_consent: None,
                 url: url.to_string(),
                 final_url: None,
                 status_code: status,
@@ -7064,6 +7095,7 @@ mod tests {
         ) -> CrwResult<FetchResult> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(FetchResult {
+                cookie_consent: None,
                 url: url.to_string(),
                 final_url: None,
                 status_code: 200,
@@ -7943,6 +7975,7 @@ mod tests {
             _d: crw_core::Deadline,
         ) -> CrwResult<FetchResult> {
             Ok(FetchResult {
+                cookie_consent: None,
                 url: url.to_string(),
                 final_url: self.final_url.map(str::to_string),
                 status_code: self.status,
@@ -9831,6 +9864,195 @@ mod tests {
             .await
             .expect_err("no tier can run the actions");
         assert!(err.to_string().contains("browser actions"), "got {err:?}");
+    }
+
+    #[test]
+    fn dismiss_cookies_scope_makes_a_page_session_required() {
+        assert!(!dismiss_cookies_requested());
+        assert!(!page_session_required());
+        REQUEST_DISMISS_COOKIES.sync_scope(true, || {
+            assert!(dismiss_cookies_requested());
+            assert!(page_session_required());
+            assert_eq!(page_session_reason(), "cookie dismissal was requested");
+        });
+        REQUEST_DISMISS_COOKIES.sync_scope(false, || {
+            assert!(!dismiss_cookies_requested());
+            assert!(!page_session_required());
+        });
+    }
+
+    /// Cookie dismissal runs on a live Chrome page: LightPanda is skipped for
+    /// Chrome, exactly like a screenshot or actions.
+    #[tokio::test]
+    async fn dismiss_cookies_skips_lightpanda_for_chrome() {
+        let lp = Arc::new(MockFetcher {
+            name: "lightpanda",
+            behavior: MockBehavior::Ok(rich_html("LP-")),
+        }) as Arc<dyn PageFetcher>;
+        let chrome = Arc::new(MockFetcher {
+            name: "chrome",
+            behavior: MockBehavior::Ok(rich_html("CHROME-")),
+        }) as Arc<dyn PageFetcher>;
+        let r = make_renderer_with_mocks(vec![lp, chrome]);
+        let res = REQUEST_DISMISS_COOKIES
+            .scope(true, async {
+                r.fetch_with_js(
+                    "https://example.com",
+                    &HashMap::new(),
+                    None,
+                    None,
+                    false,
+                    true,
+                    crw_core::Deadline::from_request_ms(5000),
+                )
+                .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(res.rendered_with.as_deref(), Some("chrome"));
+    }
+
+    /// The forced-JS arm: a flagged request with no `renderJs` still reaches the
+    /// JS ladder, and a failure there is not papered over with an HTTP body.
+    #[tokio::test]
+    async fn dismiss_cookies_forces_js_and_fails_closed() {
+        let chrome = Arc::new(MockFetcher {
+            name: "chrome",
+            behavior: MockBehavior::Err("Timeout after 1ms".into()),
+        }) as Arc<dyn PageFetcher>;
+        let mut r = make_renderer_with_mocks(vec![chrome]);
+        r.http = Arc::new(MockFetcher {
+            name: "http",
+            behavior: MockBehavior::Ok(rich_html("HTTP-")),
+        });
+        let err = REQUEST_DISMISS_COOKIES
+            .scope(
+                true,
+                r.fetch(
+                    "https://example.com",
+                    &HashMap::new(),
+                    None,
+                    None,
+                    None,
+                    tdl(),
+                ),
+            )
+            .await
+            .expect_err("a flagged request cannot be satisfied by an HTTP body");
+        assert!(err.to_string().contains("Timeout"), "got {err:?}");
+    }
+
+    /// With only LightPanda configured the request fails closed and says why.
+    #[tokio::test]
+    async fn dismiss_cookies_with_only_lightpanda_names_the_flag() {
+        let lp = Arc::new(MockFetcher {
+            name: "lightpanda",
+            behavior: MockBehavior::Ok(rich_html("LP-")),
+        }) as Arc<dyn PageFetcher>;
+        let r = make_renderer_with_mocks(vec![lp]);
+        let err = REQUEST_DISMISS_COOKIES
+            .scope(true, async {
+                r.fetch_with_js(
+                    "https://example.com",
+                    &HashMap::new(),
+                    None,
+                    None,
+                    false,
+                    true,
+                    crw_core::Deadline::from_request_ms(5000),
+                )
+                .await
+            })
+            .await
+            .expect_err("no tier can serve it");
+        assert!(err.to_string().contains("cookie dismissal"), "got {err:?}");
+    }
+
+    type BoxedUnit = std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
+
+    /// chrome_proxy calls for one failed Chrome attempt. In the main ladder the
+    /// failure escalates to it; held out as the hard-block arm it is never asked.
+    async fn proxy_calls_for_thin_chrome<F>(scope: F) -> usize
+    where
+        F: FnOnce(BoxedUnit) -> BoxedUnit,
+    {
+        let chrome = SeqFetcher::new(
+            "chrome",
+            vec![MockBehavior::Err(
+                "Navigation failed: net::ERR_FAILED".into(),
+            )],
+        );
+        let proxy = SeqFetcher::new("chrome_proxy", vec![MockBehavior::Ok(rich_html("PROXY-"))]);
+        let mut r = make_renderer_with_mocks(vec![
+            chrome as Arc<dyn PageFetcher>,
+            proxy.clone() as Arc<dyn PageFetcher>,
+        ]);
+        r.auto_egress_escalation = true;
+        let r = Arc::new(r);
+        let r2 = r.clone();
+        let fut = async move {
+            let _ = r2
+                .fetch(
+                    "https://example.com",
+                    &HashMap::new(),
+                    Some(true),
+                    None,
+                    Some("auto"),
+                    crw_core::Deadline::from_request_ms(20_000),
+                )
+                .await;
+        };
+        scope(Box::pin(fut)).await;
+        proxy.calls()
+    }
+
+    #[tokio::test]
+    async fn dismiss_cookies_holds_chrome_proxy_out_of_the_main_ladder() {
+        // Control: a screenshot keeps chrome_proxy in the ladder, so a thin Chrome
+        // answer escalates to it. Proves the probe tells the two arms apart.
+        let in_ladder = proxy_calls_for_thin_chrome(|f| {
+            Box::pin(REQUEST_SCREENSHOT.scope(Some(ScreenshotReq::default()), f))
+        })
+        .await;
+        assert!(
+            in_ladder >= 1,
+            "control: screenshot keeps chrome_proxy in-ladder"
+        );
+        // Actions are the reference behaviour for the hold-out.
+        let actions =
+            proxy_calls_for_thin_chrome(|f| Box::pin(REQUEST_ACTIONS.scope(one_wait(), f))).await;
+        assert_eq!(actions, 0, "actions hold chrome_proxy out");
+        let flagged =
+            proxy_calls_for_thin_chrome(|f| Box::pin(REQUEST_DISMISS_COOKIES.scope(true, f))).await;
+        assert_eq!(
+            flagged, 0,
+            "cookie dismissal holds chrome_proxy out like actions"
+        );
+    }
+
+    /// When chrome_proxy is the only Chrome tier there is nothing to hold it out
+    /// for: it stays in the ladder, or the flagged request would have no tier.
+    #[tokio::test]
+    async fn dismiss_cookies_keeps_chrome_proxy_when_it_is_the_only_chrome() {
+        let proxy = SeqFetcher::new("chrome_proxy", vec![MockBehavior::Ok(rich_html("PROXY-"))]);
+        let mut r = make_renderer_with_mocks(vec![proxy.clone() as Arc<dyn PageFetcher>]);
+        r.auto_egress_escalation = true;
+        let res = REQUEST_DISMISS_COOKIES
+            .scope(true, async {
+                r.fetch(
+                    "https://example.com",
+                    &HashMap::new(),
+                    Some(true),
+                    None,
+                    Some("auto"),
+                    crw_core::Deadline::from_request_ms(20_000),
+                )
+                .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(proxy.calls(), 1);
+        assert_eq!(res.rendered_with.as_deref(), Some("chrome_proxy"));
     }
 
     /// The real production failure is a deadline, and `MockBehavior::Err` can
@@ -12287,6 +12509,7 @@ mod tests {
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
                 network: Vec::new(),
+                cookie_consent: None,
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -12621,6 +12844,7 @@ mod tests {
                 deadline_exceeded: false,
                 captured_responses: Vec::new(),
                 network: Vec::new(),
+                cookie_consent: None,
                 screenshot: None,
                 block: None,
                 residential_bytes: None,
@@ -12707,6 +12931,53 @@ mod tests {
             "the solved cloak body must win over the CF-challenge thin result"
         );
         assert_eq!(res.rendered_with.as_deref(), Some("cloak"));
+    }
+
+    /// The recovery arm that fires above never runs for a request carrying a
+    /// browser step: cloak replays the page over HTTP, so actions, `network`
+    /// capture and cookie rejection would come back silently not done.
+    #[cfg(feature = "cloak")]
+    #[tokio::test]
+    async fn cloak_recovery_never_runs_for_a_browser_step() {
+        async fn cloak_called(step: &str) -> bool {
+            let recorded = Arc::new(std::sync::Mutex::new(None));
+            let cloak = Arc::new(DeadlineRecordingFetcher {
+                recorded_remaining: recorded.clone(),
+                html: solved_html(),
+            });
+            let ladder = Arc::new(MockFetcher {
+                name: "chrome",
+                behavior: MockBehavior::Ok(cf_challenge_html()),
+            });
+            let mut r = renderer_with_cloak(cloak, vec![ladder]);
+            r.cloak_recover_on_cf = true;
+            let headers = HashMap::new();
+            let fut = r.fetch_hinted(
+                "https://glassdoor.com/x",
+                &headers,
+                Some(true),
+                None,
+                None,
+                false,
+                true,
+                crw_core::Deadline::from_request_ms(5_000),
+            );
+            let _ = match step {
+                "actions" => REQUEST_ACTIONS.scope(one_wait(), fut).await,
+                "network" => {
+                    REQUEST_NETWORK
+                        .scope(Some(Arc::from(vec!["*/api/*".to_string()])), fut)
+                        .await
+                }
+                "dismissCookies" => REQUEST_DISMISS_COOKIES.scope(true, fut).await,
+                _ => fut.await,
+            };
+            recorded.lock().unwrap().is_some()
+        }
+        assert!(cloak_called("none").await, "control: the arm fires");
+        for step in ["actions", "network", "dismissCookies"] {
+            assert!(!cloak_called(step).await, "{step}: cloak must not run");
+        }
     }
 
     /// `cloak_recover_on_cf=false` (default): byte-identical to today — the same
@@ -13709,6 +13980,7 @@ mod tests {
 
     fn fr(status: u16, html: &str) -> FetchResult {
         FetchResult {
+            cookie_consent: None,
             url: "https://example.com".to_string(),
             final_url: None,
             status_code: status,

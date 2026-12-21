@@ -170,6 +170,10 @@ pub async fn scrape_url(
         } else {
             None
         };
+    // `REQUEST_DISMISS_COOKIES` carries the opt-in cookie banner rejection the
+    // same way, so the CDP tier injects the consent script and the ladder keeps
+    // the request on a Chrome tier.
+    let dismiss_cookies = req.wants_dismiss_cookies();
     // One cloak page per scrape: every cloak call below shares its sidecar
     // request id, byte ceiling and byte tally.
     let cloak_page = crw_renderer::CloakPage::new(req.cloak_max_bytes);
@@ -183,19 +187,23 @@ pub async fn scrape_url(
                                 .scope(actions_req, async move {
                                     crw_renderer::REQUEST_NETWORK
                                         .scope(network_req, async move {
-                                            crw_renderer::REQUEST_CLOAK_PAGE
-                                                .scope(cloak_page, async move {
-                                                    scrape_url_inner(
-                                                        req,
-                                                        renderer,
-                                                        llm_config,
-                                                        extraction_cfg,
-                                                        user_agent,
-                                                        default_stealth,
-                                                        render_js_default,
-                                                        deadline,
-                                                    )
-                                                    .await
+                                            crw_renderer::REQUEST_DISMISS_COOKIES
+                                                .scope(dismiss_cookies, async move {
+                                                    crw_renderer::REQUEST_CLOAK_PAGE
+                                                        .scope(cloak_page, async move {
+                                                            scrape_url_inner(
+                                                                req,
+                                                                renderer,
+                                                                llm_config,
+                                                                extraction_cfg,
+                                                                user_agent,
+                                                                default_stealth,
+                                                                render_js_default,
+                                                                deadline,
+                                                            )
+                                                            .await
+                                                        })
+                                                        .await
                                                 })
                                                 .await
                                         })
@@ -278,6 +286,22 @@ pub fn validate_scrape_template(req: &ScrapeRequest) -> CrwResult<()> {
         {
             return Err(crw_core::error::CrwError::InvalidRequest(format!(
                 "renderer '{name}' cannot run 'actions'; use chrome or chrome_proxy, or omit \
+                 'renderer'"
+            )));
+        }
+    }
+    // Rejecting a cookie banner needs a live Chrome page too. `false` is a no-op.
+    if req.wants_dismiss_cookies() {
+        if req.render_js == Some(false) {
+            return Err(crw_core::error::CrwError::InvalidRequest(
+                "'dismissCookies' runs in a browser; remove renderJs:false (or omit it)".into(),
+            ));
+        }
+        if let Some(name) = req.renderer.and_then(|r| r.pinned_name())
+            && !crw_renderer::renderer_can_screenshot(name)
+        {
+            return Err(crw_core::error::CrwError::InvalidRequest(format!(
+                "renderer '{name}' cannot dismiss cookies; use chrome or chrome_proxy, or omit \
                  'renderer'"
             )));
         }
@@ -577,6 +601,8 @@ async fn scrape_url_inner(
     let has_actions = crw_renderer::actions_requested();
     // The `network` format captures from the CDP page, like a screenshot.
     let wants_network = crw_renderer::network_requested();
+    // So does cookie banner rejection: the consent script runs on the CDP page.
+    let wants_dismiss = crw_renderer::dismiss_cookies_requested();
 
     // Validate pinned renderer is available: fail fast with a 400 instead of
     // letting the request reach the dispatcher with a hard-pin to a missing
@@ -616,6 +642,13 @@ async fn scrape_url_inner(
                 .into(),
         ));
     }
+    if wants_dismiss && !renderer.supports_screenshot() {
+        return Err(crw_core::error::CrwError::InvalidRequest(
+            "'dismissCookies' needs a Chrome renderer tier (chrome or chrome_proxy), and \
+             none is configured on this server"
+                .into(),
+        ));
+    }
 
     // Use a temporary fetcher ONLY when per-request stealth differs from the
     // shared renderer's config. Proxy egress (config rotation + BYOP) is carried
@@ -644,6 +677,9 @@ async fn scrape_url_inner(
         && !has_actions
         // A cached fetch was not captured for this request's patterns.
         && !wants_network
+        // A dismissed render is not the page another request would get, and a
+        // plain render must not be served in its place.
+        && !wants_dismiss
         // Change tracking diffs a LIVE fetch against the caller's previous
         // snapshot. Replaying a page would report `unchanged` for a page that
         // did change: a silent wrong answer, so it is keyed on the format the
@@ -747,6 +783,7 @@ async fn scrape_url_inner(
                     && !wants_screenshot
                     && !has_actions
                     && !wants_network
+                    && !wants_dismiss
                     && !is_impersonated_pin
                 {
                     // HTTP-only temp fetcher with per-request stealth. Honor REQUEST_PROXY
@@ -1293,6 +1330,8 @@ async fn scrape_url_inner(
                                 // Same for the matched responses: the discarded tier's
                                 // must not be returned.
                                 fetch_result.network = std::mem::take(&mut js_fetch.network);
+                                // And how its cookie banner step ended.
+                                fetch_result.cookie_consent = js_fetch.cookie_consent;
                                 // Same for the body: `classify_block` below reads
                                 // `fetch_result.html`, and leaving the DISCARDED tier's
                                 // shell there means a challenge we just solved still
@@ -1495,6 +1534,13 @@ async fn scrape_url_inner(
     // bare http→https or trailing-slash hop), and Firecrawl reports the final
     // URL whether or not the hop was interesting.
     data.metadata.final_url = fetch_result.final_url.clone();
+    // How the cookie banner step ended: present only on a `dismissCookies`
+    // render. A banner that stayed up is a warning, never a failed scrape.
+    data.metadata.cookie_consent = fetch_result.cookie_consent;
+    if fetch_result.cookie_consent == Some(crw_core::types::CookieConsent::Failed) {
+        data.warnings
+            .push("cookie banner could not be dismissed".to_string());
+    }
 
     // Surface redirect mismatch as warning. Helps detect cases like
     // northernair.ca/history.htm silently 302'ing to the homepage — extraction
@@ -4108,6 +4154,7 @@ limited to access to our extensive developer APIs.</p>
 
     fn sample_fetch(status_code: u16, html: &str) -> FetchResult {
         FetchResult {
+            cookie_consent: None,
             url: "https://example.com".into(),
             final_url: None,
             status_code,
@@ -6184,6 +6231,75 @@ limited to access to our extensive developer APIs.</p>
                 err.to_string().contains("credentials in the URL"),
                 "{url}: {err}"
             );
+        }
+    }
+
+    fn dismiss_req(f: fn(&mut ScrapeRequest)) -> CrwResult<()> {
+        let mut r = ScrapeRequest {
+            url: "https://example.com/".into(),
+            dismiss_cookies: Some(true),
+            ..Default::default()
+        };
+        f(&mut r);
+        validate_scrape_template(&r)
+    }
+
+    #[test]
+    fn dismiss_cookies_validation_table() {
+        assert!(dismiss_req(|_| {}).is_ok());
+        assert!(dismiss_req(|r| r.render_js = Some(true)).is_ok());
+        let err = dismiss_req(|r| r.render_js = Some(false)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("'dismissCookies' runs in a browser; remove renderJs:false"),
+            "{err}"
+        );
+        for (pin, name) in [
+            (RequestedRenderer::Lightpanda, "lightpanda"),
+            (RequestedRenderer::Camoufox, "camoufox"),
+            (RequestedRenderer::ImpersonatedHttp, "impersonated-http"),
+        ] {
+            let mut r = ScrapeRequest {
+                url: "https://example.com/".into(),
+                dismiss_cookies: Some(true),
+                ..Default::default()
+            };
+            r.renderer = Some(pin);
+            let err = validate_scrape_template(&r).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!(
+                    "renderer '{name}' cannot dismiss cookies; use chrome or chrome_proxy"
+                )),
+                "{name}: {err}"
+            );
+        }
+        for pin in [
+            RequestedRenderer::Chrome,
+            RequestedRenderer::ChromeProxy,
+            RequestedRenderer::Playwright,
+            RequestedRenderer::Auto,
+        ] {
+            let mut r = ScrapeRequest {
+                url: "https://example.com/".into(),
+                dismiss_cookies: Some(true),
+                ..Default::default()
+            };
+            r.renderer = Some(pin);
+            assert!(validate_scrape_template(&r).is_ok(), "{pin:?}");
+        }
+    }
+
+    #[test]
+    fn dismiss_cookies_false_or_absent_adds_no_rule() {
+        for flag in [None, Some(false)] {
+            let r = ScrapeRequest {
+                url: "https://example.com/".into(),
+                dismiss_cookies: flag,
+                render_js: Some(false),
+                renderer: Some(RequestedRenderer::Lightpanda),
+                ..Default::default()
+            };
+            assert!(validate_scrape_template(&r).is_ok(), "{flag:?}");
         }
     }
 }

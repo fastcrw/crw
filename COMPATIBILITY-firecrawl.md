@@ -69,6 +69,7 @@ This is a **capability matrix**, not an API-shape compatibility matrix (which th
 | Request `formats` | `["markdown", "html", ...]` | `["markdown", "html", …]` ✅ (`extract` / `llm-extract` are accepted aliases for `json`) |
 | Request `onlyMainContent` | boolean | boolean ✅ |
 | Request `waitFor` (ms) | number | number ✅ |
+| Request `dismissCookies` | boolean | Honoured on `/v1/scrape`, `/v1/batch/scrape`, `/firecrawl/v1/scrape` and `/firecrawl/v2/scrape`, rejects the cookie banner (needs a Chrome tier); `/firecrawl/v2/batch/scrape` and the root `/v2` alias ignore it. `metadata.cookieConsent` is returned on `/v1` and `/firecrawl/v1` only. `dismissPopups` is ignored everywhere. |
 | Response `data.markdown` | string | string ✅ |
 | Response `data.metadata` | object (title, description, language, sourceURL...) | object (similar) — **field-name divergence on a few keys; needs row-level diff** |
 | Response `success` | boolean | boolean ✅ |
