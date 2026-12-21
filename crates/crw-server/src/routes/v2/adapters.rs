@@ -35,6 +35,10 @@ pub struct V2Document {
     pub json: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The answer to a `question` format. Only the Firecrawl surface asks for
+    /// one, so root `/v2` output never carries it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_tracking: Option<ChangeTrackingResult>,
     /// Page screenshot as a `data:image/png;base64,<...>` URL (Firecrawl-compat
@@ -168,18 +172,36 @@ pub fn to_v2_document(data: ScrapeData, proxy_used: &str, scrape_id: String) -> 
             .map(|imgs| imgs.into_iter().map(|i| i.url).collect()),
         json: data.json,
         summary: data.summary,
+        answer: data.answer,
         change_tracking: data.change_tracking,
         screenshot: data.screenshot,
         // `V2Document` has no `block`, so a URL retained only as a placeholder
         // would otherwise reach a /v2 caller as an empty document with nothing
         // to explain it. `warning` is part of the frozen shape and is exactly
         // where Firecrawl surfaces a per-document problem.
-        warning: data
-            .warning
-            .or_else(|| data.block.as_ref().map(|b| b.reason.clone())),
+        warning: with_question_warnings(
+            data.warning
+                .or_else(|| data.block.as_ref().map(|b| b.reason.clone())),
+            &data.warnings,
+        ),
         llm_usage: data.llm_usage,
         metadata,
     }
+}
+
+/// Append the question leg's warnings to the document `warning`: `V2Document`
+/// carries only the singular field, and Firecrawl reports this per document.
+/// Nothing else in `warnings` is surfaced, and root `/v2` never produces these.
+fn with_question_warnings(warning: Option<String>, warnings: &[String]) -> Option<String> {
+    warning
+        .into_iter()
+        .chain(
+            warnings
+                .iter()
+                .filter(|w| crw_extract::question::is_question_warning(w))
+                .cloned(),
+        )
+        .reduce(|a, b| format!("{a}; {b}"))
 }
 
 /// Firecrawl v2 crawl / batch-scrape status. Shared shape for `GET /v2/crawl/{id}`
@@ -421,6 +443,7 @@ mod tests {
             images: None,
             json: None,
             summary: None,
+            answer: None,
             llm_usage: None,
             chunks: None,
             warning: None,

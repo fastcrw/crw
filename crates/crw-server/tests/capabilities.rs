@@ -496,6 +496,7 @@ async fn llm_required_formats_are_declared() {
     // Anything credential-gated must be declared, and must be a real format.
     assert!(llm_required.iter().any(|f| f == "json"));
     assert!(llm_required.iter().any(|f| f == "summary"));
+    assert!(llm_required.iter().any(|f| f == "question"));
     for f in &llm_required {
         assert!(
             supported.contains(f),

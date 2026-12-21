@@ -235,6 +235,7 @@ Use the smallest output shape that solves the job:
 - `html` or `rawHtml` is useful when downstream systems need original structure.
 - `links` is useful when you want lightweight discovery without page bodies. It returns `data.links` as a flat `string[]` of absolute URLs (no anchor text); when you need each link's text, read it from `markdown`, where links stay inline as `[text](url)`.
 - `summary` is the LLM-prose path — needs `llmApiKey` or a server `[extraction.llm]` config. Optional `summaryPrompt` lets the caller pick language/tone without weakening the safety wrapper.
+- `question` answers one question about the page in `data.answer`; send the question in the sibling `question` string. See [Output Formats](output-formats#question-llm).
 - `json` is the extraction path and should be paired with `jsonSchema`. On the hosted API, `json` and `summary` run a managed LLM and need a paid plan (Hobby or above); the FREE plan returns an error for them, so parse `markdown` or `links` there.
 
 If you ask for multiple formats, only those formats are populated in the response.

@@ -99,7 +99,7 @@ pub(crate) fn scrape_opts_to_internal(opts: &Option<Value>) -> Result<ScrapeOpts
             let specs: Vec<FormatSpec> = serde_json::from_value(f.clone()).map_err(|e| {
                 CrwError::InvalidRequest(format!("invalid scrapeOptions.formats: {e}"))
             })?;
-            let d = decompose(&specs).map_err(CrwError::InvalidRequest)?;
+            let d = decompose(&specs, false).map_err(CrwError::InvalidRequest)?;
             out.formats = d.formats;
             out.json_schema = d.json_schema;
         }

@@ -322,6 +322,7 @@ The following table lists the gaps documented in [the capability matrix](https:/
 | **`/v1/deep-research`** | Cloud-only Firecrawl feature | Not implemented | No equivalent path — remove or redesign. |
 | **`/v1/agent` (Spark models)** | Cloud-only Firecrawl feature | Not implemented | No equivalent path. |
 | **`/firecrawl/v2/parse` file types** | PDF, DOCX, XLSX, ODT, RTF | PDF, Word (.docx, .doc), Excel (.xlsx, .xls), PowerPoint (.pptx, .ppt), OpenDocument, RTF, EPUB (pure Rust, no OCR) | If you rely on OCR for scanned files, keep Firecrawl for those calls. |
+| **`query` format** | `{"type": "query", "prompt": "...", "mode": "freeform"}` | Answered on `/firecrawl/v2` in `data.answer`; `mode: "directQuote"` returns a 400. Root `/v2` ignores it. Native form: `{"type": "question", "question": "..."}` | See [Question](output-formats#question-llm). |
 | **OCR mode on PDF** | `mode: "ocr"` supported | Accepted for wire-compat; falls back to text-layer extraction with `pdf_scanned` warning | Scanned-only PDFs won't extract text. |
 | **Fire-engine anti-bot** | Firecrawl Cloud only | Not available (same as Firecrawl self-host) | For heavy bot-protected pages, compare output quality on real targets. |
 | **Screenshot format** | Supported | Supported on an instance with a capture-capable browser tier (Chrome or Playwright); LightPanda and Camoufox cannot capture | Check `screenshot.supported` on `GET /v1/capabilities` before relying on it. |

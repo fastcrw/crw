@@ -216,8 +216,12 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                     },
                     "formats": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["markdown", "html", "plainText", "links", "images", "summary"] },
-                        "description": "Output formats (default [\"markdown\"]); summary needs a server LLM"
+                        "items": { "type": "string", "enum": ["markdown", "html", "plainText", "links", "images", "summary", "question"] },
+                        "description": "Output formats (default [\"markdown\"]); summary and question need a server LLM"
+                    },
+                    "question": {
+                        "type": "string",
+                        "description": "One question about the page (max 10000 chars); required with formats question. Answer in data.answer"
                     },
                     "onlyMainContent": {
                         "type": "boolean",
@@ -945,7 +949,14 @@ pub const DEFAULT_MAX_LENGTH: usize = 15_000;
 pub const DEFAULT_MAP_LIMIT: usize = 100;
 
 /// Large string fields on a serialized `ScrapeData` (camelCase) worth truncating.
-const SCRAPE_TEXT_FIELDS: &[&str] = &["markdown", "html", "rawHtml", "plainText", "summary"];
+const SCRAPE_TEXT_FIELDS: &[&str] = &[
+    "markdown",
+    "html",
+    "rawHtml",
+    "plainText",
+    "summary",
+    "answer",
+];
 
 /// Resolve an MCP-only bound argument. Returns:
 /// - `Some(default)` when the arg is absent,
@@ -1033,15 +1044,15 @@ fn truncate_scrape_obj(value: &mut Value, max: usize) {
 }
 
 /// [`truncate_scrape_obj`] plus `startIndex` for `crw_scrape`. The offset applies
-/// to the page-content fields only: `summary` is a short LLM answer, not a slice
-/// of the page, so it is bounded but never skipped into.
+/// to the page-content fields only: `summary` and `answer` are short LLM output,
+/// not a slice of the page, so they are bounded but never skipped into.
 fn window_scrape_obj(value: &mut Value, start: usize, max: Option<usize>, resume: bool) {
     let Some(obj) = value.as_object_mut() else {
         return;
     };
     let mut any = false;
     for field in SCRAPE_TEXT_FIELDS {
-        let page = *field != "summary";
+        let page = !matches!(*field, "summary" | "answer");
         let cut = match obj.get(*field) {
             Some(Value::String(s)) if page => window_text(s, start, max, resume),
             Some(Value::String(s)) => window_text(s, 0, max, false),
@@ -1469,7 +1480,10 @@ mod tests {
     /// Raised 4200 -> 4260 for `markdownIncludeLinks` / `markdownIncludeImages`
     /// on `crw_scrape` (about 55 est-tok, descriptions cut to a few words; the
     /// list sat at 4198 before them).
-    const TOOLS_LIST_TOKEN_CEILING: usize = 4260;
+    ///
+    /// Raised 4260 -> 4310 for the `question` format and property on
+    /// `crw_scrape` (descriptions cut to one short line each).
+    const TOOLS_LIST_TOKEN_CEILING: usize = 4310;
 
     #[test]
     fn tools_list_token_budget() {
@@ -3164,7 +3178,8 @@ mod tests {
                     json!("plainText"),
                     json!("links"),
                     json!("images"),
-                    json!("summary")
+                    json!("summary"),
+                    json!("question")
                 ],
                 "formats must include plainText in proxy_mode={proxy_mode}"
             );
@@ -3187,7 +3202,8 @@ mod tests {
                     json!("plainText"),
                     json!("links"),
                     json!("images"),
-                    json!("summary")
+                    json!("summary"),
+                    json!("question")
                 ],
                 "formats must include summary in proxy_mode={proxy_mode}"
             );
@@ -3909,6 +3925,29 @@ mod tests {
         assert_eq!(out["markdown"], json!("two"));
         assert_eq!(out["summary"], json!("s"), "summary is never skipped into");
         assert_eq!(out["truncated"], json!(true));
+    }
+
+    #[test]
+    fn scrape_start_index_never_skips_into_the_answer() {
+        let args = json!({ "maxLength": 0, "startIndex": 4 });
+        let out = apply_bounds(
+            "crw_scrape",
+            &args,
+            DEFAULT_MAX_LENGTH,
+            json!({ "markdown": "one two", "answer": "The Pro plan costs 29 USD" }),
+        );
+        assert_eq!(out["markdown"], json!("two"));
+        assert_eq!(out["answer"], json!("The Pro plan costs 29 USD"));
+    }
+
+    #[test]
+    fn crw_scrape_advertises_the_question_property() {
+        let defs = tool_definitions(false, DEFAULT_MAX_LENGTH);
+        let scrape = tool_by_name(&defs, "crw_scrape");
+        assert_eq!(
+            scrape["inputSchema"]["properties"]["question"]["type"],
+            "string"
+        );
     }
 
     #[test]

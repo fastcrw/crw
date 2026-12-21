@@ -86,6 +86,14 @@ pub(crate) fn validate_crawl_renderer(req: &CrawlRequest, state: &AppState) -> C
             crw_core::network::SCRAPE_ONLY_ERROR.into(),
         ));
     }
+    if req
+        .formats
+        .contains(&crw_core::types::OutputFormat::Question)
+    {
+        return Err(CrwError::InvalidRequest(
+            "question format is not supported on crawl; use /v1/batch/scrape".into(),
+        ));
+    }
     crw_core::types::validate_markdown_options(
         &req.formats,
         req.markdown_include_links,

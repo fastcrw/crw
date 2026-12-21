@@ -71,25 +71,36 @@ pub struct DecomposedFormats {
     /// or `{type:"screenshot", fullPage:true}`) rather than viewport-only.
     /// Copied into `ScrapeRequest.screenshot_full_page` by `to_internal`.
     pub screenshot_full_page: bool,
+    /// `ScrapeRequest.question`, from a `{"type":"question","question":...}` or
+    /// the deprecated `{"type":"query","prompt":...}` entry. Only set on the
+    /// Firecrawl surface; the root alias never answers questions.
+    pub question: Option<String>,
     /// v2-only formats crw cannot yet produce (`attributes`, `branding`,
-    /// `audio`, `query`). Surfaced as a warning.
+    /// `audio`, and `query` on the root alias). Surfaced as a warning.
     pub unsupported: Vec<String>,
 }
 
 /// Fold a v2 `formats` array into the internal shape. Returns a human-readable
 /// error (mapped to HTTP 400 by the caller) on an invalid entry.
-pub fn decompose(specs: &[FormatSpec]) -> Result<DecomposedFormats, String> {
+///
+/// `firecrawl` is true only for the `/firecrawl/v2` surface, which answers the
+/// `question` format (and its deprecated `query` alias). The root `/v2` alias is
+/// frozen: with `false`, `query` is ignored with a warning and `question` is an
+/// unknown format, exactly as before the format existed.
+pub fn decompose(specs: &[FormatSpec], firecrawl: bool) -> Result<DecomposedFormats, String> {
     let mut out = DecomposedFormats::default();
     let mut screenshot_seen = false;
 
     for spec in specs {
         match spec {
-            FormatSpec::String(s) => handle_token(s, None, &mut out, &mut screenshot_seen)?,
+            FormatSpec::String(s) => {
+                handle_token(s, None, &mut out, &mut screenshot_seen, firecrawl)?
+            }
             FormatSpec::Object(m) => {
                 let ty = m.get("type").and_then(Value::as_str).ok_or_else(|| {
                     "each `formats` object requires a string `type` field".to_string()
                 })?;
-                handle_token(ty, Some(m), &mut out, &mut screenshot_seen)?;
+                handle_token(ty, Some(m), &mut out, &mut screenshot_seen, firecrawl)?;
             }
         }
     }
@@ -116,8 +127,10 @@ fn handle_token(
     obj: Option<&Map<String, Value>>,
     out: &mut DecomposedFormats,
     screenshot_seen: &mut bool,
+    firecrawl: bool,
 ) -> Result<(), String> {
     match ty {
+        "question" | "query" if firecrawl => handle_question(ty, obj, out),
         "screenshot" | "screenshot@fullPage" => {
             if *screenshot_seen {
                 return Err("only one screenshot format allowed per request".to_string());
@@ -179,6 +192,45 @@ fn handle_token(
     }
 }
 
+/// A `question` entry, or the deprecated `query` alias (`prompt` is its text).
+/// One per request; the text is checked for emptiness and length by
+/// `validate_question` once the request is built.
+fn handle_question(
+    ty: &str,
+    obj: Option<&Map<String, Value>>,
+    out: &mut DecomposedFormats,
+) -> Result<(), String> {
+    if out.question.is_some() {
+        return Err("only one question format allowed per request".to_string());
+    }
+    let key = if ty == "query" { "prompt" } else { "question" };
+    let Some(m) = obj else {
+        return Err(format!(
+            "the {ty} format needs text: send {{\"type\":\"question\",\"question\":\"...\"}}"
+        ));
+    };
+    if ty == "query" {
+        match m.get("mode").and_then(Value::as_str) {
+            None | Some("freeform") => {}
+            Some("directQuote") => {
+                return Err(
+                    "query mode \"directQuote\" is not supported; use {\"type\":\"question\"} \
+                     or mode \"freeform\""
+                        .to_string(),
+                );
+            }
+            Some(_) => return Err("query mode must be \"freeform\"".to_string()),
+        }
+    }
+    let text = m
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the {ty} format needs a string `{key}`"))?;
+    out.question = Some(text.to_string());
+    out.formats.push(OutputFormat::Question);
+    Ok(())
+}
+
 fn parse_change_tracking(m: &Map<String, Value>) -> Result<ChangeTrackingOptions, String> {
     let modes = match m.get("modes") {
         Some(v) => serde_json::from_value::<Vec<ChangeTrackingMode>>(v.clone())
@@ -220,8 +272,47 @@ mod tests {
     }
 
     #[test]
+    fn question_objects_decompose_only_on_the_firecrawl_surface() {
+        let ask = json!([{"type": "question", "question": "How much?"}]);
+        let d = decompose(&specs(ask.clone()), true).unwrap();
+        assert_eq!(d.formats, vec![OutputFormat::Question]);
+        assert_eq!(d.question.as_deref(), Some("How much?"));
+        // Root /v2 keeps treating it as an unknown format, as before.
+        let root = decompose(&specs(ask), false).unwrap_err();
+        assert!(root.starts_with("Unknown format 'question'"), "{root}");
+
+        let q = json!([{"type": "query", "prompt": "How much?", "mode": "freeform"}]);
+        let d = decompose(&specs(q.clone()), true).unwrap();
+        assert_eq!(d.question.as_deref(), Some("How much?"));
+        // Root /v2 still lists `query` as an unsupported format and carries no
+        // question.
+        let root = decompose(&specs(q), false).unwrap();
+        assert!(root.question.is_none());
+        assert_eq!(root.formats, vec![OutputFormat::Markdown]);
+        assert_eq!(root.unsupported, vec!["query".to_string()]);
+    }
+
+    #[test]
+    fn question_entry_rules() {
+        let err = |v: serde_json::Value| decompose(&specs(v), true).unwrap_err().to_string();
+        assert!(
+            err(json!([{"type": "query", "prompt": "Q?", "mode": "directQuote"}]))
+                .contains("directQuote")
+        );
+        assert!(err(json!([{"type": "query", "prompt": "Q?", "mode": "x"}])).contains("mode"));
+        assert!(
+            err(json!([
+                {"type": "question", "question": "A?"},
+                {"type": "question", "question": "B?"}
+            ]))
+            .contains("only one question")
+        );
+        assert!(decompose(&specs(json!(["question"])), true).is_err());
+    }
+
+    #[test]
     fn bare_strings_parse() {
-        let d = decompose(&specs(json!(["markdown", "html", "links"]))).unwrap();
+        let d = decompose(&specs(json!(["markdown", "html", "links"])), false).unwrap();
         assert_eq!(
             d.formats,
             vec![
@@ -235,10 +326,13 @@ mod tests {
     #[test]
     fn object_json_lifts_schema() {
         let schema = json!({"type": "object", "properties": {"title": {"type": "string"}}});
-        let d = decompose(&specs(json!([
-            {"type": "json", "schema": schema.clone()},
-            {"type": "summary"}
-        ])))
+        let d = decompose(
+            &specs(json!([
+                {"type": "json", "schema": schema.clone()},
+                {"type": "summary"}
+            ])),
+            false,
+        )
         .unwrap();
         assert!(d.formats.contains(&OutputFormat::Json));
         assert!(d.formats.contains(&OutputFormat::Summary));
@@ -250,9 +344,12 @@ mod tests {
         // The documented `/v2/extract` replacement. The prompt reaches the LLM
         // only via `extract.prompt`, so dropping it here (as the code did) made
         // the format object silently ignore the caller's instruction.
-        let d = decompose(&specs(json!([
-            {"type": "json", "prompt": "Extract the author name"}
-        ])))
+        let d = decompose(
+            &specs(json!([
+                {"type": "json", "prompt": "Extract the author name"}
+            ])),
+            false,
+        )
         .unwrap();
         assert!(d.formats.contains(&OutputFormat::Json));
         assert_eq!(d.json_prompt.as_deref(), Some("Extract the author name"));
@@ -262,9 +359,12 @@ mod tests {
     #[test]
     fn object_json_lifts_schema_and_prompt_together() {
         let schema = json!({"type": "object"});
-        let d = decompose(&specs(json!([
-            {"type": "json", "schema": schema.clone(), "prompt": "steer it"}
-        ])))
+        let d = decompose(
+            &specs(json!([
+                {"type": "json", "schema": schema.clone(), "prompt": "steer it"}
+            ])),
+            false,
+        )
         .unwrap();
         assert_eq!(d.json_schema.as_ref(), Some(&schema));
         assert_eq!(d.json_prompt.as_deref(), Some("steer it"));
@@ -272,16 +372,19 @@ mod tests {
 
     #[test]
     fn object_json_blank_prompt_is_ignored() {
-        let d = decompose(&specs(json!([{"type": "json", "prompt": "   "}]))).unwrap();
+        let d = decompose(&specs(json!([{"type": "json", "prompt": "   "}])), false).unwrap();
         assert!(d.json_prompt.is_none());
     }
 
     #[test]
     fn mixed_string_and_object() {
-        let d = decompose(&specs(json!([
-            "markdown",
-            {"type": "json", "schema": {"type": "object"}}
-        ])))
+        let d = decompose(
+            &specs(json!([
+                "markdown",
+                {"type": "json", "schema": {"type": "object"}}
+            ])),
+            false,
+        )
         .unwrap();
         assert!(d.formats.contains(&OutputFormat::Markdown));
         assert!(d.formats.contains(&OutputFormat::Json));
@@ -289,19 +392,23 @@ mod tests {
 
     #[test]
     fn two_screenshots_rejected() {
-        let err = decompose(&specs(json!([
-            {"type": "screenshot"},
-            {"type": "screenshot", "fullPage": true}
-        ])))
+        let err = decompose(
+            &specs(json!([
+                {"type": "screenshot"},
+                {"type": "screenshot", "fullPage": true}
+            ])),
+            false,
+        )
         .unwrap_err();
         assert!(err.contains("only one screenshot"));
     }
 
     #[test]
     fn change_tracking_auto_adds_markdown() {
-        let d = decompose(&specs(
-            json!([{"type": "changeTracking", "modes": ["gitDiff"]}]),
-        ))
+        let d = decompose(
+            &specs(json!([{"type": "changeTracking", "modes": ["gitDiff"]}])),
+            false,
+        )
         .unwrap();
         assert!(d.formats.contains(&OutputFormat::Markdown));
         assert!(d.formats.contains(&OutputFormat::ChangeTracking));
@@ -310,9 +417,10 @@ mod tests {
 
     #[test]
     fn unsupported_formats_collected_not_fatal() {
-        let d = decompose(&specs(
-            json!(["markdown", {"type": "attributes"}, {"type": "audio"}]),
-        ))
+        let d = decompose(
+            &specs(json!(["markdown", {"type": "attributes"}, {"type": "audio"}])),
+            false,
+        )
         .unwrap();
         assert!(d.formats.contains(&OutputFormat::Markdown));
         assert!(d.unsupported.contains(&"attributes".to_string()));
@@ -323,14 +431,14 @@ mod tests {
     #[test]
     fn images_format_now_supported() {
         // `images` moved from the unsupported list to a real format token.
-        let d = decompose(&specs(json!([{"type": "images"}]))).unwrap();
+        let d = decompose(&specs(json!([{"type": "images"}])), false).unwrap();
         assert!(d.formats.contains(&OutputFormat::Images));
         assert!(!d.unsupported.contains(&"images".to_string()));
     }
 
     #[test]
     fn screenshot_string_parses() {
-        let d = decompose(&specs(json!(["screenshot"]))).unwrap();
+        let d = decompose(&specs(json!(["screenshot"])), false).unwrap();
         assert!(d.formats.contains(&OutputFormat::Screenshot));
         assert!(!d.screenshot_full_page);
         assert!(d.screenshot_requested);
@@ -340,14 +448,18 @@ mod tests {
 
     #[test]
     fn screenshot_full_page_string_sets_flag() {
-        let d = decompose(&specs(json!(["screenshot@fullPage"]))).unwrap();
+        let d = decompose(&specs(json!(["screenshot@fullPage"])), false).unwrap();
         assert!(d.formats.contains(&OutputFormat::Screenshot));
         assert!(d.screenshot_full_page);
     }
 
     #[test]
     fn screenshot_object_full_page_sets_flag() {
-        let d = decompose(&specs(json!([{"type": "screenshot", "fullPage": true}]))).unwrap();
+        let d = decompose(
+            &specs(json!([{"type": "screenshot", "fullPage": true}])),
+            false,
+        )
+        .unwrap();
         assert!(d.formats.contains(&OutputFormat::Screenshot));
         assert!(d.screenshot_full_page);
     }
@@ -355,10 +467,13 @@ mod tests {
     #[test]
     fn screenshot_object_ignores_quality_and_viewport() {
         // Forgiving over erroring (D6): unknown sub-keys are accepted, not 400'd.
-        let d = decompose(&specs(json!([
-            {"type": "screenshot", "fullPage": false, "quality": 80,
-             "viewport": {"width": 1280, "height": 720}}
-        ])))
+        let d = decompose(
+            &specs(json!([
+                {"type": "screenshot", "fullPage": false, "quality": 80,
+                 "viewport": {"width": 1280, "height": 720}}
+            ])),
+            false,
+        )
         .unwrap();
         assert!(d.formats.contains(&OutputFormat::Screenshot));
         assert!(!d.screenshot_full_page);
@@ -366,26 +481,26 @@ mod tests {
 
     #[test]
     fn screenshot_only_does_not_force_markdown() {
-        let d = decompose(&specs(json!(["screenshot"]))).unwrap();
+        let d = decompose(&specs(json!(["screenshot"])), false).unwrap();
         assert_eq!(d.formats, vec![OutputFormat::Screenshot]);
         assert!(!d.formats.contains(&OutputFormat::Markdown));
     }
 
     #[test]
     fn object_missing_type_errors() {
-        let err = decompose(&specs(json!([{"schema": {}}]))).unwrap_err();
+        let err = decompose(&specs(json!([{"schema": {}}])), false).unwrap_err();
         assert!(err.contains("type"));
     }
 
     #[test]
     fn unknown_format_errors_with_v1_wording() {
-        let err = decompose(&specs(json!(["bogus"]))).unwrap_err();
+        let err = decompose(&specs(json!(["bogus"])), false).unwrap_err();
         assert!(err.contains("Unknown format 'bogus'"));
     }
 
     #[test]
     fn empty_formats_default_to_markdown() {
-        let d = decompose(&[]).unwrap();
+        let d = decompose(&[], false).unwrap();
         assert_eq!(d.formats, vec![OutputFormat::Markdown]);
     }
 }

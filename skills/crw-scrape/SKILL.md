@@ -63,6 +63,7 @@ curl -X POST "$CRW_API_URL/v1/scrape" -H "Authorization: Bearer $CRW_API_KEY" \
 | Save to file | `-o FILE` | (write the response yourself) |
 | Structured JSON | `--extract '<schema>'` | `extract: {schema: {...}}` — see [crw-extract](../crw-extract/SKILL.md) |
 | AI summary | `--summary` | `formats:["summary"]` — needs a server LLM |
+| Answer one question | `--question "..."` | `formats:["question"]` plus `question:"..."`, answer in `data.answer`, needs a server LLM |
 | Use a proxy | `--proxy URL` `--stealth` | `proxy`, `proxyRotation`, `stealth` |
 
 ## Tips

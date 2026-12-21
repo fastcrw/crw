@@ -72,6 +72,10 @@ pub struct ScrapeArgs {
     #[arg(long, value_name = "TEXT", requires = "summary")]
     pub prompt: Option<String>,
 
+    /// Ask one question about the page and print the grounded answer (needs an LLM).
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["summary", "extract"])]
+    pub question: Option<String>,
+
     /// Extract structured data using a JSON Schema.
     /// Accepts inline JSON or @path/to/schema.json.
     #[arg(long, value_name = "SCHEMA")]
@@ -160,14 +164,14 @@ pub(crate) fn parsed_json(parsed: Option<&serde_json::Value>) -> String {
 }
 
 pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
-    // --summary/--extract replace the requested formats, so parse would be
-    // dropped without a word.
-    if (args.summary || args.extract.is_some())
+    // --summary/--extract/--question replace the requested formats, so parse
+    // would be dropped without a word.
+    if (args.summary || args.extract.is_some() || args.question.is_some())
         && (args.parse_rules.is_some() || matches!(args.format, Format::Parse))
     {
         eprintln!(
-            "error: --parse-rules and --format parse cannot be combined with --summary or \
-             --extract"
+            "error: --parse-rules and --format parse cannot be combined with --summary, \
+             --extract or --question"
         );
         return Err(CmdError::code_only(2));
     }
@@ -186,7 +190,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
 
     // First-run nudge for plain scrapes only. AI modes already prompt
     // interactively when there's no config, so we'd be doubling up.
-    if !args.summary && args.extract.is_none() {
+    if !args.summary && args.extract.is_none() && args.question.is_none() {
         maybe_show_first_run_hint();
     }
 
@@ -234,9 +238,10 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
 
     let want_summary = args.summary;
     let want_extract = extract_schema.is_some();
+    let want_question = args.question.is_some();
 
     // Resolve effective LlmConfig: config-first, CLI overrides per-field.
-    if want_summary || want_extract {
+    if want_summary || want_extract || want_question {
         let merged = match cli_extraction_cfg.llm.clone() {
             Some(mut cfg) => {
                 if let Some(p) = args.llm_provider.clone() {
@@ -297,13 +302,16 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
     // Request all formats we might need for the output.
     // When --summary/--extract is set, AI output formats are requested and `--format`
     // is ignored; we still include Markdown so phase 1 thinness detection works.
-    let request_formats = if want_summary || want_extract {
+    let request_formats = if want_summary || want_extract || want_question {
         let mut v = vec![OutputFormat::Markdown];
         if want_summary {
             v.push(OutputFormat::Summary);
         }
         if want_extract {
             v.push(OutputFormat::Json);
+        }
+        if want_question {
+            v.push(OutputFormat::Question);
         }
         v
     } else {
@@ -366,6 +374,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             extract_schema.clone(),
         );
         req.parse_rules = parse_rules.clone();
+        req.question = args.question.clone();
 
         let http_renderer = match cli_renderer(&http_cfg, args.proxy.as_deref(), &stealth_config) {
             Ok(r) => Arc::new(r),
@@ -399,6 +408,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
                     && args.xpath.is_none()
                     && !want_summary
                     && !want_extract
+                    && !want_question
                     && matches!(args.format, Format::Markdown | Format::Json);
                 let markdown_len = d.markdown.as_deref().map(str::len).unwrap_or(0);
                 let html_text_len = d
@@ -508,6 +518,7 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
             extract_schema,
         );
         req.parse_rules = parse_rules;
+        req.question = args.question;
 
         // Size the request deadline so the configured renderer ladder
         // (http + lightpanda + chrome + per-tier CDP overhead) can run
@@ -596,6 +607,25 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
                 }
             }
             None => print!("{summary}"),
+        }
+        return Ok(());
+    }
+    if want_question {
+        let Some(answer) = data.answer.clone() else {
+            for w in &data.warnings {
+                eprintln!("warning: {w}");
+            }
+            eprintln!("error: no answer was produced");
+            return Err(CmdError::code_only(1));
+        };
+        match args.output {
+            Some(path) => {
+                if let Err(e) = std::fs::write(&path, &answer) {
+                    eprintln!("error: failed to write to {path}: {e}");
+                    return Err(CmdError::code_only(1));
+                }
+            }
+            None => print!("{answer}"),
         }
         return Ok(());
     }
@@ -811,6 +841,7 @@ async fn run_local_file(
 
     let want_summary = args.summary;
     let want_extract = args.extract.is_some();
+    let want_question = args.question.is_some();
 
     // --extract schema (inline JSON or @path), mirroring the URL path.
     let extract_schema: Option<serde_json::Value> = match args.extract.as_deref() {
@@ -833,13 +864,16 @@ async fn run_local_file(
 
     let app_config = crw_core::config::AppConfig::load().unwrap_or_default();
 
-    let formats = if want_summary || want_extract {
+    let formats = if want_summary || want_extract || want_question {
         let mut v = vec![OutputFormat::Markdown];
         if want_summary {
             v.push(OutputFormat::Summary);
         }
         if want_extract {
             v.push(OutputFormat::Json);
+        }
+        if want_question {
+            v.push(OutputFormat::Question);
         }
         v
     } else {
@@ -864,6 +898,7 @@ async fn run_local_file(
         formats,
         json_schema: extract_schema,
         summary_prompt: args.prompt.clone(),
+        question: args.question.clone(),
         parse_rules,
         ..Default::default()
     };
@@ -885,7 +920,7 @@ async fn run_local_file(
         }
     };
 
-    if (want_summary || want_extract)
+    if (want_summary || want_extract || want_question)
         && let Err(e) =
             crw_crawl::pdf::apply_llm_formats(&mut data, &req, app_config.extraction.llm.as_ref())
                 .await
@@ -902,8 +937,15 @@ async fn run_local_file(
         eprintln!("warning: {w}");
     }
 
+    if want_question && data.answer.is_none() {
+        eprintln!("error: no answer was produced");
+        return Err(CmdError::code_only(1));
+    }
+
     let content = if want_summary {
         data.summary.unwrap_or_default()
+    } else if want_question {
+        data.answer.unwrap_or_default()
     } else if want_extract {
         data.json
             .as_ref()
@@ -982,6 +1024,7 @@ fn build_request(
     ScrapeRequest {
         network_urls: Vec::new(),
         parse_rules: None,
+        question: None,
         url,
         formats,
         only_main_content,
@@ -1080,6 +1123,26 @@ mod tests {
         assert!(args.llm_key.is_none());
         assert!(args.llm_model.is_none());
         assert!(args.llm_base_url.is_none());
+    }
+
+    #[test]
+    fn question_takes_text_and_conflicts_with_summary_and_extract() {
+        let args = parse(&["--question", "What is the price?", "https://example.com"]).unwrap();
+        assert_eq!(args.question.as_deref(), Some("What is the price?"));
+        for other in [&["--summary"][..], &["--extract", "{}"][..]] {
+            let mut argv = vec!["--question", "Q?"];
+            argv.extend_from_slice(other);
+            argv.push("https://example.com");
+            let err = match parse(&argv) {
+                Ok(_) => panic!("expected a conflict for {other:?}"),
+                Err(e) => e,
+            };
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{other:?}"
+            );
+        }
     }
 
     #[test]
@@ -1571,6 +1634,7 @@ mod tests {
             stealth: false,
             summary: false,
             prompt: None,
+            question: None,
             extract: None,
             llm_provider: None,
             llm_key: None,
@@ -1612,14 +1676,15 @@ mod tests {
             args.parse_rules = rules.map(str::to_string);
             assert_eq!(run(args).await.unwrap_err().code, 2, "{rules:?}");
         }
-        // Valid rules, but --summary/--extract would drop the parse format.
-        for extract in [false, true] {
+        // Valid rules, but --summary/--extract/--question would drop the parse format.
+        for mode in ["summary", "extract", "question"] {
             let mut args = base_scrape_args(url.clone());
             args.format = Format::Parse;
             args.parse_rules = Some(r#"{"t": "h1"}"#.into());
-            args.summary = !extract;
-            args.extract = extract.then(|| r#"{"type": "object"}"#.into());
-            assert_eq!(run(args).await.unwrap_err().code, 2, "extract {extract}");
+            args.summary = mode == "summary";
+            args.extract = (mode == "extract").then(|| r#"{"type": "object"}"#.into());
+            args.question = (mode == "question").then(|| "What is it?".into());
+            assert_eq!(run(args).await.unwrap_err().code, 2, "{mode}");
         }
         let crawl = crate::commands::crawl::CrawlArgs {
             url: url.clone(),

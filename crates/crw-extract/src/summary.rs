@@ -109,17 +109,13 @@ pub async fn summarize(
     max_content_chars: Option<usize>,
 ) -> CrwResult<LlmCallResult> {
     let nonce = untrusted::random_nonce();
-    let cap = max_content_chars
-        .unwrap_or(cfg.max_html_bytes)
-        .min(MAX_CONTENT_CHARS_CEILING);
-    let was_truncated = content.len() > cap;
-    let body = truncate_on_char_boundary(content, cap);
+    let (body, clipped_at) = clip_for_llm(content, cfg, max_content_chars);
 
     let user_msg = untrusted::wrap(body, "PAGE", &nonce, None);
 
     let system_prompt = compose_system_prompt(user_prompt);
     let mut result = llm::chat(cfg, &system_prompt, &user_msg).await?;
-    if was_truncated {
+    if let Some(cap) = clipped_at {
         let note = format!("content truncated to {cap} bytes before summarization");
         result.warning = Some(match result.warning {
             Some(prev) => format!("{prev}; {note}"),
@@ -127,6 +123,22 @@ pub async fn summarize(
         });
     }
     Ok(result)
+}
+
+/// The part of `content` an LLM leg may read, and the byte cap when it had to
+/// be cut. The cap is the caller's `max_content_chars` (or the configured
+/// `max_html_bytes`), clamped to [`MAX_CONTENT_CHARS_CEILING`]; the cut lands
+/// on a char boundary. Shared by every single-page leg (summary, question).
+pub(crate) fn clip_for_llm<'a>(
+    content: &'a str,
+    cfg: &LlmConfig,
+    max_content_chars: Option<usize>,
+) -> (&'a str, Option<usize>) {
+    let cap = max_content_chars
+        .unwrap_or(cfg.max_html_bytes)
+        .min(MAX_CONTENT_CHARS_CEILING);
+    let clipped = (content.len() > cap).then_some(cap);
+    (truncate_on_char_boundary(content, cap), clipped)
 }
 
 #[cfg(test)]

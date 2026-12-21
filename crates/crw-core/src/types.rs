@@ -38,6 +38,11 @@ pub enum OutputFormat {
     /// The page outline, `h1` to `h6` in document order. `/v1` only, like
     /// [`Self::Emails`].
     Headings,
+    /// One question about the page, answered in `ScrapeData.answer` from the
+    /// text in `ScrapeRequest.question`. `/v1` only, like [`Self::Emails`]; the
+    /// Firecrawl surface sends it as a format object that its adapter folds into
+    /// this token and the sibling field.
+    Question,
 }
 
 impl OutputFormat {
@@ -106,6 +111,7 @@ impl<'de> Deserialize<'de> for OutputFormat {
             "parse" if v1 => Ok(OutputFormat::Parse),
             "linksWithText" if v1 => Ok(OutputFormat::LinksWithText),
             "headings" if v1 => Ok(OutputFormat::Headings),
+            "question" if v1 => Ok(OutputFormat::Question),
             // The error text stays `parse_loose`'s: `/v2/search` deserializes
             // through this impl and its messages must not change.
             _ => OutputFormat::parse_loose(&s).map_err(serde::de::Error::custom),
@@ -269,6 +275,11 @@ pub struct ScrapeRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub parse_rules: Option<serde_json::Value>,
+    /// The question for the `question` format. Required with it and refused
+    /// without it; at most [`MAX_QUESTION_CHARS`] characters. Independent of
+    /// `query`, which ranks chunks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     /// Ask structured extraction (the `json` format) for per-field evidence.
     ///
     /// Each top-level **scalar** property of `json_schema` comes back with a
@@ -604,6 +615,7 @@ impl Default for ScrapeRequest {
         Self {
             network_urls: Vec::new(),
             parse_rules: None,
+            question: None,
             url: String::new(),
             formats: default_formats(),
             only_main_content: None,
@@ -675,6 +687,28 @@ pub fn validate_markdown_options(
         ));
     }
     Ok(())
+}
+
+/// Longest accepted `question`, in Unicode scalars. A cut question changes its
+/// meaning, so an over-long one is refused rather than truncated.
+pub const MAX_QUESTION_CHARS: usize = 10_000;
+
+/// The 400s for the `question` format: the format needs a non-blank question
+/// and a question needs the format. Called by the scrape template check and
+/// again by the answer leg, because the upload paths never see the template.
+pub fn validate_question(req: &ScrapeRequest) -> Result<(), crate::error::CrwError> {
+    let asked = req.formats.contains(&OutputFormat::Question);
+    let invalid = |m: &str| Err(crate::error::CrwError::InvalidRequest(m.into()));
+    match (asked, req.question.as_deref()) {
+        (false, None) => Ok(()),
+        (false, Some(_)) => invalid("question needs \"question\" in formats"),
+        (true, None) => invalid("the question format needs a 'question' string"),
+        (true, Some(q)) if q.trim().is_empty() => invalid("question must not be empty"),
+        (true, Some(q)) if q.chars().count() > MAX_QUESTION_CHARS => {
+            invalid("question must be at most 10000 characters")
+        }
+        (true, Some(_)) => Ok(()),
+    }
 }
 
 fn default_true() -> bool {
@@ -962,6 +996,10 @@ pub struct ScrapeData {
     /// LLM-generated summary; populated when `formats` includes `summary`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The answer to `ScrapeRequest.question`; populated when `formats`
+    /// includes `question` and the model produced one. Unset on failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
     /// Token usage + best-effort cost for any LLM call this request triggered
     /// (summary, structured JSON, etc).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1264,6 +1302,9 @@ impl ScrapeData {
             OutputFormat::RawHtml => filled(self.raw_html.as_deref()),
             OutputFormat::PlainText => filled(self.plain_text.as_deref()),
             OutputFormat::Summary => filled(self.summary.as_deref()),
+            // A failed leg leaves `answer` unset, so a question-only request that
+            // got nothing is the no-content failure, like a failed summary.
+            OutputFormat::Question => filled(self.answer.as_deref()),
             OutputFormat::Screenshot => filled(self.screenshot.as_deref()),
             // Like `links`: zero matches on a healthy page is a complete answer.
             OutputFormat::Network => self.network.is_some(),
@@ -1317,6 +1358,7 @@ impl ScrapeData {
         self.json = None;
         self.basis = None;
         self.summary = None;
+        self.answer = None;
         self.chunks = None;
         self.network = None;
     }
@@ -1342,6 +1384,7 @@ impl ScrapeData {
             || self.headings.is_some()
             || self.json.is_some()
             || self.summary.is_some()
+            || self.answer.is_some()
             || self.chunks.is_some()
     }
 }
@@ -1676,6 +1719,7 @@ mod tests {
             }]),
             json: Some(serde_json::json!({"junk": true})),
             summary: Some("a summary of junk".into()),
+            answer: None,
             llm_usage: None,
             chunks: None,
             warning: Some("blocked".into()),
@@ -2244,6 +2288,7 @@ mod tests {
             }]),
             json: Some(serde_json::json!({"junk": true})),
             summary: Some("a summary of junk".into()),
+            answer: None,
             llm_usage: None,
             chunks: None,
             warning: Some("blocked".into()),
@@ -2662,6 +2707,7 @@ mod tests {
             basis_warnings: Vec::new(),
             llm_input_hash: None,
             summary: None,
+            answer: None,
             llm_usage: None,
             chunks: None,
             warning: None,

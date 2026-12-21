@@ -1396,6 +1396,13 @@ fn validate_request(req: &SearchRequest, max_limit: u32) -> Result<(), CrwError>
                         .into(),
                 ));
             }
+            if *f == OutputFormat::Question {
+                return Err(CrwError::InvalidRequest(
+                    "scrapeOptions.formats does not support question on /v1/search; use \
+                     /v1/scrape. Allowed: markdown, html, rawHtml, links."
+                        .into(),
+                ));
+            }
         }
         if let Some(t) = opts.timeout
             && (t == 0 || t > SEARCH_ENRICH_DEADLINE_MAX_MS)
@@ -1665,6 +1672,7 @@ async fn enrich_with_scrape(
                 cache_scope: None,
                 network_urls: Vec::new(),
                 parse_rules: None,
+                question: None,
                 web_bot_auth: false,
                 // Search has no markdown presentation step.
                 markdown_include_links: None,

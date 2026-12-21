@@ -705,6 +705,34 @@ async fn mcp_crw_crawl_renderer_unavailable_returns_tool_error() {
 }
 
 #[tokio::test]
+async fn mcp_crw_crawl_refuses_the_question_format() {
+    let server = test_app();
+    let resp = server
+        .post("/mcp")
+        .content_type("application/json")
+        .json(&mcp_request(
+            "tools/call",
+            json!(101),
+            json!({
+                "name": "crw_crawl",
+                "arguments": {
+                    "url": "https://example.com",
+                    "formats": ["question"]
+                }
+            }),
+        ))
+        .await;
+    resp.assert_status_ok();
+    let json: serde_json::Value = resp.json();
+    assert_eq!(json["result"]["isError"], true);
+    let text = json["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("question format is not supported on crawl"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn mcp_missing_method_field() {
     let server = test_app();
     let body = json!({

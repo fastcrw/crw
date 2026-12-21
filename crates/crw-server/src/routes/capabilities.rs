@@ -255,10 +255,12 @@ const BASE_FORMATS: &[&str] = &[
     "parse",
     "linksWithText",
     "headings",
+    // `/v1` only; one model call.
+    "question",
 ];
 
 /// Formats that additionally need an LLM (server key or per-request BYOK key).
-const LLM_REQUIRED_FORMATS: &[&str] = &["json", "summary"];
+const LLM_REQUIRED_FORMATS: &[&str] = &["json", "summary", "question"];
 
 /// Change-tracking modes. `gitDiff` is deterministic; `json` calls an LLM.
 const CHANGE_TRACKING_MODES: &[&str] = &["gitDiff", "json"];

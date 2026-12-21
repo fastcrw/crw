@@ -200,6 +200,7 @@ fn scrape_data_skip_serializing_none() {
         images: None,
         json: None,
         summary: None,
+        answer: None,
         llm_usage: None,
         chunks: None,
         warning: None,
@@ -372,6 +373,7 @@ fn scrape_data_serializes_debug_extraction_as_camel_case() {
         images: None,
         json: None,
         summary: None,
+        answer: None,
         llm_usage: None,
         chunks: None,
         warning: None,
@@ -521,4 +523,87 @@ fn parsers_accepts_string_and_object_forms() {
     // Omitted → None (auto-parse default).
     let req3: ScrapeRequest = serde_json::from_str(r#"{"url":"https://x.com"}"#).unwrap();
     assert!(req3.parsers.is_none());
+}
+
+// ── question format ─────────────────────────────────────────────────────────
+
+fn question_req(formats: serde_json::Value, question: Option<&str>) -> ScrapeRequest {
+    let mut body = json!({"url": "https://x.com", "formats": formats});
+    if let Some(q) = question {
+        body["question"] = json!(q);
+    }
+    serde_json::from_value(body).unwrap()
+}
+
+#[test]
+fn question_token_parses_on_v1_only() {
+    let f: OutputFormat = serde_json::from_str("\"question\"").unwrap();
+    assert_eq!(f, OutputFormat::Question);
+    assert_eq!(serde_json::to_string(&f).unwrap(), "\"question\"");
+    // The v2 token set (parse_loose) keeps main's exact message.
+    let err = OutputFormat::parse_loose("question").unwrap_err();
+    assert!(err.starts_with("Unknown format 'question'. Valid formats: markdown, html"));
+    assert!(!err.contains("question,"));
+    let v2: Result<OutputFormat, _> =
+        with_v2_formats(|| serde_json::from_str::<OutputFormat>("\"question\""));
+    assert!(v2.is_err());
+}
+
+#[test]
+fn unset_answer_is_not_serialized() {
+    let v = serde_json::to_value(ScrapeData::default()).unwrap();
+    assert!(v.get("answer").is_none());
+    let d = ScrapeData {
+        answer: Some("42".into()),
+        ..Default::default()
+    };
+    assert_eq!(serde_json::to_value(d).unwrap()["answer"], "42");
+}
+
+#[test]
+fn question_counts_as_delivered_only_when_filled() {
+    let q = [OutputFormat::Question];
+    let mut d = ScrapeData::default();
+    assert!(d.has_no_content(&q));
+    d.answer = Some("  ".into());
+    assert!(d.has_no_content(&q));
+    d.answer = Some("42".into());
+    assert!(!d.has_no_content(&q));
+    assert!(d.has_body());
+    d.clear_body();
+    assert!(d.answer.is_none());
+}
+
+#[test]
+fn validate_question_rules() {
+    let ok = |r: &ScrapeRequest| validate_question(r).is_ok();
+    assert!(ok(&question_req(json!(["markdown"]), None)));
+    assert!(ok(&question_req(json!(["question"]), Some("Price?"))));
+    // The format without text, text without the format, blank text.
+    assert!(!ok(&question_req(json!(["question"]), None)));
+    assert!(!ok(&question_req(json!(["markdown"]), Some("Price?"))));
+    assert!(!ok(&question_req(json!(["question"]), Some(" \n\t"))));
+    // 10,000 scalars pass (chars, not bytes), 10,001 do not.
+    assert!(ok(&question_req(
+        json!(["question"]),
+        Some(&"漢".repeat(10_000))
+    )));
+    let over = question_req(json!(["question"]), Some(&"漢".repeat(10_001)));
+    assert!(matches!(
+        validate_question(&over),
+        Err(crw_core::error::CrwError::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn question_field_round_trips_and_is_omitted_when_unset() {
+    let r = question_req(json!(["question"]), Some("Price?"));
+    assert_eq!(serde_json::to_value(&r).unwrap()["question"], "Price?");
+    let plain = question_req(json!(["markdown"]), None);
+    assert!(
+        serde_json::to_value(&plain)
+            .unwrap()
+            .get("question")
+            .is_none()
+    );
 }

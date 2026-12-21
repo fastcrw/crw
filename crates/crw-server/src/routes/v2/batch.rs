@@ -16,7 +16,7 @@ use crw_core::error::CrwError;
 use super::adapters::{DEFAULT_PAGE_LIMIT, V2CrawlStatus, build_crawl_status};
 use super::crawl::{PageQuery, base_url};
 use super::error::V2Error;
-use super::scrape::{V2ScrapeRequest, firecrawl_web_bot_auth, to_internal};
+use super::scrape::{V2ScrapeRequest, firecrawl_web_bot_auth, is_firecrawl_surface, to_internal};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -96,7 +96,12 @@ pub async fn start_batch(
         &template_v2,
         matched.as_ref().map_or("", MatchedPath::as_str),
     )?;
-    let (mut template, _decomposed, _tier) = to_internal(template_v2)?;
+    let (mut template, _decomposed, _tier) = to_internal(
+        template_v2,
+        matched
+            .as_ref()
+            .is_some_and(|m| is_firecrawl_surface(m.as_str())),
+    )?;
     template.url = String::new();
     template.web_bot_auth = web_bot_auth;
     // Same upfront rejections as /v1/batch/scrape: a fault in the caller's

@@ -61,6 +61,7 @@ fn sample_scrape_data() -> ScrapeData {
         }]),
         json: None,
         summary: Some("s".into()),
+        answer: None,
         llm_usage: Some(LlmUsage {
             input_tokens: 10,
             output_tokens: 5,

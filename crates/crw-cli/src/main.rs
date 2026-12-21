@@ -106,6 +106,10 @@ struct Cli {
     #[arg(long, value_name = "TEXT", requires = "summary")]
     prompt: Option<String>,
 
+    /// Ask one question about the page and print the grounded answer (needs an LLM)
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["summary", "extract"])]
+    question: Option<String>,
+
     /// Extract structured data using a JSON Schema (inline JSON or @path/to/schema.json)
     #[arg(long, value_name = "SCHEMA")]
     extract: Option<String>,
@@ -281,6 +285,7 @@ async fn main() {
                     stealth: cli.stealth,
                     summary: cli.summary,
                     prompt: cli.prompt,
+                    question: cli.question,
                     extract: cli.extract,
                     llm_provider: cli.llm_provider,
                     llm_key: cli.llm_key,
