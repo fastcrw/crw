@@ -208,7 +208,9 @@ mod tests {
     #[tokio::test]
     async fn clips_at_the_cap_with_a_warning() {
         let (server, url) = mock_llm("42").await;
-        let page = "a".repeat(500);
+        // `z` never occurs in the hex nonce or the fence text, so every one
+        // counted below came from the page.
+        let page = "z".repeat(500);
         let out = answer_question(&page, "Q?", &cfg(&url, 100), None)
             .await
             .unwrap();
@@ -219,7 +221,7 @@ mod tests {
             "{w}"
         );
         let sent = sent_user_message(&server).await;
-        assert!(sent.matches('a').count() <= 100 + 5, "sent {}", sent.len());
+        assert_eq!(sent.matches('z').count(), 100, "sent {}", sent.len());
     }
 
     #[tokio::test]
