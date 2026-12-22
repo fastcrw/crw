@@ -1163,7 +1163,8 @@ async fn resolve_ws_url_with_cache(
             discover = discover.header("Host", host);
         }
         let resp = discover
-            .timeout(Duration::from_secs(5))
+            // As patient as the connect: a busy Chrome is as slow to answer here.
+            .timeout(WS_CONNECT_TIMEOUT)
             .send()
             .await
             .map_err(|e| {
@@ -3334,24 +3335,7 @@ impl CdpRenderer {
             };
         let proxy_ctx: Option<String> = match ctx_proxy {
             Some(proxy_server) => {
-                let v = conn
-                    .send_recv(
-                        "Target.createBrowserContext",
-                        crate::cdp_conn::browser_ctx_params(proxy_server.as_deref()),
-                        None,
-                        Duration::from_secs(2),
-                    )
-                    .await?;
-                let ctx = v
-                    .get("browserContextId")
-                    .and_then(|x| x.as_str())
-                    .ok_or_else(|| {
-                        CrwError::RendererError(
-                            "createBrowserContext: missing browserContextId".into(),
-                        )
-                    })?
-                    .to_string();
-                Some(ctx)
+                Some(crate::cdp_conn::create_browser_context(&conn, proxy_server.as_deref()).await?)
             }
             None => None,
         };
