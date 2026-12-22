@@ -49,22 +49,7 @@ pub trait ChromeConnOps: Send + Sync + 'static {
 #[async_trait]
 impl ChromeConnOps for CdpConnection {
     async fn create_browser_context(&self) -> CrwResult<String> {
-        let v = self
-            .send_recv(
-                "Target.createBrowserContext",
-                crate::cdp_conn::browser_ctx_params(None),
-                None,
-                Duration::from_secs(2),
-            )
-            .await?;
-        v.get("browserContextId")
-            .and_then(|x| x.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| {
-                CrwError::RendererError(
-                    "Target.createBrowserContext: missing browserContextId".into(),
-                )
-            })
+        crate::cdp_conn::create_browser_context(self, None).await
     }
 
     async fn dispose_browser_context(&self, ctx_id: &str) -> CrwResult<()> {

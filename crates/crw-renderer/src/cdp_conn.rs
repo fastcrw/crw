@@ -442,8 +442,36 @@ fn dispatch(
     }
 }
 
-/// Params for `Target.createBrowserContext`, shared by both callers (the pool
-/// and the legacy per-request proxy path).
+/// How long Chrome gets to answer `Target.createBrowserContext`. It can leave
+/// CDP unanswered for a few seconds while it tears down a heavy page, and a
+/// render with most of its budget left must not fail for that. Every
+/// caller has its own bound on top: a render its tier timeout, a pool recycle
+/// its shorter retry timeouts.
+const CREATE_CTX_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Create a browser context and return its id. Shared by the pool and the
+/// per-request context path.
+pub(crate) async fn create_browser_context(
+    conn: &CdpConnection,
+    proxy_server: Option<&str>,
+) -> CrwResult<String> {
+    let v = conn
+        .send_recv(
+            "Target.createBrowserContext",
+            browser_ctx_params(proxy_server),
+            None,
+            CREATE_CTX_TIMEOUT,
+        )
+        .await?;
+    v.get("browserContextId")
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            CrwError::RendererError("Target.createBrowserContext: missing browserContextId".into())
+        })
+}
+
+/// Params for `Target.createBrowserContext`.
 ///
 /// `disposeOnDetach` is the load-bearing bit: targets created via
 /// `Target.createTarget` are owned by the *browser*, not the CDP client, so
@@ -458,7 +486,7 @@ fn dispatch(
 /// Measured against prod Chrome 150 (2026-07-25): without the flag a dropped
 /// socket left the renderer resident indefinitely; with it the renderer was
 /// gone within seconds.
-pub(crate) fn browser_ctx_params(proxy_server: Option<&str>) -> serde_json::Value {
+fn browser_ctx_params(proxy_server: Option<&str>) -> serde_json::Value {
     let mut v = serde_json::json!({ "disposeOnDetach": true });
     if let Some(p) = proxy_server {
         // No proxyBypassList: Chrome bypasses loopback by default, which is
@@ -473,7 +501,7 @@ mod tests {
     use super::*;
     use tokio::sync::oneshot;
 
-    /// Guards the leak fix: both createBrowserContext callers must ask Chrome
+    /// Guards the leak fix: every created context must ask Chrome
     /// to dispose the context on disconnect, with or without a proxy. Dropping
     /// this flag silently reintroduces the orphaned-renderer leak, which only
     /// shows up hours later as leaked chrome processes on the host.
@@ -486,6 +514,35 @@ mod tests {
         let proxied = browser_ctx_params(Some("http://gw.example:823"));
         assert_eq!(proxied["disposeOnDetach"], true);
         assert_eq!(proxied["proxyServer"], "http://gw.example:823");
+    }
+
+    /// Prod, 2026-12-21: a busy Chrome answered after more than 2 s and scrapes
+    /// with 25 s of budget left failed with "Timeout after 2000ms".
+    #[tokio::test]
+    async fn create_browser_context_waits_out_a_briefly_deaf_browser() {
+        use futures::{SinkExt, StreamExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                let Ok(text) = msg.to_text() else { continue };
+                let Ok(req) = serde_json::from_str::<serde_json::Value>(text) else {
+                    continue;
+                };
+                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                let reply = serde_json::json!({
+                    "id": req["id"], "result": { "browserContextId": "ctx-late" }
+                });
+                let _ = ws.send(reply.to_string().into()).await;
+            }
+        });
+        let conn = CdpConnection::connect(&url, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let ctx = create_browser_context(&conn, None).await.unwrap();
+        assert_eq!(ctx, "ctx-late");
     }
 
     fn parse(json: &str) -> RawCdpMessage {
