@@ -619,7 +619,8 @@ pub struct SearchConfig {
     #[serde(default)]
     pub answer_list_format: bool,
     /// URL of a plain-text known-phishing host list (one host per line), fetched
-    /// at boot and hourly. Results on a listed host are dropped from search.
+    /// at boot and hourly, or of a `.manifest.txt` naming its part files.
+    /// Results on a listed host are dropped from search.
     /// An empty string disables the list (air-gapped self-hosts); the flag
     /// heuristics need no data and always run.
     #[serde(default = "default_safety_blocklist_url")]
@@ -675,7 +676,7 @@ impl Default for SearchConfig {
 }
 
 fn default_safety_blocklist_url() -> String {
-    "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE.txt"
+    "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt"
         .to_string()
 }
 fn default_query_expand_variants() -> usize {
@@ -4880,7 +4881,7 @@ search_backend_url = "http://from-file:8080"
         assert!(!s.answer_list_format);
         assert!(
             s.safety_blocklist_url
-                .contains("phishing-domains-ACTIVE.txt")
+                .ends_with("phishing-domains-ACTIVE.manifest.txt")
         );
     }
 

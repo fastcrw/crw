@@ -267,8 +267,10 @@ research_engines = ["arxiv", "crossref", "google scholar", "semantic scholar"]
 github_engines = ["github"]
 # Known-phishing host list (one host per line), fetched at boot and hourly.
 # Search results on a listed host are dropped. Empty string disables it.
+# A URL ending in `.manifest.txt` names the list's part files, one per line,
+# next to the manifest; any other URL is the list itself.
 # CRW_SEARCH__SAFETY_BLOCKLIST_URL overrides.
-# safety_blocklist_url = "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE.txt"
+# safety_blocklist_url = "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt"
 
 # ── /v1/map URL filter ──────────────────────────────────────────────────
 # Strips tracking params and drops transactional action URLs from /map

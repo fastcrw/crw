@@ -291,44 +291,121 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// The upstream list is about 11 MB; this bounds a misbehaving server.
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
 
+/// A URL ending in this names an index of list parts, one file name per line,
+/// next to the index. Upstream splits its list this way.
+const MANIFEST_SUFFIX: &str = ".manifest.txt";
+/// The upstream list has two parts; this bounds a misbehaving manifest.
+const MAX_PARTS: usize = 32;
+
 enum Fetched {
     NotModified,
-    Fresh(Blocklist, Option<String>),
+    /// The list, and one `ETag` per file it came from.
+    Fresh(Blocklist, Vec<Option<String>>),
 }
 
-async fn fetch_list(
+async fn get(
     http: &reqwest::Client,
     url: &str,
     etag: Option<&str>,
-) -> Result<Fetched, String> {
+) -> Result<reqwest::Response, String> {
     let mut req = http.get(url).timeout(LOAD_TIMEOUT);
     if let Some(tag) = etag {
         req = req.header(reqwest::header::IF_NONE_MATCH, tag);
     }
     let resp = req.send().await.map_err(crw_core::error::reqwest_message)?;
-    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
-        return Ok(Fetched::NotModified);
-    }
-    if !resp.status().is_success() {
+    let unchanged = etag.is_some() && resp.status() == reqwest::StatusCode::NOT_MODIFIED;
+    if !resp.status().is_success() && !unchanged {
         return Err(format!("status {}", resp.status()));
     }
-    let new_etag = resp
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let (buf, truncated) = crw_core::body::read_capped(resp.bytes_stream(), MAX_LIST_BYTES)
+    Ok(resp)
+}
+
+async fn read(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    let (buf, truncated) = crw_core::body::read_capped(resp.bytes_stream(), max)
         .await
         .map_err(|e: reqwest::Error| crw_core::error::reqwest_message(e))?;
     if truncated {
         return Err("list too large".into());
     }
+    Ok(buf)
+}
+
+/// The files that make up the list at `url`: itself, or the parts its manifest
+/// names. Parts are plain file names, so a manifest cannot point elsewhere.
+async fn list_files(http: &reqwest::Client, url: &str) -> Result<Vec<String>, String> {
+    let Some((dir, _)) = url
+        .rsplit_once('/')
+        .filter(|_| url.ends_with(MANIFEST_SUFFIX))
+    else {
+        return Ok(vec![url.to_string()]);
+    };
+    let manifest = read(get(http, url, None).await?, 64 * 1024).await?;
+    let mut files = Vec::new();
+    for name in String::from_utf8_lossy(&manifest).lines().map(str::trim) {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        if name.is_empty() {
+            continue;
+        }
+        if !name.chars().all(plain) || !name.ends_with(".txt") {
+            return Err("manifest is not a list of file names".into());
+        }
+        // Upstream's manifest names its first part twice.
+        let file = format!("{dir}/{name}");
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    if files.is_empty() || files.len() > MAX_PARTS {
+        return Err(format!("manifest names {} parts", files.len()));
+    }
+    Ok(files)
+}
+
+/// Whether every file still answers 304 to its `ETag`.
+async fn all_unchanged(
+    http: &reqwest::Client,
+    files: &[String],
+    etags: &[Option<String>],
+) -> Result<bool, String> {
+    for (file, etag) in files.iter().zip(etags) {
+        let Some(tag) = etag else { return Ok(false) };
+        if get(http, file, Some(tag)).await?.status() != reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Fetch the whole list, or learn that no part of it changed since `etags`.
+/// One failed part fails the fetch: half a list must not replace a full one.
+async fn fetch_list(
+    http: &reqwest::Client,
+    url: &str,
+    etags: &[Option<String>],
+) -> Result<Fetched, String> {
+    let files = list_files(http, url).await?;
+    if files.len() == etags.len() && all_unchanged(http, &files, etags).await? {
+        return Ok(Fetched::NotModified);
+    }
+    let mut text = Vec::new();
+    let mut new_etags = Vec::with_capacity(files.len());
+    for file in &files {
+        let resp = get(http, file, None).await?;
+        new_etags.push(
+            resp.headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string),
+        );
+        text.extend(read(resp, MAX_LIST_BYTES.saturating_sub(text.len())).await?);
+        text.push(b'\n');
+    }
     // About 400k lines: parse off the async workers.
     let list =
-        tokio::task::spawn_blocking(move || Blocklist::parse(&String::from_utf8_lossy(&buf)))
+        tokio::task::spawn_blocking(move || Blocklist::parse(&String::from_utf8_lossy(&text)))
             .await
             .map_err(|e| format!("parse task failed: {e}"))?;
-    Ok(Fetched::Fresh(list, new_etag))
+    Ok(Fetched::Fresh(list, new_etags))
 }
 
 /// Refreshes in a row a shrunken list may be rejected before it is taken as the
@@ -344,8 +421,9 @@ fn accept_fresh(current: usize, fresh: usize, rejects_in_a_row: u32) -> bool {
 }
 
 /// Fetch the list now and then hourly (with `If-None-Match`, so an unchanged
-/// hour is a 304). A failure keeps the last good list and logs a warning: the
-/// screen fails open. Call from the server entry points only.
+/// hour costs a 304 per file, plus the manifest if there is one). A failure
+/// keeps the last good list and logs a warning: the screen fails open. Call
+/// from the server entry points only.
 pub fn spawn_blocklist_refresh(handle: SharedBlocklist, url: String) {
     tokio::spawn(async move {
         let http = match reqwest::Client::builder()
@@ -358,15 +436,15 @@ pub fn spawn_blocklist_refresh(handle: SharedBlocklist, url: String) {
                 return;
             }
         };
-        let mut etag: Option<String> = None;
+        let mut etags: Vec<Option<String>> = Vec::new();
         let mut retry = RETRY_UNLOADED;
         let mut rejects = 0u32;
         loop {
-            match fetch_list(&http, &url, etag.as_deref()).await {
+            match fetch_list(&http, &url, &etags).await {
                 Ok(Fetched::NotModified) => {
                     tracing::debug!("safety blocklist: unchanged");
                 }
-                Ok(Fetched::Fresh(list, new_etag)) => {
+                Ok(Fetched::Fresh(list, new_etags)) => {
                     let have = current(&handle).len();
                     if accept_fresh(have, list.len(), rejects) {
                         rejects = 0;
@@ -378,7 +456,7 @@ pub fn spawn_blocklist_refresh(handle: SharedBlocklist, url: String) {
                         };
                         // The guard is gone; the old list is freed outside the lock.
                         drop(old);
-                        etag = new_etag;
+                        etags = new_etags;
                     } else {
                         rejects += 1;
                         tracing::warn!(
@@ -691,5 +769,93 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    // --- Loader ---
+    async fn serve(server: &wiremock::MockServer, path: &str, body: &str, etag: &str) {
+        use wiremock::matchers::{header, method, path as at};
+        use wiremock::{Mock, ResponseTemplate};
+        Mock::given(method("GET"))
+            .and(at(path))
+            .and(header("if-none-match", etag))
+            .respond_with(ResponseTemplate::new(304))
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(at(path))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", etag)
+                    .set_body_string(body),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_manifest_url_loads_every_part_and_a_change_in_one_reloads_all() {
+        let http = reqwest::Client::new();
+        let server = wiremock::MockServer::start().await;
+        let url = format!("{}/d/l.manifest.txt", server.uri());
+        let manifest = "l1.txt\nl1.txt\nl2.txt\n";
+        serve(&server, "/d/l.manifest.txt", manifest, "m").await;
+        serve(&server, "/d/l1.txt", "one.com", "a").await;
+        serve(&server, "/d/l2.txt", "two.com\n", "b").await;
+
+        let Ok(Fetched::Fresh(l, etags)) = fetch_list(&http, &url, &[]).await else {
+            panic!("first load");
+        };
+        assert_eq!(l.len(), 2);
+        assert!(blocked(&l, "https://one.com") && blocked(&l, "https://two.com"));
+        assert_eq!(etags, [Some("a".into()), Some("b".into())]);
+        assert!(matches!(
+            fetch_list(&http, &url, &etags).await,
+            Ok(Fetched::NotModified)
+        ));
+
+        // Only the second part changes; the first must still be in the list.
+        server.reset().await;
+        serve(&server, "/d/l.manifest.txt", manifest, "m").await;
+        serve(&server, "/d/l1.txt", "one.com", "a").await;
+        serve(&server, "/d/l2.txt", "three.com\n", "c").await;
+        let Ok(Fetched::Fresh(l, _)) = fetch_list(&http, &url, &etags).await else {
+            panic!("reload");
+        };
+        assert!(blocked(&l, "https://one.com") && blocked(&l, "https://three.com"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_part_or_a_manifest_that_points_elsewhere_fails_the_load() {
+        let http = reqwest::Client::new();
+        for manifest in [
+            "l1.txt\nmissing.txt\n",
+            "l1.txt\n../l1.txt\n",
+            "http://127.0.0.1/l1.txt\n",
+            "<html>\n",
+            "",
+        ] {
+            let server = wiremock::MockServer::start().await;
+            serve(&server, "/d/l.manifest.txt", manifest, "m").await;
+            serve(&server, "/d/l1.txt", "one.com\n", "a").await;
+            let url = format!("{}/d/l.manifest.txt", server.uri());
+            assert!(fetch_list(&http, &url, &[]).await.is_err(), "{manifest}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plain_list_url_still_loads_as_one_file() {
+        let http = reqwest::Client::new();
+        let server = wiremock::MockServer::start().await;
+        serve(&server, "/hosts.txt", "one.com\n", "a").await;
+        let url = format!("{}/hosts.txt", server.uri());
+        let Ok(Fetched::Fresh(l, etags)) = fetch_list(&http, &url, &[]).await else {
+            panic!("load");
+        };
+        assert_eq!(l.len(), 1);
+        assert!(matches!(
+            fetch_list(&http, &url, &etags).await,
+            Ok(Fetched::NotModified)
+        ));
     }
 }
