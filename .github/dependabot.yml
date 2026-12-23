@@ -16,6 +16,11 @@ updates:
       # scraper 0.25 (latest) pins ego-tree 0.10; NodeId comes from scraper's
       # ElementRef, so a direct ego-tree 0.11 bump is a type mismatch.
       - dependency-name: "ego-tree"
+      # `parse_rules` implements these two crates' traits on scraper's own types,
+      # so both must stay on the versions scraper links (selectors 0.41 and
+      # cssparser 0.38 for scraper 0.29). They move in the scraper bump PR.
+      - dependency-name: "selectors"
+      - dependency-name: "cssparser"
       # Pinned in Cargo.toml: 1.25.2 drops word recall up to 3.8 points on 3 of 29 benchmark PDFs.
       - dependency-name: "pdf-inspector"
       # htmd 0.7 changes the tree and handler API markdown.rs builds on and
