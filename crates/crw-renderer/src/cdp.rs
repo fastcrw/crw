@@ -4537,13 +4537,18 @@ impl CdpRenderer {
                             && net_tracker.adopted_frame.get() == nav_frame.as_ref(),
                         "nav budget hit; attempting partial snapshot",
                     );
-                    // Not on LightPanda: 1.0.4 aborts the paused transfers on
-                    // `Page.stopLoading` but keeps them findable by request id, so
-                    // the interception pump's next `Fetch.continueRequest` or the
-                    // leftover `Fetch.failRequest` below hits an assertion
-                    // (`Transfer.unpark`, state `.delivering`) that aborts the whole
-                    // browser and every render on it. Seen 7x in prod on 2026-11-15.
-                    // Its snapshot does not need the stop; the target is closed next.
+                    // Note on LightPanda. On 1.0.4 this stop crashed the whole
+                    // browser: `Page.stopLoading` aborts a paused transfer but
+                    // leaves it findable by request id, so the interception pump's
+                    // next `Fetch.continueRequest` or the leftover
+                    // `Fetch.failRequest` below resumed a transfer in `.delivering`
+                    // and tripped `Transfer.unpark`, taking every render on it with
+                    // it. Seen 7x in prod on 2026-11-15. Upstream fixed it in 1.0.5
+                    // - a resume on an aborted-but-findable pause is now a no-op
+                    // (reproduced on both binaries 2026-12-23) - but the stop buys
+                    // nothing here either: LightPanda's snapshot does not need it,
+                    // the target is closed next, and a busy single-threaded page
+                    // does not answer it at all.
                     let stops = self.name != "lightpanda";
                     // The long read only on the Chrome family and only when the
                     // read is the result. LightPanda is single-threaded: a page
@@ -8206,7 +8211,7 @@ mod discovery_host_tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// LightPanda 1.0.4 answers only when `Host` is an IP literal, the
+    /// LightPanda answers only when `Host` is an IP literal, the
     /// advertised name, or `localhost:<port>`. This stand-in refuses the
     /// WebSocket probe outright (forcing discovery) and serves `/json/version`
     /// only to that exact `localhost:<port>` Host.
