@@ -2,6 +2,23 @@
 
 All notable changes to CRW are documented here.
 
+## [0.61.0](https://github.com/fastcrw/crw/compare/v0.60.1...v0.61.0) (2026-12-23)
+
+
+### Features
+
+* **extract:** CSS rule parse format and linksWithText ([f8c17e0](https://github.com/fastcrw/crw/commit/f8c17e08f399c1de67de9ecd373107cff67377c5))
+* **scrape:** add dismissCookies to reject cookie banners ([d5ecc16](https://github.com/fastcrw/crw/commit/d5ecc16e54fc6386ba3dce2c155d7e8724064c92))
+* **scrape:** add the question format ([94e6cfa](https://github.com/fastcrw/crw/commit/94e6cfa64f03d95d0dde40ac9cda990e02ff65a7))
+* **scrape:** markdown link/image switches and headings format ([a65dcf4](https://github.com/fastcrw/crw/commit/a65dcf4da423958149ac8e212dfcc026a6812070))
+
+
+### Bug Fixes
+
+* **extract:** parse PDFs that pass the size cap only for their pictures ([01ad4f9](https://github.com/fastcrw/crw/commit/01ad4f9d6e4f76935c9a6d32d76bfc6e2a3d9d5a))
+* **renderer:** wait out a Chrome that briefly ignores CDP ([2095c6d](https://github.com/fastcrw/crw/commit/2095c6d1ac8e579d86c895d261a4b43b203cc674))
+* **search:** load the phishing list from its new split files ([7d0a392](https://github.com/fastcrw/crw/commit/7d0a3926925cbec74ad30f1b2fafb012d583afde))
+
 ## [0.60.1](https://github.com/fastcrw/crw/compare/v0.60.0...v0.60.1) (2026-12-20)
 
 
