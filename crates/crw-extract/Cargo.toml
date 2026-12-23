@@ -31,7 +31,7 @@ scraper = { workspace = true }
 # Selector allowlist for `parse_rules`; the same 0.38 scraper links.
 cssparser = "0.38"
 # `parse_rules` matching with one cache per loop; the same 0.41 scraper links.
-selectors = "0.41"
+selectors = "0.44"
 htmd = { workspace = true }
 pulldown-cmark = { workspace = true }
 markup5ever_rcdom = { workspace = true }
