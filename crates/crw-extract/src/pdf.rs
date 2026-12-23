@@ -17,6 +17,8 @@
 //! When the `pdf` cargo feature is disabled the whole pipeline compiles to a
 //! stub returning [`PdfError::Disabled`], so call sites build unconditionally.
 
+#[cfg(feature = "pdf")]
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -215,9 +217,11 @@ pub fn convert(
     // inflate beyond the cap before pdf-inspector allocates the full payload.
     // Runs in bounded memory (a fixed read buffer), so a 5 MB → 5 GB bomb is
     // refused having allocated only kilobytes. `0` disables the guard.
-    if max_decompressed_bytes > 0 {
-        check_decompression_bomb(bytes, max_decompressed_bytes)?;
-    }
+    let checked = match max_decompressed_bytes {
+        0 => Cow::Borrowed(bytes),
+        cap => check_decompression_bomb(bytes, cap)?,
+    };
+    let bytes = checked.as_ref();
 
     // Map upstream errors → our stable surface.
     fn map_err(e: UpstreamError) -> PdfError {
@@ -353,59 +357,117 @@ fn convert_office(bytes: &[u8], want_plaintext: bool) -> Result<PdfExtract, PdfE
     })
 }
 
-/// Decompression-bomb guard. Structure-parses the PDF (cheap — does not eagerly
-/// inflate page content) and bounded-inflates each FlateDecode stream, aborting
-/// the moment the running decompressed total would exceed `cap`. Peak memory is
-/// the 16 KiB read buffer, so a malicious file never gets to allocate its
-/// multi-GB payload. Non-Flate streams are skipped (bounded by file size).
+/// Decompression-bomb guard: returns the bytes to parse, or refuses the file.
 ///
-/// Conservative: if the structure can't be parsed or a stream isn't valid zlib,
-/// we don't treat that as a bomb — the main parser will surface the real error.
+/// A photo-heavy manual holds hundreds of MB of raw pixels that text extraction
+/// has no use for. So a file over the cap gets a second chance with the data of
+/// its pictures zeroed in a copy, and that copy is checked like any other file.
+/// The parser therefore only ever sees bytes that passed [`inflates_within`]: a
+/// `/Subtype /Image` tag on a stream that a page or a font also names buys
+/// nothing.
+///
+/// Conservative: if the structure can't be parsed we don't treat that as a bomb;
+/// the main parser will surface the proper corrupt/encrypted error.
 #[cfg(feature = "pdf")]
-fn check_decompression_bomb(bytes: &[u8], cap: usize) -> Result<(), PdfError> {
+fn check_decompression_bomb(bytes: &[u8], cap: usize) -> Result<Cow<'_, [u8]>, PdfError> {
+    use lopdf::Document;
+
+    let Ok(doc) = Document::load_mem(bytes) else {
+        return Ok(Cow::Borrowed(bytes));
+    };
+    if inflates_within(&doc, cap) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let blanked = without_pictures(&doc, bytes);
+    drop(doc);
+    match Document::load_mem(&blanked) {
+        Ok(doc) if inflates_within(&doc, cap) => Ok(Cow::Owned(blanked)),
+        _ => Err(PdfError::TooLarge),
+    }
+}
+
+/// Bounded-inflates each FlateDecode stream, stopping the moment the running
+/// total would exceed `cap`. Peak memory is the 16 KiB read buffer, so a
+/// malicious file never gets to allocate its multi-GB payload. Non-Flate streams
+/// are skipped (bounded by file size), and so is what is not valid zlib.
+#[cfg(feature = "pdf")]
+fn inflates_within(doc: &lopdf::Document, cap: usize) -> bool {
     use std::io::Read;
 
-    use lopdf::{Document, Object};
-
-    // If structure parse fails, skip the guard (not a bomb signal); the main
-    // `process_pdf_mem` will produce the proper corrupt/encrypted error.
-    let Ok(doc) = Document::load_mem(bytes) else {
-        return Ok(());
-    };
-
     let mut budget = cap;
-    for obj in doc.objects.values() {
-        let Object::Stream(stream) = obj else {
-            continue;
-        };
-        let is_flate = match stream.dict.get(b"Filter") {
-            Ok(Object::Name(n)) => n.as_slice() == b"FlateDecode",
-            Ok(Object::Array(arr)) => arr
-                .iter()
-                .any(|f| matches!(f, Object::Name(n) if n.as_slice() == b"FlateDecode")),
-            _ => false,
-        };
-        if !is_flate {
+    let mut buf = [0u8; 16 * 1024];
+    for stream in doc.objects.values().filter_map(|o| o.as_stream().ok()) {
+        if !is_flate(stream) {
             continue;
         }
-
         let mut dec = flate2::read::ZlibDecoder::new(stream.content.as_slice());
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            match dec.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if n > budget {
-                        return Err(PdfError::TooLarge);
-                    }
-                    budget -= n;
-                }
-                // Not zlib / truncated — let the main parser decide; not a bomb.
-                Err(_) => break,
+        while let Ok(n @ 1..) = dec.read(&mut buf) {
+            if n > budget {
+                return false;
             }
+            budget -= n;
         }
     }
-    Ok(())
+    true
+}
+
+#[cfg(feature = "pdf")]
+fn is_flate(stream: &lopdf::Stream) -> bool {
+    use lopdf::Object;
+
+    match stream.dict.get(b"Filter") {
+        Ok(Object::Name(n)) => n.as_slice() == b"FlateDecode",
+        Ok(Object::Array(arr)) => arr
+            .iter()
+            .any(|f| matches!(f, Object::Name(n) if n.as_slice() == b"FlateDecode")),
+        _ => false,
+    }
+}
+
+/// A copy of the file with the data of its Flate pictures zeroed in place, so no
+/// offset moves. Data that is not where the cross-reference table says (an
+/// encrypted file, say) is left alone.
+#[cfg(feature = "pdf")]
+fn without_pictures(doc: &lopdf::Document, bytes: &[u8]) -> Vec<u8> {
+    use lopdf::xref::XrefEntry;
+
+    let mut out = bytes.to_vec();
+    for (id, object) in &doc.objects {
+        let Ok(stream) = object.as_stream() else {
+            continue;
+        };
+        let subtype = stream.dict.get(b"Subtype").and_then(|o| o.as_name());
+        if !matches!(subtype, Ok(b"Image")) || !is_flate(stream) {
+            continue;
+        }
+        let Some(XrefEntry::Normal { offset, .. }) = doc.reference_table.get(id.0) else {
+            continue;
+        };
+        let data = stream.content.as_slice();
+        let range = stream_data_start(bytes, *offset as usize)
+            .and_then(|start| Some(start..start.checked_add(data.len())?))
+            .filter(|r| bytes.get(r.clone()) == Some(data));
+        if let Some(range) = range {
+            out[range].fill(0);
+        }
+    }
+    out
+}
+
+/// Where the data of the stream object at `offset` starts: after the first
+/// `stream` keyword and its line end. A dictionary is far shorter than the
+/// 64 KiB searched.
+#[cfg(feature = "pdf")]
+fn stream_data_start(bytes: &[u8], offset: usize) -> Option<usize> {
+    let object = bytes.get(offset..)?;
+    let window = &object[..object.len().min(64 * 1024)];
+    let after = window.windows(6).position(|w| w == b"stream")? + 6;
+    let line_end = match object.get(after..)? {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n', ..] => 1,
+        _ => return None,
+    };
+    Some(offset + after + line_end)
 }
 
 /// Stub used when the `pdf` feature is disabled — keeps call sites compiling.
@@ -484,60 +546,64 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn decompression_bomb_rejected_before_alloc() {
-        // Build a tiny PDF whose single content stream inflates to ~64 MB of
-        // zeros from a few KB compressed. With a 1 MB cap it must be refused
-        // with TooLarge (and the guard never allocates the 64 MB).
+    /// `len` zero bytes as a FlateDecode stream object, a few KB on the wire.
+    fn flate_zeros(dict: &str, len: usize) -> Vec<u8> {
         use std::io::Write;
-        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-        let chunk = vec![0u8; 1024 * 1024];
-        for _ in 0..64 {
-            enc.write_all(&chunk).unwrap();
-        }
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&vec![0u8; len]).unwrap();
         let comp = enc.finish().unwrap();
+        let mut s = format!(
+            "<< {dict} /Length {} /Filter /FlateDecode >>\nstream\n",
+            comp.len()
+        )
+        .into_bytes();
+        s.extend_from_slice(&comp);
+        s.extend_from_slice(b"\nendstream");
+        s
+    }
 
-        let mut pdf = Vec::new();
-        pdf.extend_from_slice(b"%PDF-1.5\n");
-        let mut offs = Vec::new();
-        let objs: Vec<Vec<u8>> = vec![
+    /// A one-page PDF: `page` goes into the page dictionary, `objs` are the
+    /// objects from number 4 on.
+    fn one_page_pdf(page: &str, objs: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut all = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
-            {
-                let mut s = format!(
-                    "<< /Length {} /Filter /FlateDecode >>\nstream\n",
-                    comp.len()
-                )
-                .into_bytes();
-                s.extend_from_slice(&comp);
-                s.extend_from_slice(b"\nendstream");
-                s
-            },
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {page} >>").into_bytes(),
         ];
-        for (i, body) in objs.iter().enumerate() {
+        all.extend(objs);
+
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, body) in all.iter().enumerate() {
             offs.push(pdf.len());
             pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
             pdf.extend_from_slice(body);
             pdf.extend_from_slice(b"\nendobj\n");
         }
         let xref = pdf.len();
-        pdf.extend_from_slice(
-            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
-        );
+        let size = all.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
         for o in &offs {
             pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
         }
         pdf.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-                objs.len() + 1,
-                xref
-            )
-            .as_bytes(),
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
         );
+        pdf
+    }
 
-        let res = convert(&pdf, false, None, 1024 * 1024);
+    const MB: usize = 1024 * 1024;
+    const IMAGE: &str = "/Type /XObject /Subtype /Image /Width 8192 /Height 8192";
+
+    #[test]
+    fn decompression_bomb_rejected_before_alloc() {
+        // A content stream that inflates to 64 MB of zeros from a few hundred
+        // KB. With a 1 MB cap it must be refused with TooLarge (and the guard
+        // never allocates the 64 MB).
+        let pdf = one_page_pdf("/Contents 4 0 R", vec![flate_zeros("", 64 * MB)]);
+
+        let res = convert(&pdf, false, None, MB);
         assert!(
             matches!(res, Err(PdfError::TooLarge)),
             "bomb should be rejected with TooLarge, got {res:?}"
@@ -546,5 +612,133 @@ mod tests {
         // With the guard disabled (cap 0) the same file parses without the guard.
         let res2 = convert(&pdf, false, None, 0);
         assert!(res2.is_ok() || matches!(res2, Err(PdfError::Corrupt(_))));
+    }
+
+    /// A page that draws picture 4, with its text in stream 5.
+    fn picture_page(text_stream: Vec<u8>, picture_mb: usize) -> Vec<u8> {
+        one_page_pdf(
+            "/Contents 5 0 R /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 6 0 R >> >>",
+            vec![
+                flate_zeros(IMAGE, picture_mb * MB),
+                text_stream,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            ],
+        )
+    }
+
+    fn text_stream() -> Vec<u8> {
+        // Enough lines that the page does not count as a scan.
+        let lines = "(Fit the rotor head and tighten both screws evenly.) Tj T* ".repeat(20);
+        let ops = format!("q 100 0 0 100 0 0 cm /Im0 Do Q BT /F1 12 Tf 14 TL 72 700 Td {lines} ET");
+        format!("<< /Length {} >>\nstream\n{ops}\nendstream", ops.len()).into_bytes()
+    }
+
+    #[test]
+    fn a_file_over_the_cap_only_for_its_pictures_still_gives_its_text() {
+        let pdf = picture_page(text_stream(), 2);
+        let guarded = convert(&pdf, false, None, MB).unwrap().markdown;
+        assert!(guarded.contains("Fit the rotor head"), "{guarded}");
+        assert_eq!(guarded, convert(&pdf, false, None, 0).unwrap().markdown);
+
+        // Pictures that fit leave the file as it came.
+        let checked = check_decompression_bomb(&pdf, 3 * MB).unwrap();
+        assert!(matches!(checked, Cow::Borrowed(b) if b == pdf));
+    }
+
+    #[test]
+    fn a_bomb_beside_a_picture_is_still_refused() {
+        let pdf = picture_page(flate_zeros("", 2 * MB), 2);
+        assert_eq!(check_decompression_bomb(&pdf, MB), Err(PdfError::TooLarge));
+    }
+
+    /// The tag is only a claim: whatever else names the stream, its data is
+    /// gone from the bytes the parser gets, and nothing else moved.
+    #[test]
+    fn a_bomb_tagged_as_a_picture_is_gone_from_the_parsed_bytes() {
+        for (page, five) in [
+            ("/Contents 4 0 R", "null"),
+            ("/Contents 5 0 R", "[4 0 R]"),
+            (
+                "/Resources << /Font << /XObject 5 0 R >> >>",
+                "<< /Type /Font /Subtype /Type0 /ToUnicode 4 0 R >>",
+            ),
+        ] {
+            let bomb = flate_zeros(IMAGE, 2 * MB);
+            let pdf = one_page_pdf(page, vec![bomb.clone(), five.as_bytes().to_vec()]);
+            let checked = check_decompression_bomb(&pdf, MB).unwrap();
+
+            let data = bomb.len() - "\nendstream".len();
+            let head = bomb.windows(7).position(|w| w == b"stream\n").unwrap() + 7;
+            let at = pdf.windows(bomb.len()).position(|w| w == bomb).unwrap();
+            assert!(checked[at + head..at + data].iter().all(|b| *b == 0));
+            assert_eq!(checked[..at + head], pdf[..at + head]);
+            assert_eq!(checked[at + data..], pdf[at + data..]);
+        }
+    }
+
+    /// Zeroing can change what the file is. Here the catalog sits in an object
+    /// stream tagged as a picture; once that is gone the loader rebuilds the file
+    /// by scanning it and finds a bomb the cross-reference table never named.
+    #[test]
+    fn a_bomb_that_only_loads_without_the_pictures_is_refused() {
+        use std::io::Write;
+        let catalog = b"1 0 << /Type /Catalog /Pages 2 0 R >>";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(catalog).unwrap();
+        let comp = enc.finish().unwrap();
+        let mut objstm = format!(
+            "<< /Type /ObjStm /Subtype /Image /N 1 /First 4 /Filter /FlateDecode /Length {} >>\nstream\n",
+            comp.len()
+        )
+        .into_bytes();
+        objstm.extend_from_slice(&comp);
+        objstm.extend_from_slice(b"\nendstream");
+
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        let mut put = |id: u32, body: &[u8]| {
+            let at = pdf.len() as u32;
+            pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+            at
+        };
+        put(1, b"<< /Type /Catalog /Pages 2 0 R /Extra 7 0 R >>");
+        put(7, &flate_zeros("", 2 * MB));
+        let pages = put(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        let page = put(
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << /XObject << /I 5 0 R >> >> >>",
+        );
+        let stm = put(4, &objstm);
+        let picture = put(5, &flate_zeros(IMAGE, 2 * MB));
+        let xref = pdf.len() as u32;
+        let rows = [
+            (0, 0),
+            (2, 4), // object 1 is entry 0 of object stream 4
+            (1, pages),
+            (1, page),
+            (1, stm),
+            (1, picture),
+            (1, xref),
+        ];
+        pdf.extend_from_slice(
+            b"6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 1] /Root 1 0 R /Length 42 >>\nstream\n",
+        );
+        for (kind, at) in rows {
+            pdf.push(kind);
+            pdf.extend_from_slice(&u32::to_be_bytes(at));
+            pdf.push(0);
+        }
+        pdf.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+
+        // As it came, only the picture and the object stream are in sight.
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        assert!(!doc.objects.contains_key(&(7, 0)));
+        let blanked = without_pictures(&doc, &pdf);
+        let rebuilt = lopdf::Document::load_mem(&blanked).unwrap();
+        assert!(rebuilt.objects.contains_key(&(7, 0)));
+        assert_eq!(check_decompression_bomb(&pdf, MB), Err(PdfError::TooLarge));
     }
 }

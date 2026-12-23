@@ -321,7 +321,8 @@ parse_timeout_ms = 30000
 # streams may inflate to. Checked in bounded memory BEFORE parsing, so a small
 # file that explodes to many GB is rejected (pdf_too_large) having allocated
 # only kilobytes — the primary OOM-crash guard. Default 100 MiB (huge for text;
-# raise only for image-heavy PDFs). 0 disables.
+# a file over it only because of its pictures is parsed without them).
+# 0 disables.
 max_decompressed_bytes = 104857600
 # Run each PDF parse in an ISOLATED child process (Unix only). The child gets a
 # hard OS memory ceiling + CPU limit, inherits no secrets, and is killed on

@@ -229,9 +229,9 @@ pub struct DocumentConfig {
     /// FlateDecode streams may inflate to. Checked in bounded memory BEFORE the
     /// parser runs, so a small file that explodes to many GB is rejected with
     /// `pdf_too_large` having allocated only kilobytes. This is the primary
-    /// guard against OOM-crashing the host. `0` disables it. Default 100 MiB —
+    /// guard against OOM-crashing the host. A file over it only because of its
+    /// pictures is parsed without their data. `0` disables it. Default 100 MiB:
     /// huge for text extraction (millions of words) yet tiny next to host RAM.
-    /// Raise only if you must parse image-heavy PDFs.
     pub max_decompressed_bytes: usize,
     /// Run each PDF parse in an isolated child PROCESS (Unix only) instead of
     /// in-process. The child gets a hard OS memory ceiling (`RLIMIT_AS`) and CPU
