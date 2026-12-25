@@ -2693,7 +2693,11 @@ pub(crate) fn classify_block(
         "cf-browser-verification",
         "__cf_chl_managed_tk__",
     ];
-    if CF_STRONG_MARKERS.iter().any(|m| html.contains(m)) {
+    //
+    // Except when the page is real and only embeds a challenged fragment.
+    if CF_STRONG_MARKERS.iter().any(|m| html.contains(m))
+        && !crw_renderer::detector::is_real_page_embedding_challenge(html)
+    {
         return Some(BlockOutcome {
             vendor: "cloudflare".to_string(),
             reason: "cloudflare challenge interstitial".to_string(),
@@ -3521,6 +3525,30 @@ mod tests {
         )
         .expect("Turnstile 200 interstitial must be flagged");
         assert_eq!(b.vendor, "cloudflare");
+    }
+
+    #[test]
+    fn classify_block_no_block_on_real_page_embedding_a_challenged_fragment() {
+        // apnews.com: the page loads, but its trending bar is fetched from a
+        // challenged path and the challenge markup is inserted into the page.
+        let body = "<p>Stocks rose on Friday as investors weighed new data.</p>".repeat(100);
+        let html = format!(
+            r#"<html><head><title>Markets close higher | Example News</title></head><body><div class="trending"><script>window._cf_chl_opt = {{cType: 'managed'}};</script></div><article>{body}</article></body></html>"#
+        );
+        let md = "Stocks rose on Friday as investors weighed new data.\n".repeat(100);
+        assert!(
+            classify_block(
+                200,
+                Some("text/html"),
+                &html,
+                Some(&md),
+                false,
+                THRESH,
+                "https://example.com/",
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
