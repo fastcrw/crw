@@ -1348,6 +1348,57 @@ fn ua_override_params(user_agent: &str, accept_language: Option<&str>) -> serde_
     params
 }
 
+/// Client-hint metadata matching a Chrome `user_agent`, or `None` for any other
+/// client: Firefox and Safari send no `Sec-CH-UA`, and Chromium forks list
+/// brands of their own.
+///
+/// `Network.setUserAgentOverride` without `userAgentMetadata` makes Chrome drop
+/// its client hints, so the request claims Chrome and carries none of the
+/// headers Chrome sends, even when the UA is the browser's own string.
+fn chrome_ua_metadata(user_agent: &str) -> Option<serde_json::Value> {
+    if !is_browser_ua(user_agent)
+        || ["Edg", "OPR/", "HeadlessChrome/"]
+            .iter()
+            .any(|t| user_agent.contains(t))
+    {
+        return None;
+    }
+    let version = user_agent.split("Chrome/").nth(1)?.split(' ').next()?;
+    let major = version
+        .split('.')
+        .next()
+        .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()))?;
+    // (platform, platformVersion, architecture)
+    let (platform, platform_version, architecture) = if user_agent.contains("Android") {
+        ("Android", "10.0.0", "")
+    } else if user_agent.contains("Windows NT") {
+        ("Windows", "10.0.0", "x86")
+    } else if user_agent.contains("Macintosh") {
+        ("macOS", "10.15.7", "x86")
+    } else if user_agent.contains("Linux") {
+        ("Linux", "", "x86")
+    } else {
+        return None;
+    };
+    let brands = |chrome: &str, other: &str| {
+        serde_json::json!([
+            { "brand": "Google Chrome", "version": chrome },
+            { "brand": "Chromium", "version": chrome },
+            { "brand": "Not_A Brand", "version": other },
+        ])
+    };
+    Some(serde_json::json!({
+        "brands": brands(major, "24"),
+        "fullVersionList": brands(version, "24.0.0.0"),
+        "platform": platform,
+        "platformVersion": platform_version,
+        "architecture": architecture,
+        "bitness": if architecture.is_empty() { "" } else { "64" },
+        "model": "",
+        "mobile": user_agent.contains("Mobile"),
+    }))
+}
+
 async fn connect_chrome_with_retry_inner(
     name: &str,
     configured_ws_url: &str,
@@ -4122,9 +4173,16 @@ impl CdpRenderer {
         // the header stays in step with the script and the locale override.
         let accept_language = lang_locale.map(|l| l.cdp_accept_language());
         if !effective_ua.is_empty() || accept_language.is_some() {
+            let mut params = ua_override_params(effective_ua, accept_language.as_deref());
+            // lightpanda has no client hints and keeps its own identity.
+            if self.name != "lightpanda"
+                && let Some(metadata) = chrome_ua_metadata(effective_ua)
+            {
+                params["userAgentMetadata"] = metadata;
+            }
             conn.send_recv(
                 "Network.setUserAgentOverride",
-                ua_override_params(effective_ua, accept_language.as_deref()),
+                params,
                 Some(&session_id),
                 self.page_timeout,
             )
@@ -5608,9 +5666,9 @@ mod tests {
         BLOCK_LABEL_RESUME_FAILED, BLOCK_LABEL_WORKER_RESUMED, CdpRenderer, ChildAction, CrwError,
         SKELETON_PROBE_JS, SKELETON_SELECTOR, STEALTH_DEFAULT_LANGUAGES, STEALTH_JS,
         SkeletonSample, SkeletonWait, build_auth_response, child_enable_failure_action,
-        geo_accept_language, is_content_stable, is_method_not_found, is_proxy_tunnel_error,
-        language_locale, outbound_block_label, screenshot_clip, spa_poll_expression,
-        split_caller_headers, ua_override_params,
+        chrome_ua_metadata, geo_accept_language, is_content_stable, is_method_not_found,
+        is_proxy_tunnel_error, language_locale, outbound_block_label, screenshot_clip,
+        spa_poll_expression, split_caller_headers, ua_override_params,
     };
     use std::collections::HashMap;
     use std::time::Duration;
@@ -6237,7 +6295,7 @@ mod tests {
             while let Some(Ok(Message::Text(text))) = ws.next().await {
                 let req: serde_json::Value = serde_json::from_str(&text).unwrap();
                 if req["method"] == "Network.setUserAgentOverride" {
-                    let _ = tx.send(req["params"]["userAgent"].clone());
+                    let _ = tx.send(req["params"].clone());
                     std::future::pending::<()>().await;
                 }
                 let reply = serde_json::json!({
@@ -6262,7 +6320,7 @@ mod tests {
                 panic!("render ended before the UA override: {:?}", res.err())
             }
         };
-        assert_eq!(seen.as_ref().and_then(|v| v.as_str()), Some(ua));
+        assert_eq!(seen, Some(serde_json::json!({ "userAgent": ua })));
     }
 
     /// Drives one render against a fake browser that loads the page but never
@@ -6357,6 +6415,41 @@ mod tests {
             1,
             "STEALTH_JS must contain exactly one {STEALTH_DEFAULT_LANGUAGES} literal"
         );
+    }
+
+    #[test]
+    fn chrome_ua_metadata_agrees_with_the_ua() {
+        for (os, platform, mobile) in [
+            ("X11; Linux x86_64", "Linux", false),
+            ("Windows NT 10.0; Win64; x64", "Windows", false),
+            ("Macintosh; Intel Mac OS X 10_15_7", "macOS", false),
+            ("Linux; Android 10; K", "Android", true),
+        ] {
+            let suffix = if mobile { "Mobile Safari" } else { "Safari" };
+            let ua = format!(
+                "Mozilla/5.0 ({os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.1.2 {suffix}/537.36"
+            );
+            let m = chrome_ua_metadata(&ua).unwrap();
+            assert_eq!(m["platform"], platform);
+            assert_eq!(m["mobile"], mobile);
+            assert_eq!(m["brands"][0]["version"], "156");
+            assert_eq!(m["fullVersionList"][0]["version"], "156.0.1.2");
+        }
+    }
+
+    #[test]
+    fn chrome_ua_metadata_is_absent_for_other_clients() {
+        for ua in [
+            "",
+            "CRW/0.0.1",
+            "Lightpanda/1.0",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0",
+            "Mozilla/5.0 (X11; Linux x86_64) Chrome/ Safari/537.36",
+        ] {
+            assert!(chrome_ua_metadata(ua).is_none(), "{ua}");
+        }
     }
 
     #[test]
