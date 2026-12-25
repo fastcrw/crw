@@ -611,7 +611,7 @@ pub fn looks_like_cloudflare_challenge(html: &str) -> bool {
         "__cf_chl_managed_tk__",
     ];
     if STRONG.iter().any(|m| strong_src.contains(m)) {
-        return true;
+        return !is_real_page_embedding_challenge(html);
     }
 
     // Weak markers can appear on legitimate Cloudflare-fronted pages, so they
@@ -634,6 +634,42 @@ pub fn looks_like_cloudflare_challenge(html: &str) -> bool {
     ];
     let weak_hits = weak.iter().filter(|m| lower.contains(*m)).count();
     weak_hits >= 2
+}
+
+/// Non-whitespace body text a page must carry before a challenge script inside
+/// it is read as an embedded fragment. An interstitial shows a few hundred
+/// characters however large its HTML is (measured: 258 on a 45 KB page).
+const EMBEDDED_CHALLENGE_MIN_TEXT: usize = 2_000;
+
+/// True for a real page that only *contains* a Cloudflare challenge.
+///
+/// A site can fetch a fragment (a header strip, a widget) from a path that is
+/// itself challenged and insert the response as-is. The document then carries
+/// `_cf_chl_opt` and the orchestrator script in the middle of a page that
+/// loaded fine: a 1.2 MB apnews.com article held the full challenge markup
+/// twice, inside its trending bar.
+///
+/// Requires both a title of the page's own and real body text. Interstitial
+/// titles are localized, so the title cannot decide alone; the text can be
+/// padded, so neither can it.
+pub fn is_real_page_embedding_challenge(html: &str) -> bool {
+    // The whole page, unlike the marker scan: inline scripts in a news page's
+    // head alone can take 368 KB, which leaves a capped scan almost no body.
+    // Only pages that hold a strong marker get here, so the cost is rare.
+    let lower = html.to_lowercase();
+    // The document's own title: the first one, and only from the head, so an
+    // inline SVG's `<title>` does not count.
+    let head = &lower[..lower.find("<body").unwrap_or(0)];
+    let title = head
+        .find("<title")
+        .and_then(|i| head[i..].find('>').map(|j| &head[i + j + 1..]))
+        .and_then(|t| t.split("</title").next())
+        .map_or("", str::trim);
+    if title.is_empty() || title.contains("just a moment") || title.contains("attention required") {
+        return false;
+    }
+    // `true`: a render cut off before `</body>` still counts by the text it has.
+    extract_body_text_len(&lower, true) >= EMBEDDED_CHALLENGE_MIN_TEXT
 }
 
 /// Returns true when the `cf-mitigated` response header indicates the
@@ -874,6 +910,55 @@ mod tests {
         assert!(
             html.len() > 80_000,
             "fixture must exceed the weak-marker cap"
+        );
+        assert!(looks_like_cloudflare_challenge(&html));
+    }
+
+    /// The markup Cloudflare returns for a challenged fragment request, as it
+    /// sits in the page after the site inserted it.
+    const EMBEDDED_CHALLENGE: &str = r#"<div class="trending"><div class="main-wrapper" role="main"><noscript><span id="challenge-error-text">Enable JavaScript and cookies to continue</span></noscript></div><script>(function(){window._cf_chl_opt = {cType: 'managed'};var a = document.createElement('script');a.src = '/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=abc';}());</script></div>"#;
+
+    #[test]
+    fn cf_challenge_fragment_inside_a_real_page_is_not_a_challenge() {
+        let html = format!(
+            "<html><head><title>Markets close higher | Example News</title></head><body>{EMBEDDED_CHALLENGE}<article>{}</article></body></html>",
+            "<p>Stocks rose on Friday as investors weighed new data.</p>".repeat(100)
+        );
+        assert!(!looks_like_cloudflare_challenge(&html));
+    }
+
+    #[test]
+    fn cf_challenge_fragment_is_embedded_when_the_text_sits_past_a_huge_head() {
+        let html = format!(
+            "<html><head><title>Markets close higher | Example News</title><script>{}</script></head><body>{EMBEDDED_CHALLENGE}<script>{}</script><article>{}</article></body></html>",
+            "x".repeat(368 * 1024),
+            "y".repeat(200 * 1024),
+            "<p>Stocks rose on Friday as investors weighed new data.</p>".repeat(100)
+        );
+        assert!(!looks_like_cloudflare_challenge(&html));
+    }
+
+    #[test]
+    fn cf_challenge_with_little_text_is_flagged_under_any_title() {
+        // Interstitial titles are localized, and a site can set its own.
+        for title in [
+            "Just a moment...",
+            "Nur einen Moment\u{2026}",
+            "example.com",
+        ] {
+            let html = format!(
+                "<html><head><title>{title}</title></head><body><h2>Performing security verification</h2>{EMBEDDED_CHALLENGE}</body></html>"
+            );
+            assert!(looks_like_cloudflare_challenge(&html), "{title}");
+        }
+    }
+
+    #[test]
+    fn cf_challenge_in_a_page_without_its_own_title_is_flagged() {
+        // An SVG title in the body is not the document's.
+        let html = format!(
+            "<html><head></head><body><svg><title>Logo</title></svg>{EMBEDDED_CHALLENGE}{}</body></html>",
+            "<p>Verifying that you are human, please stand by.</p>".repeat(100)
         );
         assert!(looks_like_cloudflare_challenge(&html));
     }
