@@ -570,7 +570,7 @@ curl -X POST https://api.fastcrw.com/v1/scrape \
   -d '{
     "url": "https://hn.algolia.com/?q=rust",
     "formats": ["markdown", "network"],
-    "networkUrls": ["https://*.algolia.net/*"]
+    "networkUrls": ["https://*.algolia.net/*", "https://*.algolianet.com/*"]
   }'
 ```
 
@@ -581,6 +581,7 @@ curl -X POST https://api.fastcrw.com/v1/scrape \
 - Requests made by the page itself are captured; requests from a cross-origin iframe or a worker are not. CORS preflight requests are not captured either.
 - At most 20 responses, 1 MB each and 5 MB in total per page. When a matched response is not returned (a limit, a cancelled load), `warnings` says so, so a missing body never looks like "nothing matched".
 - `network` with zero matches returns `"network": []`.
+- A site can load the same data from more than one host. The example lists both because the page switches to the second host when the first is slow. A response from a host you did not list is not a match, so no warning is added.
 - The capture needs a Chrome tier, like `screenshot`: `renderJs: false` or a non-Chrome `renderer` is a 400. A network request is never answered from the page cache.
 - Images, media, fonts and known tracker hosts may not be fetched by the browser at all, so they may not be captured.
 - `/v1/scrape` only. Crawl, batch scrape and search return a 400 for it.

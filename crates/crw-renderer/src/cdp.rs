@@ -206,6 +206,10 @@ const NET_CAPTURE_MAX_TOTAL_BYTES: usize = 2_000_000;
 const NET_CAPTURE_MIN_BODY_SIZE: usize = 512;
 /// Per-getResponseBody command timeout.
 const NET_CAPTURE_GETBODY_TIMEOUT: Duration = Duration::from_millis(800);
+/// The same for a response the caller asked for by URL. Chrome answers late
+/// while the page is busy rendering that very response, and giving up at 800 ms
+/// lost it. The render's deadline and the drain after it are the real bounds.
+const NET_MATCH_GETBODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Hard ceiling (CSS px) on full-page screenshot height. `captureBeyondViewport`
 /// makes Chrome rasterize the ENTIRE scroll height into one bitmap; a very tall
@@ -2346,7 +2350,7 @@ fn read_matched_body<'a>(
                 "Network.getResponseBody",
                 serde_json::json!({ "requestId": request_id }),
                 Some(session_id),
-                NET_CAPTURE_GETBODY_TIMEOUT,
+                NET_MATCH_GETBODY_TIMEOUT,
             )
             .await;
         (pending, res)
@@ -6062,6 +6066,8 @@ mod tests {
                 let req: serde_json::Value = serde_json::from_str(&text).unwrap();
                 let result = match req["params"]["requestId"].as_str() {
                     Some("r1") => {
+                        // A busy page: slower than the fallback capture waits.
+                        tokio::time::sleep(Duration::from_millis(1000)).await;
                         serde_json::json!({ "body": "{\"a\":1}", "base64Encoded": false })
                     }
                     Some("r2") => serde_json::json!({ "body": "AAEC", "base64Encoded": true }),
