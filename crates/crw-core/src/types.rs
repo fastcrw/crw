@@ -1731,6 +1731,1199 @@ pub fn is_html_like_content_type(content_type: Option<&str>) -> bool {
     }
 }
 
+/// Status of an async crawl job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrawlStatus {
+    #[serde(rename = "scraping")]
+    InProgress,
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "failed")]
+    Failed,
+    /// Job was cancelled via DELETE. Terminal: pollers must stop and TTL
+    /// cleanup must evict — keep every `matches!(.., Completed | Failed)`
+    /// terminal-state check in sync when touching this enum.
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+/// GET /v1/crawl/:id response body.
+/// Field names match Firecrawl API: status, total, completed, data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrawlState {
+    #[serde(skip_serializing)]
+    pub id: Uuid,
+    pub success: bool,
+    pub status: CrawlStatus,
+    pub total: u32,
+    pub completed: u32,
+    /// How many of `completed` came back a block or an origin error page rather
+    /// than the requested page. Counted here because a caller billing per page
+    /// reads this envelope, not the paginated `data` array — and a walled page
+    /// must not be charged. Additive: `#[serde(default)]` keeps an older client
+    /// and an older engine interoperable in both directions.
+    #[serde(default)]
+    pub blocked: u32,
+    pub data: Vec<ScrapeData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// POST /v1/crawl start response.
+/// Matches Firecrawl format: { success: true, id: "..." }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrawlStartResponse {
+    pub success: bool,
+    pub id: String,
+}
+
+/// POST /v1/map request body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapRequest {
+    pub url: String,
+    pub max_depth: Option<u32>,
+    #[serde(default = "default_true")]
+    pub use_sitemap: bool,
+    /// When true (default), fall back to a short-budget BFS crawl after the
+    /// sitemap phase to fill gaps. Set to false for sitemap-only mode — faster
+    /// for sites with rich sitemaps, but may miss pages a sitemap omits.
+    #[serde(default = "default_true")]
+    pub crawl_fallback: bool,
+    /// Custom timeout in seconds (default: 120).
+    #[serde(default)]
+    pub timeout: Option<u64>,
+    /// Tier B — strip tracking params. `Some(_)` overrides TOML.
+    #[serde(default)]
+    pub strip_tracking_params: Option<bool>,
+    /// Tier A — drop action URLs. `Some(_)` overrides TOML.
+    #[serde(default)]
+    pub drop_action_urls: Option<bool>,
+    /// Firecrawl-compatible coarse alias. `Some(true)`: strip every
+    /// non-preserved param. `Some(false)`: switch the whole filter off
+    /// (raw URLs — the explicit escape hatch).
+    #[serde(default)]
+    pub ignore_query_parameters: Option<bool>,
+    /// Additive on top of `DEFAULT_TRACKING_PARAMS`. Keys are normalized to
+    /// canonical form (lowercase, `-` folded to `_`), so `add-to-cart` and
+    /// `add_to_cart` are equivalent. Max 64 keys; over-cap → 422.
+    #[serde(default)]
+    pub extra_tracking_params: Option<Vec<String>>,
+    /// Additive on top of `DEFAULT_ACTION_PARAMS`. Keys are normalized to
+    /// canonical form (lowercase, `-` folded to `_`). Max 64 keys; over-cap → 422.
+    #[serde(default)]
+    pub extra_action_params: Option<Vec<String>>,
+    /// Additive on top of `ALWAYS_PRESERVE` + TOML preserves. Keys are
+    /// normalized to canonical form (lowercase, `-` folded to `_`).
+    /// Max 64 keys; over-cap → 422.
+    #[serde(default)]
+    pub preserve_params: Option<Vec<String>>,
+    /// Max URLs to discover. Firecrawl-compatible. Defaults to
+    /// `DEFAULT_MAX_DISCOVERED_URLS`; the engine clamps to its hard ceiling.
+    /// Raise it to dump large/nested sitemaps (e.g. songsterr's ~4.3M URLs).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Keep only URLs under the seed URL's path, e.g. `/docs/api` keeps
+    /// `/docs/api/*` (default true; a root URL is never scoped). `false` maps
+    /// the whole site.
+    #[serde(default = "default_true")]
+    pub filter_by_path: bool,
+}
+
+/// POST /v1/map response data — the discovered links plus filter stats.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapData {
+    pub links: Vec<String>,
+    /// Number of URLs the /map filter dropped entirely (Tier A action-URL
+    /// matches). `0` when the filter is disabled.
+    #[serde(default)]
+    pub dropped_action_count: usize,
+    /// Number of URLs that had at least one query param stripped by Tier B.
+    /// `0` when the filter is disabled.
+    #[serde(default)]
+    pub stripped_tracking_count: usize,
+    /// Sitemap documents discovered and parsed while mapping the site, e.g.
+    /// `/sitemap.xml`, `/sitemap_index.xml`, `/product-sitemap.xml`. Kept out
+    /// of `links` because a sitemap file is not a page. Empty when
+    /// `useSitemap` is false or the site exposes no reachable sitemap.
+    #[serde(default)]
+    pub sitemaps: Vec<String>,
+}
+
+/// POST /v1/map response body.
+/// Standard envelope: { success: true, data: { links: [...] } }
+pub type MapResponse = ApiResponse<MapData>;
+
+// ── Search types ──
+
+/// Top-level "source" buckets exposed in the `/v1/search` API. Maps to
+/// SearXNG's `categories` query parameter (web → general, news → news,
+/// images → images).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchSource {
+    Web,
+    News,
+    Images,
+}
+
+impl SearchSource {
+    /// SearXNG category name for this source.
+    pub fn searxng_category(self) -> &'static str {
+        match self {
+            SearchSource::Web => "general",
+            SearchSource::News => "news",
+            SearchSource::Images => "images",
+        }
+    }
+}
+
+/// User-facing category modifiers.
+///
+/// Three values carry curated, Firecrawl-compatible behavior:
+/// - `Github` / `Research` switch to topical SearXNG *engines* (configurable
+///   via `[search].github_engines` / `[search].research_engines`).
+/// - `Pdf` appends `filetype:pdf` to the query.
+///
+/// Any other string is passed straight through to SearXNG's native
+/// `categories` query parameter (e.g. `science`, `it`, `news`, `files`,
+/// `images`), so SearXNG's own engine→category routing applies without any
+/// crw code or config changes. This makes the surface a strict superset of
+/// Firecrawl's `github`/`research`/`pdf` — existing callers are unaffected.
+///
+/// See <https://docs.searxng.org/user/configured_engines.html> for the
+/// categories a given SearXNG instance exposes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchCategory {
+    Github,
+    Research,
+    Pdf,
+    /// Unknown value — forwarded verbatim to SearXNG's `categories` param.
+    Other(String),
+}
+
+impl SearchCategory {
+    /// Wire/string representation. The three curated variants round-trip to
+    /// their lowercase names; `Other` returns the verbatim passthrough value.
+    pub fn as_str(&self) -> &str {
+        match self {
+            SearchCategory::Github => "github",
+            SearchCategory::Research => "research",
+            SearchCategory::Pdf => "pdf",
+            SearchCategory::Other(s) => s.as_str(),
+        }
+    }
+}
+
+impl From<String> for SearchCategory {
+    fn from(s: String) -> Self {
+        match s.as_str() {
+            "github" => SearchCategory::Github,
+            "research" => SearchCategory::Research,
+            "pdf" => SearchCategory::Pdf,
+            _ => SearchCategory::Other(s),
+        }
+    }
+}
+
+impl Serialize for SearchCategory {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SearchCategory {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(SearchCategory::from(String::deserialize(deserializer)?))
+    }
+}
+
+/// Time-window filter, mirrors Google's `tbs=qdr:*` syntax used by Firecrawl.
+/// SearXNG's `time_range` only supports day/week/month/year; `Hour` is mapped
+/// to `Day` for parity with the SaaS implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchTimeFilter {
+    #[serde(rename = "qdr:h")]
+    Hour,
+    #[serde(rename = "qdr:d")]
+    Day,
+    #[serde(rename = "qdr:w")]
+    Week,
+    #[serde(rename = "qdr:m")]
+    Month,
+    #[serde(rename = "qdr:y")]
+    Year,
+}
+
+impl SearchTimeFilter {
+    /// SearXNG `time_range` string. SearXNG has no hour granularity, so
+    /// `Hour` is reported as `day` (lossy; matches SaaS behavior).
+    pub fn searxng_time_range(self) -> &'static str {
+        match self {
+            SearchTimeFilter::Hour | SearchTimeFilter::Day => "day",
+            SearchTimeFilter::Week => "week",
+            SearchTimeFilter::Month => "month",
+            SearchTimeFilter::Year => "year",
+        }
+    }
+}
+
+/// `date: { from, to }` on `/v1/search`: an absolute, inclusive publish-date
+/// window. Each bound is a `YYYY-MM-DD` calendar date; at least one is set.
+/// Only a JSON object is read: a `null` bound, an unknown key or an array is
+/// refused rather than guessed at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "serde_json::Map<String, serde_json::Value>")]
+pub struct SearchDateRange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+impl TryFrom<serde_json::Map<String, serde_json::Value>> for SearchDateRange {
+    type Error = String;
+
+    fn try_from(m: serde_json::Map<String, serde_json::Value>) -> Result<Self, String> {
+        let mut r = SearchDateRange {
+            from: None,
+            to: None,
+        };
+        for (k, v) in m {
+            let slot = match k.as_str() {
+                "from" => &mut r.from,
+                "to" => &mut r.to,
+                _ => return Err(format!("date: unknown field {k:?}, expected from or to")),
+            };
+            let s = v
+                .as_str()
+                .ok_or_else(|| format!("date.{k} must be a string as YYYY-MM-DD"))?;
+            *slot = Some(s.to_string());
+        }
+        Ok(r)
+    }
+}
+
+impl SearchDateRange {
+    /// The caller-facing reason this range is unusable, if any.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.from.is_none() && self.to.is_none() {
+            return Err("date needs at least one of from or to".into());
+        }
+        for (name, v) in [("from", &self.from), ("to", &self.to)] {
+            if let Some(v) = v
+                && days_from_date(v).is_none()
+            {
+                let shown: String = v.chars().take(40).collect();
+                return Err(format!(
+                    "date.{name} must be a calendar date as YYYY-MM-DD (got {shown:?})"
+                ));
+            }
+        }
+        if let (Some(f), Some(t)) = (&self.from, &self.to)
+            && f > t
+        {
+            return Err(format!("date.from ({f}) is after date.to ({t})"));
+        }
+        Ok(())
+    }
+
+    /// True when a `YYYY-MM-DD` day lies inside the window. Validated bounds
+    /// compare as strings because the format is fixed-width.
+    pub fn contains(&self, day: &str) -> bool {
+        self.from.as_deref().is_none_or(|f| day >= f) && self.to.as_deref().is_none_or(|t| day <= t)
+    }
+}
+
+/// Days since 1970-01-01 for an exact `YYYY-MM-DD` calendar date, `None` for
+/// anything else (wrong shape, month 13, February 30).
+pub fn days_from_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        b[r.clone()]
+            .iter()
+            .all(u8::is_ascii_digit)
+            .then(|| s[r].parse().ok())?
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    if y == 0 {
+        return None;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_len = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if d < 1 || d > month_len {
+        return None;
+    }
+    // Days-from-civil (H. Hinnant), proleptic Gregorian.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// `scrapeOptions` sub-object — a narrow projection of `ScrapeRequest` that
+/// we accept on every result from a search. Only the fields the SaaS exposes.
+///
+/// `formats` defaults to `["markdown"]` so Firecrawl-compatible callers that
+/// pass `scrapeOptions: {}` (toggle enrichment without specifying formats)
+/// get a sensible default instead of a deserialization error.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchScrapeOptions {
+    #[serde(default = "default_formats")]
+    pub formats: Vec<OutputFormat>,
+    /// Absent (or null) = the server's `[extraction].only_main_content`
+    /// (true unless configured); an explicit value always wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_main_content: Option<bool>,
+    /// Residential-proxy exit country (ISO 3166-1 alpha-2) for the per-result page scrape.
+    /// Populated by the SaaS layer from the caller's IP (geo-aware proxy). `None` = engine default.
+    #[serde(default)]
+    pub country: Option<String>,
+    /// Per-result scrape budget (ms). `None` = the search-enrichment default,
+    /// NOT the implicit full-ladder deadline a single `/v1/scrape` gets: search
+    /// waits for every result, so one straggler walking the whole renderer
+    /// ladder would stall the entire response. Must be in `(0, 60000]`.
+    #[serde(default)]
+    pub timeout: Option<u64>,
+}
+
+/// POST /v1/search request body. Mirrors the zod schema in
+/// `crw-saas/src/lib/search-schema.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchRequest {
+    pub query: String,
+    /// Number of results per source (or total when `sources` is unset).
+    /// Defaults to `[search].default_limit` when omitted; clamped to
+    /// `[search].max_limit` server-side.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// SearXNG `language` parameter (e.g. `"en"`, `"de"`, `"auto"`).
+    #[serde(default)]
+    pub lang: Option<String>,
+    /// Google-style time filter (`qdr:h|d|w|m|y`).
+    #[serde(default)]
+    pub tbs: Option<SearchTimeFilter>,
+    /// Absolute publish-date window. Cannot be combined with `tbs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<SearchDateRange>,
+    /// When set, results are grouped under `web`/`news`/`images` keys.
+    /// When unset, a flat array is returned.
+    #[serde(default)]
+    pub sources: Option<Vec<SearchSource>>,
+    /// User-facing category modifiers. Max 5 entries (matches SaaS).
+    #[serde(default)]
+    pub categories: Option<Vec<SearchCategory>>,
+    /// When set, every `web` result is enriched in-process via the scrape
+    /// pipeline (parallel, bounded by `[crawler].max_concurrency`).
+    #[serde(default)]
+    pub scrape_options: Option<SearchScrapeOptions>,
+    /// When true, every scraped result also gets an LLM summary attached to
+    /// `SearchResult.summary`. Requires `scrape_options` to be set (so the
+    /// markdown exists to summarize). LLM fan-out is bounded by
+    /// `[extraction.llm].max_concurrency`.
+    #[serde(default, alias = "summarize_results")]
+    pub summarize_results: Option<bool>,
+    /// When true, a single synthesized answer is generated from the top-N
+    /// scraped results. Requires `scrape_options` to be set.
+    #[serde(default)]
+    pub answer: Option<bool>,
+    /// Number of top results to include in answer synthesis (default 5,
+    /// capped at 10).
+    #[serde(default, alias = "answer_top_n")]
+    pub answer_top_n: Option<u32>,
+    /// Per-source character cap for the answer prompt (default 8192,
+    /// hard-capped at 32768 server-side).
+    #[serde(default, alias = "max_chars_per_source")]
+    pub max_chars_per_source: Option<usize>,
+    /// BYOK fields (mirror `ScrapeRequest`).
+    #[serde(default, alias = "llm_api_key")]
+    pub llm_api_key: Option<String>,
+    #[serde(default, alias = "llm_provider")]
+    pub llm_provider: Option<String>,
+    #[serde(default, alias = "llm_model")]
+    pub llm_model: Option<String>,
+    #[serde(default, alias = "base_url")]
+    pub base_url: Option<String>,
+    /// Optional user-supplied instructions appended to the per-result
+    /// summary system prompt. See `ScrapeRequest.summary_prompt`. Capped
+    /// at 500 chars server-side.
+    #[serde(default, alias = "summary_prompt")]
+    pub summary_prompt: Option<String>,
+    /// Optional user-supplied instructions appended to the answer-synthesis
+    /// system prompt (e.g. "respond in Turkish", "be concise"). The
+    /// "answer using ONLY the provided sources" rule and citation discipline
+    /// stay intact. Capped at 500 chars server-side.
+    #[serde(default, alias = "answer_prompt")]
+    pub answer_prompt: Option<String>,
+    /// Sampling temperature for the answer-synthesis LLM call. Omitted (None)
+    /// keeps the provider default (prod behavior). The benchmark/eval harness
+    /// sets `0` (with a fixed seed) to make answers deterministic, so a real
+    /// accuracy lever is distinguishable from sampling noise.
+    #[serde(default, alias = "answer_temperature")]
+    pub answer_temperature: Option<f32>,
+    /// Per-request override for `[search].query_expand_variants` — the number
+    /// of diverse query rewrites fetched + unioned when query expansion is on.
+    /// None uses the server config. The benchmark/eval harness sets this to A/B
+    /// recall (e.g. 1 vs 3) at a fixed answer temperature.
+    #[serde(default, alias = "query_expand_variants")]
+    pub query_expand_variants: Option<usize>,
+    /// Per-request override for `[search].query_expand` — turns multi-query
+    /// expansion on/off for this request. None uses the server config. Used by
+    /// the eval harness to A/B expansion against prod without a global flip.
+    #[serde(default, alias = "query_expand")]
+    pub query_expand: Option<bool>,
+    /// Per-request override for `[search].multi_round` — the adaptive
+    /// evidence-scout round that fires when the round-1 answer abstains. None
+    /// uses the server config. The eval harness sets this to A/B the lever.
+    #[serde(default, alias = "multi_round")]
+    pub multi_round: Option<bool>,
+    /// Per-request override for `[search].snippet_first` — answer from free SERP
+    /// snippets first and scrape only if that abstains. None uses server config.
+    /// Used by the eval harness to A/B the lazy-scrape path against prod.
+    #[serde(default, alias = "snippet_first")]
+    pub snippet_first: Option<bool>,
+    /// Per-request override for `[search].answer_list_format` — when the query
+    /// has list intent ("best/top X in Y", "recommend …"), render the answer as
+    /// a ranked list of named options instead of prose. None uses the server
+    /// config; Some(false) forces prose, Some(true) forces the list path (still
+    /// only fires on list-intent queries).
+    #[serde(default, alias = "answer_list_format")]
+    pub answer_list_format: Option<bool>,
+    /// Maximum number of bytes of each per-result markdown sent to the LLM
+    /// when `summarize_results` is enabled. Defaults to
+    /// `[extraction.llm].max_html_bytes` (100 KB). Clamped to a 200 KB
+    /// server-side ceiling. Independent from `max_chars_per_source`, which
+    /// caps the answer-synthesis path, not the per-result summary path.
+    #[serde(default, alias = "max_content_chars")]
+    pub max_content_chars: Option<usize>,
+    /// Only results under these entries, at most 10: a domain (and its
+    /// subdomains), a domain with a path prefix (`linkedin.com/in`), or a
+    /// suffix (`.gov`). `*.example.com` reads as `example.com`; a full URL
+    /// keeps its path.
+    #[serde(default)]
+    pub include_domains: Option<Vec<String>>,
+    /// Never results under these entries, in the same forms.
+    #[serde(default)]
+    pub exclude_domains: Option<Vec<String>>,
+    /// Entitlement to the search backend's PAID rescue tier when the free legs
+    /// return nothing. NOT part of the public request body: `serde(skip)` means
+    /// a caller cannot set it by sending the field, and we never serialize it
+    /// onward. It is populated server-side from a trusted header
+    /// (`X-Crw-Paid-Rescue`) that only crw-saas may send, because only crw-saas
+    /// can see the plan and role that decide whether the request may spend.
+    ///
+    /// Defaults to false, so a self-host deployment, the CLI, MCP and every
+    /// internally-constructed request behave exactly as before.
+    #[serde(skip)]
+    pub paid_rescue: bool,
+}
+
+/// A single search result (web or news). Mirrors `SearchResult` in
+/// `crw-saas/src/lib/search-transform.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    /// Alias of `description`. Always populated. Emitted so downstream LLM
+    /// pipelines that ask for "snippet" (Firecrawl convention) don't need a
+    /// rename step. `#[serde(default)]` keeps deserialization permissive for
+    /// callers that don't supply it.
+    #[serde(default)]
+    pub snippet: String,
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    // Populated when scrapeOptions is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<PageMetadata>,
+    /// LLM-generated summary; populated when `summarizeResults: true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Set when this result's enrichment scrape failed (P3-4), so a partial
+    /// success is observable: distinguishes "scrape failed" from "page simply
+    /// had no markdown". Absent on success — backward-compatible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Set when the enrichment scrape returned a partial-DOM snapshot because
+    /// its budget elapsed (`ScrapeData.truncated`). Sibling of `error`: `error`
+    /// marks a total failure, this marks an incomplete success — without it a
+    /// budget-shortened render is indistinguishable from a thin page. Absent
+    /// (not `false`) when the scrape completed — backward-compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+    /// Risk flags raised by the safety heuristics. Absent when nothing fired.
+    /// Native `/v1` only: the Firecrawl-compat `/v2` shape never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety: Option<SafetyInfo>,
+}
+
+/// Safety annotations on a search result (names of the flags that fired).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyInfo {
+    pub flags: Vec<String>,
+}
+
+/// A single image result. Mirrors `ImageResult` in
+/// `crw-saas/src/lib/search-transform.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageResult {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub image_url: String,
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+}
+
+/// Grouped result envelope when `sources` is set on the request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupedSearchData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<Vec<SearchResult>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub news: Option<Vec<SearchResult>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ImageResult>>,
+}
+
+/// `data` payload of the `/v1/search` response. Either a flat list of
+/// results or a grouped object — chosen by whether the request specified
+/// `sources`. Untagged: serializes as either an array or an object with
+/// `web`/`news`/`images` keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SearchData {
+    Flat(Vec<SearchResult>),
+    Grouped(GroupedSearchData),
+}
+
+/// A citation reference in an LLM-synthesized search answer. `position`
+/// is clamped to `[0, sources.len())` server-side so fabricated indices
+/// can't escape the input source list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Citation {
+    pub url: String,
+    pub title: String,
+    pub position: u32,
+}
+
+/// Wrapper data envelope for `/v1/search` responses. Carries the existing
+/// `SearchData` (flat or grouped) alongside optional LLM-generated
+/// `answer` + `citations`. Adding sibling fields directly to `SearchData`
+/// is impossible because that enum is `#[serde(untagged)]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponseData {
+    pub results: SearchData,
+    /// LLM-synthesized answer over the top-N results; `None` unless
+    /// `answer: true` was set on the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// Source citations for the answer. Order is meaningful: citation #0
+    /// is `sources[0]`. Capped at 20 entries.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub citations: Vec<Citation>,
+    /// Token usage + best-effort cost from the answer synthesis call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_usage: Option<LlmUsage>,
+    /// Soft-failure / partial-result notices (e.g. "answer call rate-limited;
+    /// summaries returned without answer").
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub warnings: Vec<String>,
+}
+
+/// POST /v1/search response body.
+pub type SearchResponse = ApiResponse<SearchResponseData>;
+
+// ── Render result ──
+
+/// Closed enum of renderer kinds used in routing decisions and metrics.
+/// Distinct from `RequestedRenderer` (user-facing input) — this is the
+/// internal vocabulary for what actually executed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RendererKind {
+    Http,
+    Lightpanda,
+    Chrome,
+    #[serde(rename = "chrome_proxy")]
+    ChromeProxy,
+    /// Opt-in Camoufox stealth tier (REST). `rename_all = "lowercase"` yields
+    /// `"camoufox"`. Unconditional (not feature-gated) like every other kind —
+    /// the variant is inert in lean builds since no camoufox renderer is ever
+    /// constructed there.
+    Camoufox,
+    /// Opt-in cloak Turnstile-solver recovery tier (REST). `rename_all =
+    /// "lowercase"` yields `"cloak"`. Unconditional like every other kind; inert
+    /// in lean builds since no cloak renderer is ever constructed there.
+    Cloak,
+    /// Chrome-impersonating HTTP tier (wreq). `rename_all = "lowercase"`
+    /// would yield `"impersonatedhttp"`, so renamed explicitly. Unconditional
+    /// like every other kind; inert in lean builds since no impersonated
+    /// renderer is ever constructed there.
+    #[serde(rename = "impersonated-http")]
+    ImpersonatedHttp,
+}
+
+impl RendererKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RendererKind::Http => "http",
+            RendererKind::Lightpanda => "lightpanda",
+            RendererKind::Chrome => "chrome",
+            RendererKind::ChromeProxy => "chrome_proxy",
+            RendererKind::Camoufox => "camoufox",
+            RendererKind::Cloak => "cloak",
+            RendererKind::ImpersonatedHttp => "impersonated-http",
+        }
+    }
+}
+
+/// Why and how a renderer was chosen for a given request. Surfaced in
+/// `FetchResult.render_decision` and exposed to API callers behind a debug gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum RenderDecision {
+    /// User pinned a specific renderer; auto-mode learning is bypassed.
+    UserPinned { renderer: RendererKind },
+    /// Auto mode used the configured default chain (no host preference yet).
+    AutoDefault { chosen: RendererKind },
+    /// Auto mode promoted a heavy renderer based on host preference.
+    AutoPromoted {
+        chosen: RendererKind,
+        from: RendererKind,
+        reason: String,
+    },
+    /// Auto mode skipped a renderer because its circuit breaker was open.
+    BreakerSkipped {
+        skipped: RendererKind,
+        chosen: RendererKind,
+    },
+    /// Failover triggered after the initial choice failed.
+    Failover {
+        chain: Vec<RendererKind>,
+        reason: FailoverErrorKind,
+    },
+}
+
+/// One renderer attempt of a scrape. See [`ScrapeData::render_attempts`].
+///
+/// Every string is drawn from a bounded vocabulary (tier names, camelCase
+/// reason identifiers, browser navigation error codes), never free text, so the
+/// record carries no URL, host or page content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderAttempt {
+    /// `http`, `impersonated-http`, or a [`RendererKind::as_str`] JS tier.
+    pub tier: String,
+    /// What this attempt itself produced.
+    pub result: AttemptResult,
+    /// Why: a [`FailoverErrorKind::as_str`] for `rejected`, the error class for
+    /// `error`, the skip cause for `skipped`, `hedgeLost` for a hedge loser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Browser navigation error code (`SslConnectError`, `ERR_CONNECTION_REFUSED`)
+    /// on an `error` attempt, when the renderer reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_len: Option<usize>,
+    pub ms: u64,
+    /// 1 = the first fetch, 2 = the single-page JS escalation round, 3 = the
+    /// tier above LightPanda when round 2 rejected a LightPanda body.
+    pub round: u8,
+    /// Set on exactly the attempt whose body was returned. A served attempt
+    /// whose `result` is not `accepted` was shipped although no tier passed the
+    /// accept gate (a wall, or a thin tail).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub served: bool,
+}
+
+/// Outcome of one [`RenderAttempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AttemptResult {
+    /// Passed the accept gate.
+    Accepted,
+    /// Answered, but the body failed the gate (thin, placeholder, blocked).
+    Rejected,
+    /// The tier errored.
+    Error,
+    /// Not run (breaker, budget, promotion, wall, capacity).
+    Skipped,
+    /// Started but dropped before it finished (the losing hedge leg).
+    Cancelled,
+    /// The content-type probe a forced-JS fetch runs before the JS ladder.
+    Probe,
+}
+
+/// Closed taxonomy of failure reasons that drive failover and host learning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailoverErrorKind {
+    /// LightPanda hydration / runtime exception (counts toward promotion).
+    NextJsClientError,
+    /// LightPanda returned an empty Next.js root shell.
+    EmptyNextRoot,
+    /// LightPanda timed out.
+    LightpandaTimeout,
+    /// LightPanda crashed or connection died.
+    LightpandaCrash,
+    /// Cloudflare challenge detected (combination markers).
+    CloudflareChallenge,
+    /// Generic placeholder / too-short content.
+    PlaceholderContent,
+    /// Vendor-specific anti-bot block (Akamai, PerimeterX, DataDome, etc.).
+    /// Vendor name is recorded via `crw_vendor_block_total{vendor}` metric
+    /// and the renderer warning — not carried in the enum variant to keep
+    /// the type `Copy`-friendly.
+    VendorBlock,
+    /// JS renderer returned a 4xx/5xx HTTP status (e.g. 403, 429) — same
+    /// status set the HTTP tier escalates on. Caught in the JS tier so a
+    /// "200 with bot HTML" or "403 with content" can't masquerade as success.
+    StatusBlocked,
+    /// The `crw_extract::antibot` classifier flagged a block the lighter
+    /// `detector` heuristics missed (e.g. a "blocked by network security"
+    /// WAF page served with HTTP 200). Drives escalation toward the
+    /// residential `chrome_proxy` tier; counts toward host promotion.
+    AntibotBlock,
+    /// Network error during render.
+    NetworkError,
+    /// Other / unclassified failure (does NOT count for promotion).
+    Other,
+}
+
+impl FailoverErrorKind {
+    /// Strict failure predicate: only LightPanda-specific failures should
+    /// drive host preference promotion. CF challenges and network errors
+    /// are not LightPanda's fault.
+    pub fn counts_for_promotion(&self) -> bool {
+        matches!(
+            self,
+            FailoverErrorKind::NextJsClientError
+                | FailoverErrorKind::EmptyNextRoot
+                | FailoverErrorKind::LightpandaTimeout
+                | FailoverErrorKind::LightpandaCrash
+                | FailoverErrorKind::PlaceholderContent
+                | FailoverErrorKind::AntibotBlock
+        )
+    }
+
+    /// Stable camelCase identifier matching the JSON `serde` rendering.
+    /// Used in user-facing warnings so the string a client sees in a
+    /// `warnings[]` entry matches the `renderDecision.reason` field.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FailoverErrorKind::NextJsClientError => "nextJsClientError",
+            FailoverErrorKind::EmptyNextRoot => "emptyNextRoot",
+            FailoverErrorKind::LightpandaTimeout => "lightpandaTimeout",
+            FailoverErrorKind::LightpandaCrash => "lightpandaCrash",
+            FailoverErrorKind::CloudflareChallenge => "cloudflareChallenge",
+            FailoverErrorKind::PlaceholderContent => "placeholderContent",
+            FailoverErrorKind::VendorBlock => "vendorBlock",
+            FailoverErrorKind::StatusBlocked => "statusBlocked",
+            FailoverErrorKind::AntibotBlock => "antibotBlock",
+            FailoverErrorKind::NetworkError => "networkError",
+            FailoverErrorKind::Other => "other",
+        }
+    }
+}
+
+/// Result of fetching + optionally rendering a page.
+#[derive(Debug, Clone)]
+pub struct FetchResult {
+    pub url: String,
+    /// Final URL after redirects, populated only when it differs from the
+    /// requested `url`. None means no redirect or scheme/path was identical.
+    pub final_url: Option<String>,
+    pub status_code: u16,
+    pub html: String,
+    pub content_type: Option<String>,
+    pub raw_bytes: Option<Vec<u8>>,
+    pub rendered_with: Option<String>,
+    pub elapsed_ms: u64,
+    pub warning: Option<String>,
+    /// Routing decision metadata. `None` for legacy / non-instrumented paths.
+    pub render_decision: Option<RenderDecision>,
+    /// Credit cost for this request (set by routing layer; 0 = not yet priced).
+    pub credit_cost: u32,
+    /// Soft-failure / informational warnings to surface to the caller.
+    pub warnings: Vec<String>,
+    /// Set by chrome renderer when the navigation budget elapsed before
+    /// `loadEventFired` and we snapshotted the partial DOM. Mid-load HTML may
+    /// still extract usefully (`single.rs` decides success on md length).
+    pub truncated: bool,
+    /// `truncated`, but the page had already settled when the budget fired
+    /// (top-level document loaded, its network idle): the snapshot is the
+    /// whole page. Display only: it clears the outward `truncated` label and
+    /// the budget warning, while every decision keeps reading `truncated`.
+    pub budget_settled: bool,
+    /// Set when `Deadline::remaining() == 0` was observed at result-build time.
+    /// Stricter than `truncated` — caller's whole budget is spent.
+    pub deadline_exceeded: bool,
+    /// XHR/fetch responses captured during navigation. Empty unless the
+    /// renderer ran with network capture enabled. Used by extraction as a
+    /// fallback content source when DOM-based extraction is low quality.
+    pub captured_responses: Vec<CapturedNetworkResponse>,
+    /// Responses matching the request's `networkUrls`, for the `network`
+    /// format. Separate from `captured_responses`, which feeds extraction.
+    pub network: Vec<crate::network::NetworkResponse>,
+    /// Raw base64 PNG captured via CDP `Page.captureScreenshot` when the
+    /// request asked for the `screenshot` format. `None` for the HTTP /
+    /// camoufox / lightpanda paths (they never capture). The `data:` URL
+    /// prefix is added in `single.rs`, not here.
+    pub screenshot: Option<String>,
+    /// How the cookie banner step ended on a `dismissCookies` render. `None`
+    /// for every other path, including tiers that cannot run it.
+    pub cookie_consent: Option<CookieConsent>,
+    /// A wall verdict the renderer already reached, carried forward as data.
+    ///
+    /// Set in exactly two places. The ladder tail sets it when the JS ladder ran
+    /// and the best body it got back is a generic anti-bot wall
+    /// (`detector::looks_like_generic_bot_wall`). The PDF gate, which skips the
+    /// ladder for a 4xx/5xx PDF URL because no browser renders a PDF, sets the
+    /// same verdict for that same wall, and `BlockOutcome::unrenderable_pdf`
+    /// for any other body under a hard-block status (`is_hard_block_status`;
+    /// in practice 401, 403, 429 or 503). Only in auto mode: `renderJs` set, a
+    /// renderer pin or no browser tier means no gate.
+    /// The tail's predicate is much
+    /// narrower than `classify_block` and is deliberately not run on every
+    /// page, so the verdict has to travel rather than be recomputed at the
+    /// scrape choke.
+    ///
+    /// It used to be raised as `CrwError::HttpError`, which the server maps to
+    /// 502. That reported a target refusing us as our own gateway failing: the
+    /// caller saw "Bad Gateway", the SaaS booked `upstream_5xx`, and the
+    /// watchdog paged for a platform incident that was not happening. Carrying
+    /// it lets `crw_crawl::single` stamp it at the shared choke, where every
+    /// other wall already becomes `success: false` + `anti_bot` at HTTP 200.
+    ///
+    /// `None` on every other path, and on every renderer: only the ladder tail
+    /// and the PDF gate in `crw_renderer::FallbackRenderer` ever set it.
+    pub block: Option<BlockOutcome>,
+    /// Metered residential bytes this page cost, as reported by the cloak
+    /// sidecar for the attempt that served it. `None` on every other tier and
+    /// whenever the sidecar does not meter. Never set on a cache hit.
+    pub residential_bytes: Option<u64>,
+    /// What the request's browser `actions` did on THIS body. Set only by a
+    /// CDP tier that ran them; `None` everywhere else, which is how the scrape
+    /// choke tells a body the actions never touched from one they did.
+    pub actions: Option<crate::actions::ActionsOutcome>,
+}
+
+/// A single XHR/fetch response captured via CDP Network domain.
+#[derive(Debug, Clone)]
+pub struct CapturedNetworkResponse {
+    pub url: String,
+    pub request_id: String,
+    pub status: u16,
+    pub mime_type: Option<String>,
+    pub body: Option<String>,
+    pub body_size_bytes: usize,
+}
+
+// ===========================================================================
+// Change tracking (monitor) types
+//
+// These types are the stateless primitives the SaaS / self-host monitor
+// control plane builds on. `crw-diff` consumes `ChangeTrackingOptions` and
+// produces a `ChangeTrackingResult`; the LLM judge (`crw-extract`) populates
+// `ChangeJudgment`. Wire shapes mirror Firecrawl's `/monitor` check payloads.
+// ===========================================================================
+
+/// Change-tracking diff mode. Wire: `"gitDiff"` or `"json"`.
+///
+/// Deserialization also accepts `"git-diff"` for ergonomics; serialization
+/// always emits the canonical `"gitDiff"` / `"json"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeTrackingMode {
+    GitDiff,
+    Json,
+}
+
+impl<'de> Deserialize<'de> for ChangeTrackingMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        match s.as_str() {
+            "gitDiff" | "git-diff" => Ok(ChangeTrackingMode::GitDiff),
+            "json" => Ok(ChangeTrackingMode::Json),
+            other => Err(serde::de::Error::custom(format!(
+                "Unknown changeTracking mode '{other}'. Valid modes: gitDiff, json (alias: git-diff)."
+            ))),
+        }
+    }
+}
+
+/// A snapshot of a scrape, used as the baseline to diff against. The caller
+/// (SaaS / self-host monitor) persists this between checks and supplies the
+/// prior one as `previous`; opencore is stateless and stores nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeTrackingSnapshot {
+    /// Normalized markdown content (present for gitDiff / mixed mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    /// Extracted structured JSON (present for json / mixed mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<serde_json::Value>,
+    /// Mode-aware content hash (markdown hash for gitDiff/mixed; tracked-field
+    /// hash for json mode). The SaaS short-circuit keys off this.
+    #[serde(default)]
+    pub content_hash: String,
+    /// Caller-stamped capture time; echoed back untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<String>,
+}
+
+/// Change-tracking options. Sibling field on `ScrapeRequest` (activated by the
+/// `"changeTracking"` format string) and the body of `POST /v1/change-tracking/diff`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeTrackingOptions {
+    /// Diff surfaces to compute. `["gitDiff"]` = markdown unified diff + AST;
+    /// `["json"]` = per-field diff; `["json","gitDiff"]` = mixed (both).
+    #[serde(default)]
+    pub modes: Vec<ChangeTrackingMode>,
+    /// JSON schema describing the fields to track (json / mixed mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
+    /// Natural-language extraction prompt (alternative to `schema`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// The previous snapshot to diff against. `None` => first observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ChangeTrackingSnapshot>,
+    /// Opaque caller tag echoed back on the result (e.g. a target id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// MIME content type of the current page (binary/non-text → byte hash, no diff).
+    #[serde(
+        default,
+        alias = "content_type",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content_type: Option<String>,
+}
+
+/// Per-page change status emitted by opencore. Set-level `new` / `removed`
+/// are computed by the caller's reconciler, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeStatus {
+    Same,
+    Changed,
+}
+
+/// Judge confidence level. Matches Firecrawl's `"low" | "medium" | "high"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeConfidence {
+    Low,
+    Medium,
+    High,
+}
+
+/// A single meaningful change called out by the judge. Mirrors Firecrawl's
+/// `meaningfulChanges[]` entries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningfulChange {
+    /// `"added" | "removed" | "changed"`.
+    #[serde(rename = "type")]
+    pub change_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    pub reason: String,
+}
+
+/// LLM meaningful-change judgment. Public wire shape is exactly
+/// `{meaningful, confidence, reason, meaningfulChanges}` (Firecrawl parity);
+/// `llm_usage` is internal-only and never serialized.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeJudgment {
+    pub meaningful: bool,
+    pub confidence: ChangeConfidence,
+    pub reason: String,
+    #[serde(default)]
+    pub meaningful_changes: Vec<MeaningfulChange>,
+    /// Token usage for the judge call. Internal-only — `skip` keeps it out of
+    /// the public judgment wire shape; the orchestration layer reads it for
+    /// billing/observability.
+    #[serde(skip)]
+    pub llm_usage: Option<LlmUsage>,
+}
+
+/// One change line within a diff chunk (parse-diff-compatible).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffChange {
+    /// `"add" | "del" | "normal"`.
+    #[serde(rename = "type")]
+    pub change_type: String,
+    pub content: String,
+    /// New-file line number (add / normal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ln: Option<usize>,
+    /// Old-file line number (normal only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ln1: Option<usize>,
+    /// New-file line number (normal only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ln2: Option<usize>,
+}
+
+/// A hunk within a diff file (parse-diff-compatible).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffChunk {
+    /// The `@@ -a,b +c,d @@` header line.
+    pub content: String,
+    pub changes: Vec<DiffChange>,
+    pub old_start: usize,
+    pub old_lines: usize,
+    pub new_start: usize,
+    pub new_lines: usize,
+}
+
+/// A single file's diff (parse-diff-compatible). For a single-page change
+/// track there is always exactly one synthetic file (`previous` → `current`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFile {
+    pub from: String,
+    pub to: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub chunks: Vec<DiffChunk>,
+}
+
+/// The git-diff AST (parse-diff style). Serialized into `diff.json` for
+/// gitDiff-only mode; in mixed mode the per-field json diff takes `diff.json`
+/// instead and this AST is not surfaced.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffAst {
+    pub files: Vec<DiffFile>,
+    pub additions: usize,
+    pub deletions: usize,
+    /// True when the AST was capped at `max_diff_changes` (full snapshot still
+    /// retained, so the change is recoverable).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// The `diff` envelope: `{ text?, json? }`. `text` is the unified markdown
+/// diff (gitDiff / mixed). `json` is mode-polymorphic — the parse-diff AST in
+/// gitDiff-only mode, or the per-field path map (`{ "<path>": {previous,current} }`)
+/// in json / mixed mode. Modeled as `Value` to carry either shape, exactly
+/// matching Firecrawl's wire payload.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDiff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<serde_json::Value>,
+}
+
+/// Result of a change-tracking computation for one page. Surfaced on
+/// `ScrapeData.change_tracking` and returned by `POST /v1/change-tracking/diff`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeTrackingResult {
+    pub status: ChangeStatus,
+    /// True when no `previous` was supplied — the caller maps this to `new`.
+    #[serde(default)]
+    pub first_observation: bool,
+    /// Mode-aware hash of the current content (see `ChangeTrackingSnapshot`).
+    pub content_hash: String,
+    /// The current snapshot — persist this as the next check's `previous`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ChangeTrackingSnapshot>,
+    /// The diff surfaces; `None` when `status == Same` or for binary content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<ChangeDiff>,
+    /// Meaningful-change judgment; populated by the orchestration layer only
+    /// when the page changed, a goal is set, and judging is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judgment: Option<ChangeJudgment>,
+    /// Echoed caller tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// True when the diff AST was truncated (mirrors `DiffAst.truncated`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// Format a Unix-epoch second count as `YYYY-MM-DDTHH:MM:SS.000Z` (UTC).
+/// Hand-rolled (Howard Hinnant's `civil_from_days`) to avoid a chrono/time
+/// dependency.
+pub fn rfc3339_utc(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let sod = unix_secs % 86_400;
+    let (hh, mm, ss) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let mth = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if mth <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{mth:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.000Z")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5366,1197 +6559,4 @@ mod tests {
         assert!(r.tag.is_none());
         assert!(!r.truncated);
     }
-}
-
-/// Status of an async crawl job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CrawlStatus {
-    #[serde(rename = "scraping")]
-    InProgress,
-    #[serde(rename = "completed")]
-    Completed,
-    #[serde(rename = "failed")]
-    Failed,
-    /// Job was cancelled via DELETE. Terminal: pollers must stop and TTL
-    /// cleanup must evict — keep every `matches!(.., Completed | Failed)`
-    /// terminal-state check in sync when touching this enum.
-    #[serde(rename = "cancelled")]
-    Cancelled,
-}
-
-/// GET /v1/crawl/:id response body.
-/// Field names match Firecrawl API: status, total, completed, data.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CrawlState {
-    #[serde(skip_serializing)]
-    pub id: Uuid,
-    pub success: bool,
-    pub status: CrawlStatus,
-    pub total: u32,
-    pub completed: u32,
-    /// How many of `completed` came back a block or an origin error page rather
-    /// than the requested page. Counted here because a caller billing per page
-    /// reads this envelope, not the paginated `data` array — and a walled page
-    /// must not be charged. Additive: `#[serde(default)]` keeps an older client
-    /// and an older engine interoperable in both directions.
-    #[serde(default)]
-    pub blocked: u32,
-    pub data: Vec<ScrapeData>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-/// POST /v1/crawl start response.
-/// Matches Firecrawl format: { success: true, id: "..." }
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CrawlStartResponse {
-    pub success: bool,
-    pub id: String,
-}
-
-/// POST /v1/map request body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MapRequest {
-    pub url: String,
-    pub max_depth: Option<u32>,
-    #[serde(default = "default_true")]
-    pub use_sitemap: bool,
-    /// When true (default), fall back to a short-budget BFS crawl after the
-    /// sitemap phase to fill gaps. Set to false for sitemap-only mode — faster
-    /// for sites with rich sitemaps, but may miss pages a sitemap omits.
-    #[serde(default = "default_true")]
-    pub crawl_fallback: bool,
-    /// Custom timeout in seconds (default: 120).
-    #[serde(default)]
-    pub timeout: Option<u64>,
-    /// Tier B — strip tracking params. `Some(_)` overrides TOML.
-    #[serde(default)]
-    pub strip_tracking_params: Option<bool>,
-    /// Tier A — drop action URLs. `Some(_)` overrides TOML.
-    #[serde(default)]
-    pub drop_action_urls: Option<bool>,
-    /// Firecrawl-compatible coarse alias. `Some(true)`: strip every
-    /// non-preserved param. `Some(false)`: switch the whole filter off
-    /// (raw URLs — the explicit escape hatch).
-    #[serde(default)]
-    pub ignore_query_parameters: Option<bool>,
-    /// Additive on top of `DEFAULT_TRACKING_PARAMS`. Keys are normalized to
-    /// canonical form (lowercase, `-` folded to `_`), so `add-to-cart` and
-    /// `add_to_cart` are equivalent. Max 64 keys; over-cap → 422.
-    #[serde(default)]
-    pub extra_tracking_params: Option<Vec<String>>,
-    /// Additive on top of `DEFAULT_ACTION_PARAMS`. Keys are normalized to
-    /// canonical form (lowercase, `-` folded to `_`). Max 64 keys; over-cap → 422.
-    #[serde(default)]
-    pub extra_action_params: Option<Vec<String>>,
-    /// Additive on top of `ALWAYS_PRESERVE` + TOML preserves. Keys are
-    /// normalized to canonical form (lowercase, `-` folded to `_`).
-    /// Max 64 keys; over-cap → 422.
-    #[serde(default)]
-    pub preserve_params: Option<Vec<String>>,
-    /// Max URLs to discover. Firecrawl-compatible. Defaults to
-    /// `DEFAULT_MAX_DISCOVERED_URLS`; the engine clamps to its hard ceiling.
-    /// Raise it to dump large/nested sitemaps (e.g. songsterr's ~4.3M URLs).
-    #[serde(default)]
-    pub limit: Option<usize>,
-    /// Keep only URLs under the seed URL's path, e.g. `/docs/api` keeps
-    /// `/docs/api/*` (default true; a root URL is never scoped). `false` maps
-    /// the whole site.
-    #[serde(default = "default_true")]
-    pub filter_by_path: bool,
-}
-
-/// POST /v1/map response data — the discovered links plus filter stats.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MapData {
-    pub links: Vec<String>,
-    /// Number of URLs the /map filter dropped entirely (Tier A action-URL
-    /// matches). `0` when the filter is disabled.
-    #[serde(default)]
-    pub dropped_action_count: usize,
-    /// Number of URLs that had at least one query param stripped by Tier B.
-    /// `0` when the filter is disabled.
-    #[serde(default)]
-    pub stripped_tracking_count: usize,
-    /// Sitemap documents discovered and parsed while mapping the site, e.g.
-    /// `/sitemap.xml`, `/sitemap_index.xml`, `/product-sitemap.xml`. Kept out
-    /// of `links` because a sitemap file is not a page. Empty when
-    /// `useSitemap` is false or the site exposes no reachable sitemap.
-    #[serde(default)]
-    pub sitemaps: Vec<String>,
-}
-
-/// POST /v1/map response body.
-/// Standard envelope: { success: true, data: { links: [...] } }
-pub type MapResponse = ApiResponse<MapData>;
-
-// ── Search types ──
-
-/// Top-level "source" buckets exposed in the `/v1/search` API. Maps to
-/// SearXNG's `categories` query parameter (web → general, news → news,
-/// images → images).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SearchSource {
-    Web,
-    News,
-    Images,
-}
-
-impl SearchSource {
-    /// SearXNG category name for this source.
-    pub fn searxng_category(self) -> &'static str {
-        match self {
-            SearchSource::Web => "general",
-            SearchSource::News => "news",
-            SearchSource::Images => "images",
-        }
-    }
-}
-
-/// User-facing category modifiers.
-///
-/// Three values carry curated, Firecrawl-compatible behavior:
-/// - `Github` / `Research` switch to topical SearXNG *engines* (configurable
-///   via `[search].github_engines` / `[search].research_engines`).
-/// - `Pdf` appends `filetype:pdf` to the query.
-///
-/// Any other string is passed straight through to SearXNG's native
-/// `categories` query parameter (e.g. `science`, `it`, `news`, `files`,
-/// `images`), so SearXNG's own engine→category routing applies without any
-/// crw code or config changes. This makes the surface a strict superset of
-/// Firecrawl's `github`/`research`/`pdf` — existing callers are unaffected.
-///
-/// See <https://docs.searxng.org/user/configured_engines.html> for the
-/// categories a given SearXNG instance exposes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SearchCategory {
-    Github,
-    Research,
-    Pdf,
-    /// Unknown value — forwarded verbatim to SearXNG's `categories` param.
-    Other(String),
-}
-
-impl SearchCategory {
-    /// Wire/string representation. The three curated variants round-trip to
-    /// their lowercase names; `Other` returns the verbatim passthrough value.
-    pub fn as_str(&self) -> &str {
-        match self {
-            SearchCategory::Github => "github",
-            SearchCategory::Research => "research",
-            SearchCategory::Pdf => "pdf",
-            SearchCategory::Other(s) => s.as_str(),
-        }
-    }
-}
-
-impl From<String> for SearchCategory {
-    fn from(s: String) -> Self {
-        match s.as_str() {
-            "github" => SearchCategory::Github,
-            "research" => SearchCategory::Research,
-            "pdf" => SearchCategory::Pdf,
-            _ => SearchCategory::Other(s),
-        }
-    }
-}
-
-impl Serialize for SearchCategory {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for SearchCategory {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(SearchCategory::from(String::deserialize(deserializer)?))
-    }
-}
-
-/// Time-window filter, mirrors Google's `tbs=qdr:*` syntax used by Firecrawl.
-/// SearXNG's `time_range` only supports day/week/month/year; `Hour` is mapped
-/// to `Day` for parity with the SaaS implementation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SearchTimeFilter {
-    #[serde(rename = "qdr:h")]
-    Hour,
-    #[serde(rename = "qdr:d")]
-    Day,
-    #[serde(rename = "qdr:w")]
-    Week,
-    #[serde(rename = "qdr:m")]
-    Month,
-    #[serde(rename = "qdr:y")]
-    Year,
-}
-
-impl SearchTimeFilter {
-    /// SearXNG `time_range` string. SearXNG has no hour granularity, so
-    /// `Hour` is reported as `day` (lossy; matches SaaS behavior).
-    pub fn searxng_time_range(self) -> &'static str {
-        match self {
-            SearchTimeFilter::Hour | SearchTimeFilter::Day => "day",
-            SearchTimeFilter::Week => "week",
-            SearchTimeFilter::Month => "month",
-            SearchTimeFilter::Year => "year",
-        }
-    }
-}
-
-/// `date: { from, to }` on `/v1/search`: an absolute, inclusive publish-date
-/// window. Each bound is a `YYYY-MM-DD` calendar date; at least one is set.
-/// Only a JSON object is read: a `null` bound, an unknown key or an array is
-/// refused rather than guessed at.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "serde_json::Map<String, serde_json::Value>")]
-pub struct SearchDateRange {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
-}
-
-impl TryFrom<serde_json::Map<String, serde_json::Value>> for SearchDateRange {
-    type Error = String;
-
-    fn try_from(m: serde_json::Map<String, serde_json::Value>) -> Result<Self, String> {
-        let mut r = SearchDateRange {
-            from: None,
-            to: None,
-        };
-        for (k, v) in m {
-            let slot = match k.as_str() {
-                "from" => &mut r.from,
-                "to" => &mut r.to,
-                _ => return Err(format!("date: unknown field {k:?}, expected from or to")),
-            };
-            let s = v
-                .as_str()
-                .ok_or_else(|| format!("date.{k} must be a string as YYYY-MM-DD"))?;
-            *slot = Some(s.to_string());
-        }
-        Ok(r)
-    }
-}
-
-impl SearchDateRange {
-    /// The caller-facing reason this range is unusable, if any.
-    pub fn validate(&self) -> Result<(), String> {
-        if self.from.is_none() && self.to.is_none() {
-            return Err("date needs at least one of from or to".into());
-        }
-        for (name, v) in [("from", &self.from), ("to", &self.to)] {
-            if let Some(v) = v
-                && days_from_date(v).is_none()
-            {
-                let shown: String = v.chars().take(40).collect();
-                return Err(format!(
-                    "date.{name} must be a calendar date as YYYY-MM-DD (got {shown:?})"
-                ));
-            }
-        }
-        if let (Some(f), Some(t)) = (&self.from, &self.to)
-            && f > t
-        {
-            return Err(format!("date.from ({f}) is after date.to ({t})"));
-        }
-        Ok(())
-    }
-
-    /// True when a `YYYY-MM-DD` day lies inside the window. Validated bounds
-    /// compare as strings because the format is fixed-width.
-    pub fn contains(&self, day: &str) -> bool {
-        self.from.as_deref().is_none_or(|f| day >= f) && self.to.as_deref().is_none_or(|t| day <= t)
-    }
-}
-
-/// Days since 1970-01-01 for an exact `YYYY-MM-DD` calendar date, `None` for
-/// anything else (wrong shape, month 13, February 30).
-pub fn days_from_date(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| -> Option<i64> {
-        b[r.clone()]
-            .iter()
-            .all(u8::is_ascii_digit)
-            .then(|| s[r].parse().ok())?
-    };
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    if y == 0 {
-        return None;
-    }
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let month_len = match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return None,
-    };
-    if d < 1 || d > month_len {
-        return None;
-    }
-    // Days-from-civil (H. Hinnant), proleptic Gregorian.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
-}
-
-/// `scrapeOptions` sub-object — a narrow projection of `ScrapeRequest` that
-/// we accept on every result from a search. Only the fields the SaaS exposes.
-///
-/// `formats` defaults to `["markdown"]` so Firecrawl-compatible callers that
-/// pass `scrapeOptions: {}` (toggle enrichment without specifying formats)
-/// get a sensible default instead of a deserialization error.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchScrapeOptions {
-    #[serde(default = "default_formats")]
-    pub formats: Vec<OutputFormat>,
-    /// Absent (or null) = the server's `[extraction].only_main_content`
-    /// (true unless configured); an explicit value always wins.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub only_main_content: Option<bool>,
-    /// Residential-proxy exit country (ISO 3166-1 alpha-2) for the per-result page scrape.
-    /// Populated by the SaaS layer from the caller's IP (geo-aware proxy). `None` = engine default.
-    #[serde(default)]
-    pub country: Option<String>,
-    /// Per-result scrape budget (ms). `None` = the search-enrichment default,
-    /// NOT the implicit full-ladder deadline a single `/v1/scrape` gets: search
-    /// waits for every result, so one straggler walking the whole renderer
-    /// ladder would stall the entire response. Must be in `(0, 60000]`.
-    #[serde(default)]
-    pub timeout: Option<u64>,
-}
-
-/// POST /v1/search request body. Mirrors the zod schema in
-/// `crw-saas/src/lib/search-schema.ts`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchRequest {
-    pub query: String,
-    /// Number of results per source (or total when `sources` is unset).
-    /// Defaults to `[search].default_limit` when omitted; clamped to
-    /// `[search].max_limit` server-side.
-    #[serde(default)]
-    pub limit: Option<u32>,
-    /// SearXNG `language` parameter (e.g. `"en"`, `"de"`, `"auto"`).
-    #[serde(default)]
-    pub lang: Option<String>,
-    /// Google-style time filter (`qdr:h|d|w|m|y`).
-    #[serde(default)]
-    pub tbs: Option<SearchTimeFilter>,
-    /// Absolute publish-date window. Cannot be combined with `tbs`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub date: Option<SearchDateRange>,
-    /// When set, results are grouped under `web`/`news`/`images` keys.
-    /// When unset, a flat array is returned.
-    #[serde(default)]
-    pub sources: Option<Vec<SearchSource>>,
-    /// User-facing category modifiers. Max 5 entries (matches SaaS).
-    #[serde(default)]
-    pub categories: Option<Vec<SearchCategory>>,
-    /// When set, every `web` result is enriched in-process via the scrape
-    /// pipeline (parallel, bounded by `[crawler].max_concurrency`).
-    #[serde(default)]
-    pub scrape_options: Option<SearchScrapeOptions>,
-    /// When true, every scraped result also gets an LLM summary attached to
-    /// `SearchResult.summary`. Requires `scrape_options` to be set (so the
-    /// markdown exists to summarize). LLM fan-out is bounded by
-    /// `[extraction.llm].max_concurrency`.
-    #[serde(default, alias = "summarize_results")]
-    pub summarize_results: Option<bool>,
-    /// When true, a single synthesized answer is generated from the top-N
-    /// scraped results. Requires `scrape_options` to be set.
-    #[serde(default)]
-    pub answer: Option<bool>,
-    /// Number of top results to include in answer synthesis (default 5,
-    /// capped at 10).
-    #[serde(default, alias = "answer_top_n")]
-    pub answer_top_n: Option<u32>,
-    /// Per-source character cap for the answer prompt (default 8192,
-    /// hard-capped at 32768 server-side).
-    #[serde(default, alias = "max_chars_per_source")]
-    pub max_chars_per_source: Option<usize>,
-    /// BYOK fields (mirror `ScrapeRequest`).
-    #[serde(default, alias = "llm_api_key")]
-    pub llm_api_key: Option<String>,
-    #[serde(default, alias = "llm_provider")]
-    pub llm_provider: Option<String>,
-    #[serde(default, alias = "llm_model")]
-    pub llm_model: Option<String>,
-    #[serde(default, alias = "base_url")]
-    pub base_url: Option<String>,
-    /// Optional user-supplied instructions appended to the per-result
-    /// summary system prompt. See `ScrapeRequest.summary_prompt`. Capped
-    /// at 500 chars server-side.
-    #[serde(default, alias = "summary_prompt")]
-    pub summary_prompt: Option<String>,
-    /// Optional user-supplied instructions appended to the answer-synthesis
-    /// system prompt (e.g. "respond in Turkish", "be concise"). The
-    /// "answer using ONLY the provided sources" rule and citation discipline
-    /// stay intact. Capped at 500 chars server-side.
-    #[serde(default, alias = "answer_prompt")]
-    pub answer_prompt: Option<String>,
-    /// Sampling temperature for the answer-synthesis LLM call. Omitted (None)
-    /// keeps the provider default (prod behavior). The benchmark/eval harness
-    /// sets `0` (with a fixed seed) to make answers deterministic, so a real
-    /// accuracy lever is distinguishable from sampling noise.
-    #[serde(default, alias = "answer_temperature")]
-    pub answer_temperature: Option<f32>,
-    /// Per-request override for `[search].query_expand_variants` — the number
-    /// of diverse query rewrites fetched + unioned when query expansion is on.
-    /// None uses the server config. The benchmark/eval harness sets this to A/B
-    /// recall (e.g. 1 vs 3) at a fixed answer temperature.
-    #[serde(default, alias = "query_expand_variants")]
-    pub query_expand_variants: Option<usize>,
-    /// Per-request override for `[search].query_expand` — turns multi-query
-    /// expansion on/off for this request. None uses the server config. Used by
-    /// the eval harness to A/B expansion against prod without a global flip.
-    #[serde(default, alias = "query_expand")]
-    pub query_expand: Option<bool>,
-    /// Per-request override for `[search].multi_round` — the adaptive
-    /// evidence-scout round that fires when the round-1 answer abstains. None
-    /// uses the server config. The eval harness sets this to A/B the lever.
-    #[serde(default, alias = "multi_round")]
-    pub multi_round: Option<bool>,
-    /// Per-request override for `[search].snippet_first` — answer from free SERP
-    /// snippets first and scrape only if that abstains. None uses server config.
-    /// Used by the eval harness to A/B the lazy-scrape path against prod.
-    #[serde(default, alias = "snippet_first")]
-    pub snippet_first: Option<bool>,
-    /// Per-request override for `[search].answer_list_format` — when the query
-    /// has list intent ("best/top X in Y", "recommend …"), render the answer as
-    /// a ranked list of named options instead of prose. None uses the server
-    /// config; Some(false) forces prose, Some(true) forces the list path (still
-    /// only fires on list-intent queries).
-    #[serde(default, alias = "answer_list_format")]
-    pub answer_list_format: Option<bool>,
-    /// Maximum number of bytes of each per-result markdown sent to the LLM
-    /// when `summarize_results` is enabled. Defaults to
-    /// `[extraction.llm].max_html_bytes` (100 KB). Clamped to a 200 KB
-    /// server-side ceiling. Independent from `max_chars_per_source`, which
-    /// caps the answer-synthesis path, not the per-result summary path.
-    #[serde(default, alias = "max_content_chars")]
-    pub max_content_chars: Option<usize>,
-    /// Only results under these entries, at most 10: a domain (and its
-    /// subdomains), a domain with a path prefix (`linkedin.com/in`), or a
-    /// suffix (`.gov`). `*.example.com` reads as `example.com`; a full URL
-    /// keeps its path.
-    #[serde(default)]
-    pub include_domains: Option<Vec<String>>,
-    /// Never results under these entries, in the same forms.
-    #[serde(default)]
-    pub exclude_domains: Option<Vec<String>>,
-    /// Entitlement to the search backend's PAID rescue tier when the free legs
-    /// return nothing. NOT part of the public request body: `serde(skip)` means
-    /// a caller cannot set it by sending the field, and we never serialize it
-    /// onward. It is populated server-side from a trusted header
-    /// (`X-Crw-Paid-Rescue`) that only crw-saas may send, because only crw-saas
-    /// can see the plan and role that decide whether the request may spend.
-    ///
-    /// Defaults to false, so a self-host deployment, the CLI, MCP and every
-    /// internally-constructed request behave exactly as before.
-    #[serde(skip)]
-    pub paid_rescue: bool,
-}
-
-/// A single search result (web or news). Mirrors `SearchResult` in
-/// `crw-saas/src/lib/search-transform.ts`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchResult {
-    pub url: String,
-    pub title: String,
-    pub description: String,
-    /// Alias of `description`. Always populated. Emitted so downstream LLM
-    /// pipelines that ask for "snippet" (Firecrawl convention) don't need a
-    /// rename step. `#[serde(default)]` keeps deserialization permissive for
-    /// callers that don't supply it.
-    #[serde(default)]
-    pub snippet: String,
-    pub position: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub score: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub published_date: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-    // Populated when scrapeOptions is used.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub markdown: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub links: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<PageMetadata>,
-    /// LLM-generated summary; populated when `summarizeResults: true`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    /// Set when this result's enrichment scrape failed (P3-4), so a partial
-    /// success is observable: distinguishes "scrape failed" from "page simply
-    /// had no markdown". Absent on success — backward-compatible.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Set when the enrichment scrape returned a partial-DOM snapshot because
-    /// its budget elapsed (`ScrapeData.truncated`). Sibling of `error`: `error`
-    /// marks a total failure, this marks an incomplete success — without it a
-    /// budget-shortened render is indistinguishable from a thin page. Absent
-    /// (not `false`) when the scrape completed — backward-compatible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<bool>,
-    /// Risk flags raised by the safety heuristics. Absent when nothing fired.
-    /// Native `/v1` only: the Firecrawl-compat `/v2` shape never carries it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub safety: Option<SafetyInfo>,
-}
-
-/// Safety annotations on a search result (names of the flags that fired).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SafetyInfo {
-    pub flags: Vec<String>,
-}
-
-/// A single image result. Mirrors `ImageResult` in
-/// `crw-saas/src/lib/search-transform.ts`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageResult {
-    pub url: String,
-    pub title: String,
-    pub description: String,
-    pub image_url: String,
-    pub position: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thumbnail_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_format: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolution: Option<String>,
-}
-
-/// Grouped result envelope when `sources` is set on the request.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupedSearchData {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub web: Option<Vec<SearchResult>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub news: Option<Vec<SearchResult>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub images: Option<Vec<ImageResult>>,
-}
-
-/// `data` payload of the `/v1/search` response. Either a flat list of
-/// results or a grouped object — chosen by whether the request specified
-/// `sources`. Untagged: serializes as either an array or an object with
-/// `web`/`news`/`images` keys.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum SearchData {
-    Flat(Vec<SearchResult>),
-    Grouped(GroupedSearchData),
-}
-
-/// A citation reference in an LLM-synthesized search answer. `position`
-/// is clamped to `[0, sources.len())` server-side so fabricated indices
-/// can't escape the input source list.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Citation {
-    pub url: String,
-    pub title: String,
-    pub position: u32,
-}
-
-/// Wrapper data envelope for `/v1/search` responses. Carries the existing
-/// `SearchData` (flat or grouped) alongside optional LLM-generated
-/// `answer` + `citations`. Adding sibling fields directly to `SearchData`
-/// is impossible because that enum is `#[serde(untagged)]`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchResponseData {
-    pub results: SearchData,
-    /// LLM-synthesized answer over the top-N results; `None` unless
-    /// `answer: true` was set on the request.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub answer: Option<String>,
-    /// Source citations for the answer. Order is meaningful: citation #0
-    /// is `sources[0]`. Capped at 20 entries.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub citations: Vec<Citation>,
-    /// Token usage + best-effort cost from the answer synthesis call.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub llm_usage: Option<LlmUsage>,
-    /// Soft-failure / partial-result notices (e.g. "answer call rate-limited;
-    /// summaries returned without answer").
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub warnings: Vec<String>,
-}
-
-/// POST /v1/search response body.
-pub type SearchResponse = ApiResponse<SearchResponseData>;
-
-// ── Render result ──
-
-/// Closed enum of renderer kinds used in routing decisions and metrics.
-/// Distinct from `RequestedRenderer` (user-facing input) — this is the
-/// internal vocabulary for what actually executed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RendererKind {
-    Http,
-    Lightpanda,
-    Chrome,
-    #[serde(rename = "chrome_proxy")]
-    ChromeProxy,
-    /// Opt-in Camoufox stealth tier (REST). `rename_all = "lowercase"` yields
-    /// `"camoufox"`. Unconditional (not feature-gated) like every other kind —
-    /// the variant is inert in lean builds since no camoufox renderer is ever
-    /// constructed there.
-    Camoufox,
-    /// Opt-in cloak Turnstile-solver recovery tier (REST). `rename_all =
-    /// "lowercase"` yields `"cloak"`. Unconditional like every other kind; inert
-    /// in lean builds since no cloak renderer is ever constructed there.
-    Cloak,
-    /// Chrome-impersonating HTTP tier (wreq). `rename_all = "lowercase"`
-    /// would yield `"impersonatedhttp"`, so renamed explicitly. Unconditional
-    /// like every other kind; inert in lean builds since no impersonated
-    /// renderer is ever constructed there.
-    #[serde(rename = "impersonated-http")]
-    ImpersonatedHttp,
-}
-
-impl RendererKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RendererKind::Http => "http",
-            RendererKind::Lightpanda => "lightpanda",
-            RendererKind::Chrome => "chrome",
-            RendererKind::ChromeProxy => "chrome_proxy",
-            RendererKind::Camoufox => "camoufox",
-            RendererKind::Cloak => "cloak",
-            RendererKind::ImpersonatedHttp => "impersonated-http",
-        }
-    }
-}
-
-/// Why and how a renderer was chosen for a given request. Surfaced in
-/// `FetchResult.render_decision` and exposed to API callers behind a debug gate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum RenderDecision {
-    /// User pinned a specific renderer; auto-mode learning is bypassed.
-    UserPinned { renderer: RendererKind },
-    /// Auto mode used the configured default chain (no host preference yet).
-    AutoDefault { chosen: RendererKind },
-    /// Auto mode promoted a heavy renderer based on host preference.
-    AutoPromoted {
-        chosen: RendererKind,
-        from: RendererKind,
-        reason: String,
-    },
-    /// Auto mode skipped a renderer because its circuit breaker was open.
-    BreakerSkipped {
-        skipped: RendererKind,
-        chosen: RendererKind,
-    },
-    /// Failover triggered after the initial choice failed.
-    Failover {
-        chain: Vec<RendererKind>,
-        reason: FailoverErrorKind,
-    },
-}
-
-/// One renderer attempt of a scrape. See [`ScrapeData::render_attempts`].
-///
-/// Every string is drawn from a bounded vocabulary (tier names, camelCase
-/// reason identifiers, browser navigation error codes), never free text, so the
-/// record carries no URL, host or page content.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RenderAttempt {
-    /// `http`, `impersonated-http`, or a [`RendererKind::as_str`] JS tier.
-    pub tier: String,
-    /// What this attempt itself produced.
-    pub result: AttemptResult,
-    /// Why: a [`FailoverErrorKind::as_str`] for `rejected`, the error class for
-    /// `error`, the skip cause for `skipped`, `hedgeLost` for a hedge loser.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// Browser navigation error code (`SslConnectError`, `ERR_CONNECTION_REFUSED`)
-    /// on an `error` attempt, when the renderer reported one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_len: Option<usize>,
-    pub ms: u64,
-    /// 1 = the first fetch, 2 = the single-page JS escalation round, 3 = the
-    /// tier above LightPanda when round 2 rejected a LightPanda body.
-    pub round: u8,
-    /// Set on exactly the attempt whose body was returned. A served attempt
-    /// whose `result` is not `accepted` was shipped although no tier passed the
-    /// accept gate (a wall, or a thin tail).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub served: bool,
-}
-
-/// Outcome of one [`RenderAttempt`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AttemptResult {
-    /// Passed the accept gate.
-    Accepted,
-    /// Answered, but the body failed the gate (thin, placeholder, blocked).
-    Rejected,
-    /// The tier errored.
-    Error,
-    /// Not run (breaker, budget, promotion, wall, capacity).
-    Skipped,
-    /// Started but dropped before it finished (the losing hedge leg).
-    Cancelled,
-    /// The content-type probe a forced-JS fetch runs before the JS ladder.
-    Probe,
-}
-
-/// Closed taxonomy of failure reasons that drive failover and host learning.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FailoverErrorKind {
-    /// LightPanda hydration / runtime exception (counts toward promotion).
-    NextJsClientError,
-    /// LightPanda returned an empty Next.js root shell.
-    EmptyNextRoot,
-    /// LightPanda timed out.
-    LightpandaTimeout,
-    /// LightPanda crashed or connection died.
-    LightpandaCrash,
-    /// Cloudflare challenge detected (combination markers).
-    CloudflareChallenge,
-    /// Generic placeholder / too-short content.
-    PlaceholderContent,
-    /// Vendor-specific anti-bot block (Akamai, PerimeterX, DataDome, etc.).
-    /// Vendor name is recorded via `crw_vendor_block_total{vendor}` metric
-    /// and the renderer warning — not carried in the enum variant to keep
-    /// the type `Copy`-friendly.
-    VendorBlock,
-    /// JS renderer returned a 4xx/5xx HTTP status (e.g. 403, 429) — same
-    /// status set the HTTP tier escalates on. Caught in the JS tier so a
-    /// "200 with bot HTML" or "403 with content" can't masquerade as success.
-    StatusBlocked,
-    /// The `crw_extract::antibot` classifier flagged a block the lighter
-    /// `detector` heuristics missed (e.g. a "blocked by network security"
-    /// WAF page served with HTTP 200). Drives escalation toward the
-    /// residential `chrome_proxy` tier; counts toward host promotion.
-    AntibotBlock,
-    /// Network error during render.
-    NetworkError,
-    /// Other / unclassified failure (does NOT count for promotion).
-    Other,
-}
-
-impl FailoverErrorKind {
-    /// Strict failure predicate: only LightPanda-specific failures should
-    /// drive host preference promotion. CF challenges and network errors
-    /// are not LightPanda's fault.
-    pub fn counts_for_promotion(&self) -> bool {
-        matches!(
-            self,
-            FailoverErrorKind::NextJsClientError
-                | FailoverErrorKind::EmptyNextRoot
-                | FailoverErrorKind::LightpandaTimeout
-                | FailoverErrorKind::LightpandaCrash
-                | FailoverErrorKind::PlaceholderContent
-                | FailoverErrorKind::AntibotBlock
-        )
-    }
-
-    /// Stable camelCase identifier matching the JSON `serde` rendering.
-    /// Used in user-facing warnings so the string a client sees in a
-    /// `warnings[]` entry matches the `renderDecision.reason` field.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FailoverErrorKind::NextJsClientError => "nextJsClientError",
-            FailoverErrorKind::EmptyNextRoot => "emptyNextRoot",
-            FailoverErrorKind::LightpandaTimeout => "lightpandaTimeout",
-            FailoverErrorKind::LightpandaCrash => "lightpandaCrash",
-            FailoverErrorKind::CloudflareChallenge => "cloudflareChallenge",
-            FailoverErrorKind::PlaceholderContent => "placeholderContent",
-            FailoverErrorKind::VendorBlock => "vendorBlock",
-            FailoverErrorKind::StatusBlocked => "statusBlocked",
-            FailoverErrorKind::AntibotBlock => "antibotBlock",
-            FailoverErrorKind::NetworkError => "networkError",
-            FailoverErrorKind::Other => "other",
-        }
-    }
-}
-
-/// Result of fetching + optionally rendering a page.
-#[derive(Debug, Clone)]
-pub struct FetchResult {
-    pub url: String,
-    /// Final URL after redirects, populated only when it differs from the
-    /// requested `url`. None means no redirect or scheme/path was identical.
-    pub final_url: Option<String>,
-    pub status_code: u16,
-    pub html: String,
-    pub content_type: Option<String>,
-    pub raw_bytes: Option<Vec<u8>>,
-    pub rendered_with: Option<String>,
-    pub elapsed_ms: u64,
-    pub warning: Option<String>,
-    /// Routing decision metadata. `None` for legacy / non-instrumented paths.
-    pub render_decision: Option<RenderDecision>,
-    /// Credit cost for this request (set by routing layer; 0 = not yet priced).
-    pub credit_cost: u32,
-    /// Soft-failure / informational warnings to surface to the caller.
-    pub warnings: Vec<String>,
-    /// Set by chrome renderer when the navigation budget elapsed before
-    /// `loadEventFired` and we snapshotted the partial DOM. Mid-load HTML may
-    /// still extract usefully (`single.rs` decides success on md length).
-    pub truncated: bool,
-    /// `truncated`, but the page had already settled when the budget fired
-    /// (top-level document loaded, its network idle): the snapshot is the
-    /// whole page. Display only: it clears the outward `truncated` label and
-    /// the budget warning, while every decision keeps reading `truncated`.
-    pub budget_settled: bool,
-    /// Set when `Deadline::remaining() == 0` was observed at result-build time.
-    /// Stricter than `truncated` — caller's whole budget is spent.
-    pub deadline_exceeded: bool,
-    /// XHR/fetch responses captured during navigation. Empty unless the
-    /// renderer ran with network capture enabled. Used by extraction as a
-    /// fallback content source when DOM-based extraction is low quality.
-    pub captured_responses: Vec<CapturedNetworkResponse>,
-    /// Responses matching the request's `networkUrls`, for the `network`
-    /// format. Separate from `captured_responses`, which feeds extraction.
-    pub network: Vec<crate::network::NetworkResponse>,
-    /// Raw base64 PNG captured via CDP `Page.captureScreenshot` when the
-    /// request asked for the `screenshot` format. `None` for the HTTP /
-    /// camoufox / lightpanda paths (they never capture). The `data:` URL
-    /// prefix is added in `single.rs`, not here.
-    pub screenshot: Option<String>,
-    /// How the cookie banner step ended on a `dismissCookies` render. `None`
-    /// for every other path, including tiers that cannot run it.
-    pub cookie_consent: Option<CookieConsent>,
-    /// A wall verdict the renderer already reached, carried forward as data.
-    ///
-    /// Set in exactly two places. The ladder tail sets it when the JS ladder ran
-    /// and the best body it got back is a generic anti-bot wall
-    /// (`detector::looks_like_generic_bot_wall`). The PDF gate, which skips the
-    /// ladder for a 4xx/5xx PDF URL because no browser renders a PDF, sets the
-    /// same verdict for that same wall, and `BlockOutcome::unrenderable_pdf`
-    /// for any other body under a hard-block status (`is_hard_block_status`;
-    /// in practice 401, 403, 429 or 503). Only in auto mode: `renderJs` set, a
-    /// renderer pin or no browser tier means no gate.
-    /// The tail's predicate is much
-    /// narrower than `classify_block` and is deliberately not run on every
-    /// page, so the verdict has to travel rather than be recomputed at the
-    /// scrape choke.
-    ///
-    /// It used to be raised as `CrwError::HttpError`, which the server maps to
-    /// 502. That reported a target refusing us as our own gateway failing: the
-    /// caller saw "Bad Gateway", the SaaS booked `upstream_5xx`, and the
-    /// watchdog paged for a platform incident that was not happening. Carrying
-    /// it lets `crw_crawl::single` stamp it at the shared choke, where every
-    /// other wall already becomes `success: false` + `anti_bot` at HTTP 200.
-    ///
-    /// `None` on every other path, and on every renderer: only the ladder tail
-    /// and the PDF gate in `crw_renderer::FallbackRenderer` ever set it.
-    pub block: Option<BlockOutcome>,
-    /// Metered residential bytes this page cost, as reported by the cloak
-    /// sidecar for the attempt that served it. `None` on every other tier and
-    /// whenever the sidecar does not meter. Never set on a cache hit.
-    pub residential_bytes: Option<u64>,
-    /// What the request's browser `actions` did on THIS body. Set only by a
-    /// CDP tier that ran them; `None` everywhere else, which is how the scrape
-    /// choke tells a body the actions never touched from one they did.
-    pub actions: Option<crate::actions::ActionsOutcome>,
-}
-
-/// A single XHR/fetch response captured via CDP Network domain.
-#[derive(Debug, Clone)]
-pub struct CapturedNetworkResponse {
-    pub url: String,
-    pub request_id: String,
-    pub status: u16,
-    pub mime_type: Option<String>,
-    pub body: Option<String>,
-    pub body_size_bytes: usize,
-}
-
-// ===========================================================================
-// Change tracking (monitor) types
-//
-// These types are the stateless primitives the SaaS / self-host monitor
-// control plane builds on. `crw-diff` consumes `ChangeTrackingOptions` and
-// produces a `ChangeTrackingResult`; the LLM judge (`crw-extract`) populates
-// `ChangeJudgment`. Wire shapes mirror Firecrawl's `/monitor` check payloads.
-// ===========================================================================
-
-/// Change-tracking diff mode. Wire: `"gitDiff"` or `"json"`.
-///
-/// Deserialization also accepts `"git-diff"` for ergonomics; serialization
-/// always emits the canonical `"gitDiff"` / `"json"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ChangeTrackingMode {
-    GitDiff,
-    Json,
-}
-
-impl<'de> Deserialize<'de> for ChangeTrackingMode {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        match s.as_str() {
-            "gitDiff" | "git-diff" => Ok(ChangeTrackingMode::GitDiff),
-            "json" => Ok(ChangeTrackingMode::Json),
-            other => Err(serde::de::Error::custom(format!(
-                "Unknown changeTracking mode '{other}'. Valid modes: gitDiff, json (alias: git-diff)."
-            ))),
-        }
-    }
-}
-
-/// A snapshot of a scrape, used as the baseline to diff against. The caller
-/// (SaaS / self-host monitor) persists this between checks and supplies the
-/// prior one as `previous`; opencore is stateless and stores nothing.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeTrackingSnapshot {
-    /// Normalized markdown content (present for gitDiff / mixed mode).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub markdown: Option<String>,
-    /// Extracted structured JSON (present for json / mixed mode).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub json: Option<serde_json::Value>,
-    /// Mode-aware content hash (markdown hash for gitDiff/mixed; tracked-field
-    /// hash for json mode). The SaaS short-circuit keys off this.
-    #[serde(default)]
-    pub content_hash: String,
-    /// Caller-stamped capture time; echoed back untouched.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub captured_at: Option<String>,
-}
-
-/// Change-tracking options. Sibling field on `ScrapeRequest` (activated by the
-/// `"changeTracking"` format string) and the body of `POST /v1/change-tracking/diff`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeTrackingOptions {
-    /// Diff surfaces to compute. `["gitDiff"]` = markdown unified diff + AST;
-    /// `["json"]` = per-field diff; `["json","gitDiff"]` = mixed (both).
-    #[serde(default)]
-    pub modes: Vec<ChangeTrackingMode>,
-    /// JSON schema describing the fields to track (json / mixed mode).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema: Option<serde_json::Value>,
-    /// Natural-language extraction prompt (alternative to `schema`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
-    /// The previous snapshot to diff against. `None` => first observation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous: Option<ChangeTrackingSnapshot>,
-    /// Opaque caller tag echoed back on the result (e.g. a target id).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
-    /// MIME content type of the current page (binary/non-text → byte hash, no diff).
-    #[serde(
-        default,
-        alias = "content_type",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub content_type: Option<String>,
-}
-
-/// Per-page change status emitted by opencore. Set-level `new` / `removed`
-/// are computed by the caller's reconciler, not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ChangeStatus {
-    Same,
-    Changed,
-}
-
-/// Judge confidence level. Matches Firecrawl's `"low" | "medium" | "high"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ChangeConfidence {
-    Low,
-    Medium,
-    High,
-}
-
-/// A single meaningful change called out by the judge. Mirrors Firecrawl's
-/// `meaningfulChanges[]` entries.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MeaningfulChange {
-    /// `"added" | "removed" | "changed"`.
-    #[serde(rename = "type")]
-    pub change_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<String>,
-    pub reason: String,
-}
-
-/// LLM meaningful-change judgment. Public wire shape is exactly
-/// `{meaningful, confidence, reason, meaningfulChanges}` (Firecrawl parity);
-/// `llm_usage` is internal-only and never serialized.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeJudgment {
-    pub meaningful: bool,
-    pub confidence: ChangeConfidence,
-    pub reason: String,
-    #[serde(default)]
-    pub meaningful_changes: Vec<MeaningfulChange>,
-    /// Token usage for the judge call. Internal-only — `skip` keeps it out of
-    /// the public judgment wire shape; the orchestration layer reads it for
-    /// billing/observability.
-    #[serde(skip)]
-    pub llm_usage: Option<LlmUsage>,
-}
-
-/// One change line within a diff chunk (parse-diff-compatible).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffChange {
-    /// `"add" | "del" | "normal"`.
-    #[serde(rename = "type")]
-    pub change_type: String,
-    pub content: String,
-    /// New-file line number (add / normal).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ln: Option<usize>,
-    /// Old-file line number (normal only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ln1: Option<usize>,
-    /// New-file line number (normal only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ln2: Option<usize>,
-}
-
-/// A hunk within a diff file (parse-diff-compatible).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffChunk {
-    /// The `@@ -a,b +c,d @@` header line.
-    pub content: String,
-    pub changes: Vec<DiffChange>,
-    pub old_start: usize,
-    pub old_lines: usize,
-    pub new_start: usize,
-    pub new_lines: usize,
-}
-
-/// A single file's diff (parse-diff-compatible). For a single-page change
-/// track there is always exactly one synthetic file (`previous` → `current`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffFile {
-    pub from: String,
-    pub to: String,
-    pub additions: usize,
-    pub deletions: usize,
-    pub chunks: Vec<DiffChunk>,
-}
-
-/// The git-diff AST (parse-diff style). Serialized into `diff.json` for
-/// gitDiff-only mode; in mixed mode the per-field json diff takes `diff.json`
-/// instead and this AST is not surfaced.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffAst {
-    pub files: Vec<DiffFile>,
-    pub additions: usize,
-    pub deletions: usize,
-    /// True when the AST was capped at `max_diff_changes` (full snapshot still
-    /// retained, so the change is recoverable).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
-}
-
-/// The `diff` envelope: `{ text?, json? }`. `text` is the unified markdown
-/// diff (gitDiff / mixed). `json` is mode-polymorphic — the parse-diff AST in
-/// gitDiff-only mode, or the per-field path map (`{ "<path>": {previous,current} }`)
-/// in json / mixed mode. Modeled as `Value` to carry either shape, exactly
-/// matching Firecrawl's wire payload.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeDiff {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub json: Option<serde_json::Value>,
-}
-
-/// Result of a change-tracking computation for one page. Surfaced on
-/// `ScrapeData.change_tracking` and returned by `POST /v1/change-tracking/diff`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeTrackingResult {
-    pub status: ChangeStatus,
-    /// True when no `previous` was supplied — the caller maps this to `new`.
-    #[serde(default)]
-    pub first_observation: bool,
-    /// Mode-aware hash of the current content (see `ChangeTrackingSnapshot`).
-    pub content_hash: String,
-    /// The current snapshot — persist this as the next check's `previous`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<ChangeTrackingSnapshot>,
-    /// The diff surfaces; `None` when `status == Same` or for binary content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff: Option<ChangeDiff>,
-    /// Meaningful-change judgment; populated by the orchestration layer only
-    /// when the page changed, a goal is set, and judging is enabled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judgment: Option<ChangeJudgment>,
-    /// Echoed caller tag.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
-    /// True when the diff AST was truncated (mirrors `DiffAst.truncated`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
-}
-
-/// Format a Unix-epoch second count as `YYYY-MM-DDTHH:MM:SS.000Z` (UTC).
-/// Hand-rolled (Howard Hinnant's `civil_from_days`) to avoid a chrono/time
-/// dependency.
-pub fn rfc3339_utc(unix_secs: u64) -> String {
-    let days = (unix_secs / 86_400) as i64;
-    let sod = unix_secs % 86_400;
-    let (hh, mm, ss) = (sod / 3600, (sod % 3600) / 60, sod % 60);
-
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let mth = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-    let year = if mth <= 2 { y + 1 } else { y };
-
-    format!("{year:04}-{mth:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.000Z")
 }
