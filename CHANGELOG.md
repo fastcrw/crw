@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.61.1](https://github.com/fastcrw/crw/compare/v0.61.0...v0.61.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **scrape:** give network body reads their own timeout ([05c6f97](https://github.com/fastcrw/crw/commit/05c6f977bd3660e035fd82f15aee22ac4f0ca50c))
+
 ## [0.61.0](https://github.com/fastcrw/crw/compare/v0.60.1...v0.61.0) (2026-12-23)
 
 
