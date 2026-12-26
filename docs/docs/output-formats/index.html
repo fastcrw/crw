@@ -902,7 +902,7 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
   -d '{
     &quot;url&quot;: &quot;https://hn.algolia.com/?q=rust&quot;,
     &quot;formats&quot;: [&quot;markdown&quot;, &quot;network&quot;],
-    &quot;networkUrls&quot;: [&quot;https://*.algolia.net/*&quot;]
+    &quot;networkUrls&quot;: [&quot;https://*.algolia.net/*&quot;, &quot;https://*.algolianet.com/*&quot;]
   }'</code></pre>
 <p><code>data.network</code> is an array of <code>{ url, status, contentType, body, encoding }</code>. <code>encoding</code> is <code>utf8</code> for text and <code>base64</code> for a binary body. Every status is kept, so an API&#39;s 404 comes back too.</p>
 <ul>
@@ -911,6 +911,7 @@ appends <code>/responses</code>; a complete endpoint URL is also accepted unchan
 <li>Requests made by the page itself are captured; requests from a cross-origin iframe or a worker are not. CORS preflight requests are not captured either.</li>
 <li>At most 20 responses, 1 MB each and 5 MB in total per page. When a matched response is not returned (a limit, a cancelled load), <code>warnings</code> says so, so a missing body never looks like &quot;nothing matched&quot;.</li>
 <li><code>network</code> with zero matches returns <code>&quot;network&quot;: []</code>.</li>
+<li>A site can load the same data from more than one host. The example lists both because the page switches to the second host when the first is slow. A response from a host you did not list is not a match, so no warning is added.</li>
 <li>The capture needs a Chrome tier, like <code>screenshot</code>: <code>renderJs: false</code> or a non-Chrome <code>renderer</code> is a 400. A network request is never answered from the page cache.</li>
 <li>Images, media, fonts and known tracker hosts may not be fetched by the browser at all, so they may not be captured.</li>
 <li><code>/v1/scrape</code> only. Crawl, batch scrape and search return a 400 for it.</li>
