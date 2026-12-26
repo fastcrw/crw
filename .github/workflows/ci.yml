@@ -283,3 +283,18 @@ jobs:
       - name: Stop crw serve
         if: always()
         run: kill "$(cat /tmp/crw.pid)" 2>/dev/null || true
+
+  # Report only: lists which kinds of checks the workflows run and whether each
+  # can fail the build. Add `fail-on-weakened: true` under `with:` to make it a
+  # gate.
+  zanadir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: MustacheCase/zanadir-action@2cc2be8f0565dd5101fe54652398ad4005eff8ec # v1.45
+        with:
+          dir: .
