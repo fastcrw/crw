@@ -1361,9 +1361,16 @@ fn ua_override_params(user_agent: &str, accept_language: Option<&str>) -> serde_
 /// headers Chrome sends, even when the UA is the browser's own string.
 fn chrome_ua_metadata(user_agent: &str) -> Option<serde_json::Value> {
     if !is_browser_ua(user_agent)
-        || ["Edg", "OPR/", "HeadlessChrome/"]
-            .iter()
-            .any(|t| user_agent.contains(t))
+        || [
+            "Edg",
+            "OPR/",
+            "HeadlessChrome/",
+            "SamsungBrowser/",
+            "Vivaldi/",
+            "YaBrowser/",
+        ]
+        .iter()
+        .any(|t| user_agent.contains(t))
     {
         return None;
     }
@@ -6456,6 +6463,7 @@ mod tests {
             "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0",
+            "Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36",
             "Mozilla/5.0 (X11; Linux x86_64) Chrome/ Safari/537.36",
             "Mozilla/5.0 (X11; Linux x86_64) Chrome/156.\u{e9} Safari/537.36",
         ] {
