@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crw_core::config::LlmConfig;
 use crw_core::error::CrwError;
 use crw_core::evidence::{Basis, BasisWarning};
 use crw_core::types::{ExtractOptions, LlmUsage, OutputFormat, ScrapeRequest};
@@ -165,6 +166,20 @@ pub(crate) async fn prepare_extract(
              llm_api_key in the request body"
                 .into(),
         ));
+    }
+    // A schema that cannot carry evidence fails the same way on every URL, so
+    // refuse it here as a 400 instead of a failed job after every page fetch.
+    // `max_tokens` is server config only: no request field overrides it.
+    if basis && let Some(schema) = req.schema.as_ref() {
+        let max_tokens = state
+            .config
+            .extraction
+            .llm
+            .as_ref()
+            .map_or_else(|| LlmConfig::default().max_tokens, |llm| llm.max_tokens);
+        if let Some(reason) = crw_extract::basis_reject_reason(schema, max_tokens) {
+            return Err(CrwError::InvalidRequest(reason));
+        }
     }
 
     // Per-URL preflight. Each SSRF check does a DNS lookup, so a serial loop over
@@ -511,10 +526,36 @@ mod tests {
     async fn basis_with_a_schema_succeeds() {
         let state = state_with_llm();
         let mut req = bare_req(vec![PUBLIC_IP_URL]);
-        req.schema = Some(serde_json::json!({"type": "object"}));
+        req.schema = Some(serde_json::json!({
+            "type": "object",
+            "properties": {"name": {"type": "string"}}
+        }));
         req.basis = Some(true);
         let prepared = prepare_extract(&state, req).await.unwrap();
         assert!(prepared.template.basis);
+    }
+
+    #[tokio::test]
+    async fn basis_with_a_schema_that_cannot_carry_it_is_rejected_upfront() {
+        // Used to be accepted, fetch every page, then fail the whole job.
+        let state = state_with_llm();
+        for (schema, needle) in [
+            (serde_json::json!({}), "of type 'object'"),
+            (
+                serde_json::json!({"type": "object"}),
+                "at least one top-level scalar property",
+            ),
+        ] {
+            let mut req = bare_req(vec![PUBLIC_IP_URL]);
+            req.schema = Some(schema);
+            req.basis = Some(true);
+            let err = match prepare_extract(&state, req).await {
+                Ok(_) => panic!("expected an error"),
+                Err(e) => e,
+            };
+            assert!(matches!(err, CrwError::InvalidRequest(_)));
+            assert!(err_msg(err).contains(needle));
+        }
     }
 
     #[tokio::test]
