@@ -1367,11 +1367,15 @@ fn chrome_ua_metadata(user_agent: &str) -> Option<serde_json::Value> {
     {
         return None;
     }
-    let version = user_agent.split("Chrome/").nth(1)?.split(' ').next()?;
-    let major = version
-        .split('.')
+    // Digits and dots only: Chrome answers the override with "Invalid brand
+    // version string" when a hint holds a character a header cannot carry.
+    let version = user_agent
+        .split("Chrome/")
+        .nth(1)?
+        .split(' ')
         .next()
-        .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()))?;
+        .filter(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))?;
+    let major = version.split('.').next().filter(|m| !m.is_empty())?;
     // (platform, platformVersion, architecture)
     let (platform, platform_version, architecture) = if user_agent.contains("Android") {
         ("Android", "10.0.0", "")
@@ -6453,6 +6457,7 @@ mod tests {
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0",
             "Mozilla/5.0 (X11; Linux x86_64) Chrome/ Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64) Chrome/156.\u{e9} Safari/537.36",
         ] {
             assert!(chrome_ua_metadata(ua).is_none(), "{ua}");
         }
