@@ -562,18 +562,9 @@ fn strip_tag_blocks(html: &str, tag: &str) -> String {
 
 // ── Cloudflare challenge detection ───────────────────────────────────
 
-/// Detect a Cloudflare anti-bot challenge / interstitial in the response.
-///
-/// Strategy: a single weak marker is not enough — most marketing pages
-/// reference Cloudflare somewhere. We require either a *strong* marker
-/// (uniquely tied to the challenge interstitial) or a *combination* of
-/// two weak markers. This keeps false positives low while still catching
-/// the JS-challenge HTML LightPanda fails to solve.
-///
-/// Pair with [`is_cloudflare_mitigated_header`] which uses the
-/// `cf-mitigated` response header — that signal is independent of body
-/// content and is the most reliable indicator.
-pub fn looks_like_cloudflare_challenge(html: &str) -> bool {
+/// True when the page carries a marker only a Cloudflare challenge writes, also
+/// when that challenge is a fragment inside a real page.
+pub(crate) fn has_strong_cloudflare_marker(html: &str) -> bool {
     // Strong markers appear ONLY on the interstitial and can sit deep in the
     // body of a large managed-challenge page — measured at byte ~128k of a 275k
     // Glassdoor "Just a moment" page, inside a
@@ -610,7 +601,22 @@ pub fn looks_like_cloudflare_challenge(html: &str) -> bool {
         "_cf_chl_opt", // substring of window._cf_chl_opt / __cf_chl_managed_tk__
         "__cf_chl_managed_tk__",
     ];
-    if STRONG.iter().any(|m| strong_src.contains(m)) {
+    STRONG.iter().any(|m| strong_src.contains(m))
+}
+
+/// Detect a Cloudflare anti-bot challenge / interstitial in the response.
+///
+/// Strategy: a single weak marker is not enough — most marketing pages
+/// reference Cloudflare somewhere. We require either a *strong* marker
+/// (uniquely tied to the challenge interstitial) or a *combination* of
+/// two weak markers. This keeps false positives low while still catching
+/// the JS-challenge HTML LightPanda fails to solve.
+///
+/// Pair with [`is_cloudflare_mitigated_header`] which uses the
+/// `cf-mitigated` response header — that signal is independent of body
+/// content and is the most reliable indicator.
+pub fn looks_like_cloudflare_challenge(html: &str) -> bool {
+    if has_strong_cloudflare_marker(html) {
         return !is_real_page_embedding_challenge(html);
     }
 

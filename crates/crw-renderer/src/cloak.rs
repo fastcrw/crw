@@ -337,7 +337,9 @@ impl PageFetcher for CloakRenderer {
                 // clears the challenge, the real upstream may legitimately return
                 // 403/451 (paywall/geo) with usable content, which the caller's
                 // own `r_ok` (content-quality, not status) accepts. The status is
-                // preserved in `status_code`.
+                // preserved in `status_code`. The one status check: a challenge
+                // marker on an error answer is the site's own challenge page,
+                // not a real page that embeds a challenged fragment.
                 //
                 // The length floor is the second criterion because the sidecar
                 // FAILS OPEN with an empty 200 on load-shed, on timeout and on any
@@ -362,6 +364,8 @@ impl PageFetcher for CloakRenderer {
                 // been accepted downstream is rejected here.
                 Ok((status, body, metered, _))
                     if !crate::detector::looks_like_cloudflare_challenge(&body)
+                        && ((200..300).contains(&status)
+                            || !crate::detector::has_strong_cloudflare_marker(&body))
                         && crate::html_body_text_len(&body)
                             >= crate::FallbackRenderer::MIN_RENDERED_TEXT_LEN =>
                 {
@@ -809,6 +813,37 @@ mod tests {
                  tell it apart from a site that is still challenged; got {m}"
             ),
             other => panic!("expected RendererError, got {other:?}"),
+        }
+    }
+
+    // A page with its own title and long text that holds a challenge marker is
+    // a real page on a 200 and the site's own challenge page on a 403.
+    #[tokio::test]
+    async fn embedded_challenge_marker_is_accepted_only_on_success() {
+        let body = format!(
+            "<html><head><title>Markets | Example News</title></head><body>\
+             <script>window._cf_chl_opt = {{}};</script><p>{}</p></body></html>",
+            "Stocks rose on Friday as investors weighed new data. ".repeat(100)
+        );
+        for (status, accepted) in [(200, true), (403, false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/page"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body.clone()))
+                .mount(&server)
+                .await;
+            let r = renderer(&server.uri());
+            let out = r
+                .fetch(
+                    &format!("{}/page", server.uri()),
+                    &HashMap::new(),
+                    None,
+                    Deadline::from_request_ms(30_000),
+                )
+                .await;
+            assert_eq!(out.is_ok(), accepted, "{status}");
+            // A refused session must not be kept for the host.
+            assert_eq!(r.sessid_map.lock().unwrap().is_empty(), !accepted);
         }
     }
 
