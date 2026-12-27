@@ -2,6 +2,20 @@
 
 All notable changes to CRW are documented here.
 
+## [0.61.1](https://github.com/fastcrw/crw/compare/v0.61.0...v0.61.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **antibot:** keep a challenge page with an error status blocked ([d544881](https://github.com/fastcrw/crw/commit/d544881fcd615adcb9dd1d742326ce21a8bc0423))
+* **antibot:** stop flagging real pages that embed a challenged fragment ([5cf29b9](https://github.com/fastcrw/crw/commit/5cf29b99010cc2da3461130ea10cfe4aa4186e00))
+* **cdp:** send no Chrome client hints for other Chromium browsers ([f52fe81](https://github.com/fastcrw/crw/commit/f52fe81dcf652a2a8016bcf97401dbea62fdf8dd))
+* **cloak:** refuse a challenge page that comes with an error status ([bd0ad2f](https://github.com/fastcrw/crw/commit/bd0ad2f9f84b478f8d8f48e08b73c3766b1b3e96))
+* **extract:** refuse a schema that cannot carry basis at submit ([702472e](https://github.com/fastcrw/crw/commit/702472e95f55400f888d9cbf31278c773f40f39e))
+* **renderer:** send client hints that match an overridden Chrome UA ([77f3772](https://github.com/fastcrw/crw/commit/77f3772b030d60e9b30c8ce516bf79b92f885b44))
+* **renderer:** skip client hints for a malformed Chrome version ([d0f7a87](https://github.com/fastcrw/crw/commit/d0f7a87883b3a59010496d928beaf655847b7e1b))
+* **scrape:** give network body reads their own timeout ([05c6f97](https://github.com/fastcrw/crw/commit/05c6f977bd3660e035fd82f15aee22ac4f0ca50c))
+
 ## [0.61.0](https://github.com/fastcrw/crw/compare/v0.60.1...v0.61.0) (2026-12-23)
 
 
