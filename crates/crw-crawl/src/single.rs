@@ -2694,9 +2694,12 @@ pub(crate) fn classify_block(
         "__cf_chl_managed_tk__",
     ];
     //
-    // Except when the page is real and only embeds a challenged fragment.
+    // Except when the page is real and only embeds a challenged fragment. Only
+    // on a 2xx: a site's own challenge page can carry its title and a long
+    // header and footer too, but it comes with an error status.
     if CF_STRONG_MARKERS.iter().any(|m| html.contains(m))
-        && !crw_renderer::detector::is_real_page_embedding_challenge(html)
+        && !((200..300).contains(&status)
+            && crw_renderer::detector::is_real_page_embedding_challenge(html))
     {
         return Some(BlockOutcome {
             vendor: "cloudflare".to_string(),
@@ -3536,19 +3539,21 @@ mod tests {
             r#"<html><head><title>Markets close higher | Example News</title></head><body><div class="trending"><script>window._cf_chl_opt = {{cType: 'managed'}};</script></div><article>{body}</article></body></html>"#
         );
         let md = "Stocks rose on Friday as investors weighed new data.\n".repeat(100);
-        assert!(
+        let classify = |status| {
             classify_block(
-                200,
+                status,
                 Some("text/html"),
                 &html,
                 Some(&md),
                 false,
                 THRESH,
                 "https://example.com/",
-                None
+                None,
             )
-            .is_none()
-        );
+        };
+        assert!(classify(200).is_none());
+        // The same page as an error answer is a branded challenge page.
+        assert_eq!(classify(403).unwrap().vendor, "cloudflare");
     }
 
     #[test]
