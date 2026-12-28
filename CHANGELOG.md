@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.61.2](https://github.com/fastcrw/crw/compare/v0.61.1...v0.61.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **antibot:** report a press-and-hold captcha page as blocked ([743b78c](https://github.com/fastcrw/crw/commit/743b78cd511d441d9e7135ddcba825bf8af4ec24))
+
 ## [0.61.1](https://github.com/fastcrw/crw/compare/v0.61.0...v0.61.1) (2026-12-27)
 
 
