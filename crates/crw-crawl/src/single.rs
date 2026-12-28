@@ -2803,6 +2803,21 @@ pub(crate) fn classify_block(
             reason: "Vercel security checkpoint".to_string(),
         });
     }
+    // PerimeterX's press-and-hold page ("Robot or human?") is an HTTP 200 whose
+    // prose and footer links extract to ~530 bytes, over the guard below, so it
+    // shipped as `success: true` and was billed. The captcha container alone is
+    // not enough: a site can lay it over a page that loaded, and that page is
+    // content. Require little text too, and a small document (the wall is 19 KB),
+    // because a caller's selector can cut a loaded page down to a short markdown.
+    if html.len() <= 50_000
+        && (html.contains(r#"id="px-captcha""#) || html.contains("id='px-captcha'"))
+        && markdown.is_none_or(|m| m.trim().len() < 2_000)
+    {
+        return Some(BlockOutcome {
+            vendor: "perimeterx".to_string(),
+            reason: "PerimeterX press-and-hold captcha".to_string(),
+        });
+    }
     // Fifth instance of the same trap as the four strong-marker arms above, and the
     // one prod actually pays for. A registrar parking / marketplace / default-server
     // page is HTTP 200, so `ScrapeData::http_error()` clears it, and it renders 300 to
@@ -3923,6 +3938,44 @@ limited to access to our extensive developer APIs.</p>
         )
         .expect("vercel checkpoint must be flagged even with substantial markdown");
         assert_eq!(b.vendor, "vercel");
+    }
+
+    #[test]
+    fn classify_block_perimeterx_captcha_over_markdown_guard() {
+        // Captured live 2026-12-28 from a retail product page: HTTP 200, 532
+        // bytes of markdown, returned as a billed success.
+        let html = r#"<html lang="en"><head><title>Robot or human?</title></head><body>
+            <h1>Robot or human?</h1><div id="px-captcha"></div></body></html>"#;
+        let md = "# Robot or human?\n\nActivate and hold the button to confirm that \
+            you’re human. Thank You!\n\n* * *\n\n[Terms of Use](https://example.com/terms) \
+            [Privacy Policy](https://example.com/privacy)";
+        assert!(md.len() >= THRESH, "the fixture must exceed the guard");
+        let classify = |html: &str, md: &str| {
+            classify_block(
+                200,
+                Some("text/html"),
+                html,
+                Some(md),
+                false,
+                THRESH,
+                "https://example.com/",
+                None,
+            )
+        };
+        let b = classify(html, md).expect("the captcha page must be a block");
+        assert_eq!(b.vendor, "perimeterx");
+
+        // A captcha laid over a page that loaded is still that page.
+        assert!(classify(html, &"Real product copy. ".repeat(200)).is_none());
+        // So is a loaded page that a selector cut down to a few words.
+        let loaded = html.replace(
+            "</body>",
+            &format!("{}</body>", "<p>copy</p>".repeat(5_000)),
+        );
+        assert!(classify(&loaded, md).is_none());
+        // Text about the captcha is not the captcha.
+        let article = "<html><body><p>The widget mounts in a px-captcha div.</p></body></html>";
+        assert!(classify(article, md).is_none());
     }
 
     #[test]
