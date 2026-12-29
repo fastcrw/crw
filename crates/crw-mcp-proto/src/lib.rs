@@ -192,10 +192,49 @@ fn max_length_default_note(default_max_length: usize, approx: bool) -> String {
     }
 }
 
-/// The MCP tool list. `default_max_length` is the deployment's
-/// `[mcp] default_max_length`, stated in each `maxLength` description so an
-/// agent reads the cap that actually applies to a call without `maxLength`.
-pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
+/// Deployment values that `tools/list` states in its schema descriptions.
+///
+/// `default_max_length` is `[mcp] default_max_length`; `crawl_max_depth` and
+/// `crawl_max_pages` are `[crawler] default_max_depth` / `default_max_pages`,
+/// the limits a `crw_crawl` call that omits `maxDepth` / `maxPages` gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolDefaults {
+    /// Cap applied to a call that carries no `maxLength` (`[mcp] default_max_length`).
+    pub default_max_length: usize,
+    /// BFS depth a crawl request that omits `maxDepth` gets (`[crawler] default_max_depth`).
+    pub crawl_max_depth: u32,
+    /// Page cap a crawl request that omits `maxPages` gets (`[crawler] default_max_pages`).
+    pub crawl_max_pages: u32,
+}
+
+impl Default for ToolDefaults {
+    fn default() -> Self {
+        Self {
+            default_max_length: DEFAULT_MAX_LENGTH,
+            crawl_max_depth: DEFAULT_CRAWL_MAX_DEPTH,
+            crawl_max_pages: DEFAULT_CRAWL_MAX_PAGES,
+        }
+    }
+}
+
+/// A bare `default_max_length` keeps the built-in crawl defaults. Existing
+/// callers that only know `[mcp] default_max_length` can keep passing it.
+impl From<usize> for ToolDefaults {
+    fn from(default_max_length: usize) -> Self {
+        Self {
+            default_max_length,
+            ..Self::default()
+        }
+    }
+}
+
+/// The MCP tool list. `defaults` are the deployment's configured defaults,
+/// stated in the `maxLength` and `crw_crawl` `maxDepth` / `maxPages`
+/// descriptions so an agent reads the numbers that actually apply to a call
+/// that omits them.
+pub fn tool_definitions(proxy_mode: bool, defaults: impl Into<ToolDefaults>) -> Value {
+    let defaults = defaults.into();
+    let default_max_length = defaults.default_max_length;
     let mut tools = vec![
         json!({
             "name": "crw_scrape",
@@ -304,11 +343,11 @@ pub fn tool_definitions(proxy_mode: bool, default_max_length: usize) -> Value {
                     },
                     "maxDepth": {
                         "type": "integer",
-                        "description": "Max crawl depth (default 2)"
+                        "description": format!("Max crawl depth (default {})", defaults.crawl_max_depth)
                     },
                     "maxPages": {
                         "type": "integer",
-                        "description": "Max pages to crawl (default 10)"
+                        "description": format!("Max pages (default {})", defaults.crawl_max_pages)
                     },
                     "jsonSchema": {
                         "type": "object",
@@ -817,9 +856,10 @@ pub enum ProtocolResult {
 /// `false` only when the operator opted into `[mcp] hide_extract_without_llm` and
 /// no `[extraction.llm]` is configured; proxy callers pass `true`.
 ///
-/// `default_max_length` is the deployment's `[mcp] default_max_length` (the same
-/// value passed to [`apply_bounds`]); `tools/list` states it in each `maxLength`
-/// description.
+/// `defaults` are the deployment's configured defaults ([`ToolDefaults`]):
+/// `[mcp] default_max_length` (the same value passed to [`apply_bounds`]) and
+/// the `[crawler]` crawl defaults; `tools/list` states them in the `maxLength`
+/// and `crw_crawl` descriptions.
 pub fn handle_protocol_method(
     server_name: &str,
     server_version: &str,
@@ -827,8 +867,9 @@ pub fn handle_protocol_method(
     proxy_mode: bool,
     search_available: bool,
     extract_available: bool,
-    default_max_length: usize,
+    defaults: impl Into<ToolDefaults>,
 ) -> ProtocolResult {
+    let defaults = defaults.into();
     if req.jsonrpc != "2.0" {
         let id = req.id.clone().unwrap_or(Value::Null);
         return ProtocolResult::Response(JsonRpcResponse::error(
@@ -868,7 +909,7 @@ pub fn handle_protocol_method(
 
         "tools/list" => {
             let id = req.id.clone().unwrap_or(Value::Null);
-            let mut defs = tool_definitions(proxy_mode, default_max_length);
+            let mut defs = tool_definitions(proxy_mode, defaults);
             if let Some(tools) = defs.get_mut("tools").and_then(Value::as_array_mut) {
                 tools.retain(|t| {
                     let name = t["name"].as_str().unwrap_or_default();
@@ -951,6 +992,14 @@ pub fn tool_result_response(
 pub const DEFAULT_MAX_LENGTH: usize = 15_000;
 /// Default cap on the number of URLs `crw_map` returns to the model.
 pub const DEFAULT_MAP_LIMIT: usize = 100;
+/// Built-in crawl depth (`[crawler] default_max_depth`): what a `crw_crawl`
+/// call without `maxDepth` gets. The server's config can lower or raise it;
+/// the crawl still clamps any depth to 10.
+pub const DEFAULT_CRAWL_MAX_DEPTH: u32 = 2;
+/// Built-in crawl page cap (`[crawler] default_max_pages`): what a `crw_crawl`
+/// call without `maxPages` gets. The server's config can lower or raise it;
+/// the crawl still clamps any cap to 1,000.
+pub const DEFAULT_CRAWL_MAX_PAGES: u32 = 100;
 
 /// Large string fields on a serialized `ScrapeData` (camelCase) worth truncating.
 const SCRAPE_TEXT_FIELDS: &[&str] = &[
@@ -4495,6 +4544,77 @@ mod tests {
         let props = &crawl["inputSchema"]["properties"];
         assert_eq!(props["maxDepth"]["type"], "integer");
         assert_eq!(props["maxPages"]["type"], "integer");
+    }
+
+    /// The `crw_crawl` schema states the configured `[crawler]` defaults, not
+    /// a hard-coded "default 10" that no server uses (issue #948).
+    #[test]
+    fn crw_crawl_descriptions_state_the_configured_crawl_defaults() {
+        let default_desc = |defs: &Value, field: &str| {
+            tool_by_name(defs, "crw_crawl")["inputSchema"]["properties"][field]["description"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        // Built-in defaults: depth 2, 100 pages (the `[crawler]` config
+        // defaults, not the old 10).
+        let builtin = tool_definitions(false, DEFAULT_MAX_LENGTH);
+        assert_eq!(
+            default_desc(&builtin, "maxDepth"),
+            "Max crawl depth (default 2)"
+        );
+        assert_eq!(
+            default_desc(&builtin, "maxPages"),
+            "Max pages (default 100)"
+        );
+
+        // A deployment's configured values are stated instead.
+        let configured = tool_definitions(
+            false,
+            ToolDefaults {
+                default_max_length: DEFAULT_MAX_LENGTH,
+                crawl_max_depth: 3,
+                crawl_max_pages: 25,
+            },
+        );
+        assert_eq!(
+            default_desc(&configured, "maxDepth"),
+            "Max crawl depth (default 3)"
+        );
+        assert_eq!(
+            default_desc(&configured, "maxPages"),
+            "Max pages (default 25)"
+        );
+
+        // `tools/list` goes through the same path.
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(1)),
+            method: "tools/list".into(),
+            params: json!({}),
+        };
+        let ProtocolResult::Response(resp) = handle_protocol_method(
+            "crw",
+            "0",
+            &req,
+            false,
+            true,
+            true,
+            ToolDefaults {
+                default_max_length: DEFAULT_MAX_LENGTH,
+                crawl_max_depth: 4,
+                crawl_max_pages: 60,
+            },
+        ) else {
+            panic!("tools/list must produce a response");
+        };
+        let listed = resp.result.unwrap();
+        assert_eq!(
+            default_desc(&listed, "maxDepth"),
+            "Max crawl depth (default 4)"
+        );
+        assert_eq!(default_desc(&listed, "maxPages"), "Max pages (default 60)");
     }
 
     #[test]

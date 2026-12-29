@@ -299,7 +299,11 @@ pub async fn handle_request(state: &AppState, req: JsonRpcRequest) -> Option<Jso
         false,
         state.searxng.is_some(),
         state.config.mcp_extract_available(),
-        state.config.mcp.default_max_length,
+        crw_core::mcp::ToolDefaults {
+            default_max_length: state.config.mcp.default_max_length,
+            crawl_max_depth: state.config.crawler.default_max_depth,
+            crawl_max_pages: state.config.crawler.default_max_pages,
+        },
     ) {
         ProtocolResult::Response(resp) => return Some(resp),
         ProtocolResult::Notification => return None,

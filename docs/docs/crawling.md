@@ -146,7 +146,7 @@ Poll response:
 
 ## Parameters
 
-> **Defaults depend on how you call it.** The server defaults `maxDepth` to `2` and `maxPages` to `100` when a raw HTTP request omits them (the table below). The official Python and TypeScript SDKs use lower client-side defaults instead (`maxDepth: 2`, `maxPages: 10`) and always send them explicitly — see [SDK Reference](/docs/sdk-reference#crawl). Neither number is wrong; they are just set at different layers.
+> **Defaults depend on how you call it.** The server defaults `maxDepth` to `[crawler] default_max_depth` (`2`) and `maxPages` to `[crawler] default_max_pages` (`100`) when a raw HTTP request omits them (the table below); set those keys in `[crawler]` to change what an omitted field gets. The official Python and TypeScript SDKs use lower client-side defaults instead (`maxDepth: 2`, `maxPages: 10`) and always send them explicitly — see [SDK Reference](/docs/sdk-reference#crawl). Neither number is wrong; they are just set at different layers.
 
 > **Ceilings are clamped, not rejected.** `maxDepth` above `10` is silently clamped to `10`, and `maxPages` above `1000` is silently clamped to `1000` — the request still succeeds, it just runs at the ceiling instead of the value you sent.
 

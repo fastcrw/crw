@@ -458,7 +458,11 @@ async fn mcp_surface_check(
         false,
         search_available,
         config.mcp_extract_available(),
-        config.mcp.default_max_length,
+        crw_core::mcp::ToolDefaults {
+            default_max_length: config.mcp.default_max_length,
+            crawl_max_depth: config.crawler.default_max_depth,
+            crawl_max_pages: config.crawler.default_max_pages,
+        },
     ) {
         crw_core::mcp::ProtocolResult::Response(resp) => {
             let count = resp

@@ -215,10 +215,11 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
 
     // Spawn the crawl task
     // One config load for both extraction knobs the crawl has to match the
-    // single-scrape path on.
-    let crawl_extraction_cfg = crw_core::config::AppConfig::load()
-        .unwrap_or_default()
-        .extraction;
+    // single-scrape path on, and for the crawler defaults CrawlOptions carries
+    // (the CLI always passes explicit `--depth`/`--limit` values, so these are
+    // the same values the server would use if the flags were omitted).
+    let crawl_config = crw_core::config::AppConfig::load().unwrap_or_default();
+    let crawl_extraction_cfg = &crawl_config.extraction;
     let crawl_opts = CrawlOptions {
         id,
         req: crawl_req,
@@ -237,6 +238,8 @@ pub async fn run(mut args: CrawlArgs) -> Result<(), CmdError> {
         final_url_screen: None,
         normalize_tables: crawl_extraction_cfg.normalize_tables,
         only_main_content_default: crawl_extraction_cfg.only_main_content,
+        default_max_depth: crawl_config.crawler.default_max_depth,
+        default_max_pages: crawl_config.crawler.default_max_pages,
     };
 
     let crawl_handle = tokio::spawn(async move {
