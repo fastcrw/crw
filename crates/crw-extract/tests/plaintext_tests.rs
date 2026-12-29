@@ -38,3 +38,12 @@ fn plaintext_strips_all_tags() {
     assert!(text.contains("link"));
     assert!(!text.contains("<"));
 }
+
+#[test]
+fn plaintext_separates_adjacent_elements() {
+    let html = "<main><h1>Opening hours</h1><p>Shop closes at 17:00.</p><ul><li>Monday</li><li>Tuesday</li></ul><table><tr><th>Item</th><th>Price</th></tr><tr><td>Tent</td><td>€1,299.00</td></tr><tr><td>Stove</td><td>€45.00</td></tr></table><p>Call<br>us</p></main>";
+    assert_eq!(
+        html_to_plaintext(html),
+        "Opening hours\nShop closes at 17:00.\nMonday\nTuesday\nItem Price\nTent €1,299.00\nStove €45.00\nCall\nus"
+    );
+}
