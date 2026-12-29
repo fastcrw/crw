@@ -452,7 +452,7 @@ timeout_ms = 60000           # LLM budget for one JSON extraction; basis mode ge
 # parse_timeout_ms = 30000      # wall-clock timeout per parse; 0 disables
 # max_decompressed_bytes = 104857600  # 100 MiB decompression-bomb guard; 0 disables
 # sandbox = false            # isolate each parse in a child process (Unix only)
-# sandbox_memory_bytes = 536870912   # RLIMIT_AS for sandbox child (Unix); 512 MiB
+# sandbox_memory_bytes = 671088640   # RLIMIT_AS for sandbox child (Unix); 640 MiB
 
 # MCP tool-response shaping (self-hosted). Strips credit-billing fields
 # (`creditCost` / `creditsUsed`) from MCP tool results — saves context tokens

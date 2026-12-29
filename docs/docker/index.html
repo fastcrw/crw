@@ -556,7 +556,7 @@ rendering to be handled by Chrome (or fail entirely if Chrome is not enabled).</
     memswap_limit: 2g    # prevents swap escape — set equal to mem_limit
     pids_limit: 512</code></pre>
 <p>The bundled <code>docker-compose.yml</code> already includes these limits (sized for the PDF
-sandbox: <code>base + 2 × 512 MiB sandbox children ≈ 1.3 GiB &lt; 2 GiB</code>). Adjust down
+sandbox: <code>base + 2 × 640 MiB sandbox children ≈ 1.6 GiB &lt; 2 GiB</code>). Adjust down
 if the PDF parser (<code>[document]</code>) is disabled or <code>max_concurrent_parses</code> is reduced.</p>
 <p>crw uses ~14 MB idle and ~66 MB under heavy load (50 concurrent requests). The 2 GB
 ceiling in the bundled file is dominated by the PDF sandbox children, not the engine
