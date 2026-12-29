@@ -1,19 +1,86 @@
-use scraper::Html;
+use ego_tree::iter::Edge;
+use scraper::{Html, Node};
+
+/// Elements whose boundaries start a new line in the plain-text output.
+const BLOCK_TAGS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "br",
+    "dd",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "tfoot",
+    "thead",
+    "tr",
+    "ul",
+];
 
 /// Extract plain text from HTML, collapsing whitespace.
+///
+/// Block-level element boundaries (and `<br>`) become line breaks and table
+/// cells are separated by a space, so adjacent elements never run together.
 pub fn html_to_plaintext(html: &str) -> String {
     let document = Html::parse_document(html);
-    let text: String = document.root_element().text().collect();
-    // Collapse whitespace.
+    let mut text = String::new();
+    for edge in document.root_element().traverse() {
+        match edge {
+            Edge::Open(node) => match node.value() {
+                Node::Text(t) => text.push_str(t),
+                Node::Element(el) if BLOCK_TAGS.contains(&el.name()) => text.push('\n'),
+                _ => {}
+            },
+            Edge::Close(node) => {
+                if let Node::Element(el) = node.value() {
+                    match el.name() {
+                        "br" => {}
+                        n if BLOCK_TAGS.contains(&n) => text.push('\n'),
+                        "td" | "th" => text.push(' '),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    // Collapse whitespace; a newline replaces a pending trailing space.
     let mut result = String::with_capacity(text.len());
     let mut prev_was_space = true;
     for ch in text.chars() {
         if ch.is_whitespace() {
             if ch == '\n' {
-                if !prev_was_space {
-                    result.push('\n');
-                    prev_was_space = true;
+                if result.ends_with(' ') {
+                    result.pop();
                 }
+                if !result.is_empty() && !result.ends_with('\n') {
+                    result.push('\n');
+                }
+                prev_was_space = true;
             } else if !prev_was_space {
                 result.push(' ');
                 prev_was_space = true;
