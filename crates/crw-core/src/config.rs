@@ -243,7 +243,7 @@ pub struct DocumentConfig {
     /// Hard address-space limit (bytes) for a sandbox child (`RLIMIT_AS`). The
     /// child is aborted by the OS if it allocates beyond this — the ultimate
     /// backstop against memory-DoS even if the decompression guard is bypassed.
-    /// Default 512 MiB.
+    /// Default 640 MiB.
     pub sandbox_memory_bytes: u64,
 }
 
@@ -260,7 +260,7 @@ impl Default for DocumentConfig {
             parse_timeout_ms: 30_000,
             max_decompressed_bytes: 104_857_600, // 100 MiB
             sandbox: false,
-            sandbox_memory_bytes: 536_870_912, // 512 MiB
+            sandbox_memory_bytes: 671_088_640, // 640 MiB
         }
     }
 }
@@ -4698,7 +4698,7 @@ search_backend_url = "http://from-file:8080"
         assert_eq!(d.parse_timeout_ms, 30_000);
         assert_eq!(d.max_decompressed_bytes, 104_857_600, "100 MiB");
         assert!(!d.sandbox);
-        assert_eq!(d.sandbox_memory_bytes, 536_870_912, "512 MiB");
+        assert_eq!(d.sandbox_memory_bytes, 671_088_640, "640 MiB");
     }
 
     #[test]

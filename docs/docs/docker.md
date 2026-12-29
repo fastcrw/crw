@@ -240,7 +240,7 @@ services:
 ```
 
 The bundled `docker-compose.yml` already includes these limits (sized for the PDF
-sandbox: `base + 2 × 512 MiB sandbox children ≈ 1.3 GiB < 2 GiB`). Adjust down
+sandbox: `base + 2 × 640 MiB sandbox children ≈ 1.6 GiB < 2 GiB`). Adjust down
 if the PDF parser (`[document]`) is disabled or `max_concurrent_parses` is reduced.
 
 crw uses ~14 MB idle and ~66 MB under heavy load (50 concurrent requests). The 2 GB

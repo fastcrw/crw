@@ -331,8 +331,8 @@ max_decompressed_bytes = 104857600
 # hosts that accept untrusted uploads.
 sandbox = false
 # Hard address-space limit (bytes) for a sandbox child (RLIMIT_AS). Aborted by
-# the OS if exceeded — the ultimate memory-DoS backstop. Default 512 MiB.
-sandbox_memory_bytes = 536870912
+# the OS if exceeded — the ultimate memory-DoS backstop. Default 640 MiB.
+sandbox_memory_bytes = 671088640
 
 [mcp]
 # Strip credit-billing fields (`creditCost` / `creditsUsed`) from every MCP
