@@ -110,6 +110,24 @@ impl Backend {
         }
     }
 
+    /// Defaults stated in the `tools/list` descriptions: `[mcp]
+    /// default_max_length` and the `[crawler]` crawl defaults. Proxy mode
+    /// cannot know the remote's crawler settings, so it states the built-in
+    /// crawl defaults (the remote enforces its own when a field is omitted).
+    fn tool_defaults(&self) -> crw_core::mcp::ToolDefaults {
+        match self {
+            Backend::Proxy {
+                default_max_length, ..
+            } => crw_core::mcp::ToolDefaults::from(*default_max_length),
+            #[cfg(feature = "mcp-embedded")]
+            Backend::Embedded { state } => crw_core::mcp::ToolDefaults {
+                default_max_length: state.config.mcp.default_max_length,
+                crawl_max_depth: state.config.crawler.default_max_depth,
+                crawl_max_pages: state.config.crawler.default_max_pages,
+            },
+        }
+    }
+
     /// Whether the extract tools should be advertised. Proxy: yes (the remote
     /// decides). Embedded: unless `[mcp] hide_extract_without_llm` hides them.
     fn extract_available(&self) -> bool {
@@ -139,7 +157,7 @@ impl Backend {
             self.is_proxy(),
             self.search_available(),
             self.extract_available(),
-            self.default_max_length(),
+            self.tool_defaults(),
         ) {
             ProtocolResult::Response(resp) => return Some(resp),
             ProtocolResult::Notification => return None,

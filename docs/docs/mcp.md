@@ -261,8 +261,8 @@ For cloud mode and file-based configs, continue in [MCP Client Setup](#mcp-clien
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `url` | string | **yes** | Starting URL |
-| `maxDepth` | integer | no | Max crawl depth (default: 2) |
-| `maxPages` | integer | no | Max pages (default: 10) |
+| `maxDepth` | integer | no | Max crawl depth (default: `[crawler] default_max_depth`, 2 unless configured) |
+| `maxPages` | integer | no | Max pages (default: `[crawler] default_max_pages`, 100 unless configured) |
 | `jsonSchema` | object | no | JSON schema for structured extraction |
 | `renderJs` | boolean | no | Enable JS rendering via a CDP browser |
 | `waitFor` | integer | no | ms to wait after page load |

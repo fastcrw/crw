@@ -536,6 +536,8 @@ impl AppState {
         let per_host_max_concurrent = self.config.crawler.per_host_max_concurrent;
         let normalize_tables = self.config.extraction.normalize_tables;
         let only_main_content_default = self.config.extraction.only_main_content;
+        let default_max_depth = self.config.crawler.default_max_depth;
+        let default_max_pages = self.config.crawler.default_max_pages;
         let http_retry_threshold_bytes = self.config.extraction.http_retry_threshold_bytes;
         let final_url_screen = self.final_url_screen();
 
@@ -578,6 +580,8 @@ impl AppState {
                         per_host_max_concurrent,
                         normalize_tables,
                         only_main_content_default,
+                        default_max_depth,
+                        default_max_pages,
                         http_retry_threshold_bytes,
                         final_url_screen: Some(final_url_screen),
                     })

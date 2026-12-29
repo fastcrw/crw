@@ -137,6 +137,8 @@ async fn crawl(renderer: Arc<FallbackRenderer>, url: String) -> CrawlState {
         per_host_max_concurrent: 1,
         normalize_tables: false,
         only_main_content_default: true,
+        default_max_depth: 2,
+        default_max_pages: 100,
         http_retry_threshold_bytes: 0,
         final_url_screen: None,
     })

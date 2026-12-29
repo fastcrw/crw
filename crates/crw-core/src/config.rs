@@ -1920,10 +1920,10 @@ fn default_ua() -> String {
         .into()
 }
 fn default_depth() -> u32 {
-    2
+    crate::mcp::DEFAULT_CRAWL_MAX_DEPTH
 }
 fn default_max_pages() -> u32 {
-    100
+    crate::mcp::DEFAULT_CRAWL_MAX_PAGES
 }
 fn default_job_ttl() -> u64 {
     3600

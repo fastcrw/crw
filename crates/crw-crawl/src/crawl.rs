@@ -53,6 +53,15 @@ pub struct CrawlOptions<'a> {
     /// From `ExtractionConfig::only_main_content`: what a crawl request that
     /// omits `onlyMainContent` gets, the same default a single scrape applies.
     pub only_main_content_default: bool,
+    /// From `CrawlerConfig::default_max_depth`: what a crawl request that omits
+    /// `maxDepth` gets. Clamped to the same 10-level ceiling as a requested
+    /// depth. Leaving it hardcoded meant the `[crawler]` config key was parsed
+    /// and defaulted but never read by the crawl path.
+    pub default_max_depth: u32,
+    /// From `CrawlerConfig::default_max_pages`: what a crawl request that omits
+    /// `maxPages` gets. Clamped to the same 1,000-page ceiling as a requested
+    /// cap.
+    pub default_max_pages: u32,
     /// From `ExtractionConfig::http_retry_threshold_bytes`. Same reason as
     /// `normalize_tables`: `classify_block` takes it, and a crawl that judged
     /// blocks differently from a single scrape of the same URL would bill the
@@ -80,6 +89,22 @@ pub fn blocklisted_redirect(
         reason: "the page redirected to a domain that is blacklisted and cannot be scraped"
             .to_string(),
     })
+}
+
+/// Resolve the crawl's effective depth and page cap: an explicit request value
+/// wins, else the configured `[crawler] default_max_depth` / `default_max_pages`.
+/// Both are clamped to the same ceilings as requested values (depth 10, pages
+/// 1,000) so a misconfigured default cannot lift the hard caps.
+fn effective_crawl_limits(
+    max_depth: Option<u32>,
+    max_pages: Option<u32>,
+    default_max_depth: u32,
+    default_max_pages: u32,
+) -> (u32, usize) {
+    (
+        max_depth.unwrap_or(default_max_depth).min(10),
+        max_pages.unwrap_or(default_max_pages).min(1000) as usize,
+    )
 }
 
 /// Validate that a URL is safe to fetch (scheme + host check).
@@ -246,12 +271,18 @@ async fn run_crawl_inner(opts: CrawlOptions<'_>) {
         per_host_max_concurrent,
         normalize_tables,
         only_main_content_default,
+        default_max_depth,
+        default_max_pages,
         http_retry_threshold_bytes,
         final_url_screen,
     } = opts;
 
-    let max_depth = req.max_depth.unwrap_or(2).min(10);
-    let max_pages = req.max_pages.unwrap_or(100).min(1000) as usize;
+    let (max_depth, max_pages) = effective_crawl_limits(
+        req.max_depth,
+        req.max_pages,
+        default_max_depth,
+        default_max_pages,
+    );
 
     // Per-crawl BYOP proxy pool (req.proxy_list, req.proxy_rotation). Takes
     // precedence over the server-config rotator. A malformed entry fails the
@@ -1635,13 +1666,13 @@ mod tests {
         ));
     }
 
-    /// Simulate the clamping logic from run_crawl
+    /// Simulate the clamping logic from run_crawl with the built-in defaults
     fn clamp_depth(max_depth: Option<u32>) -> u32 {
-        max_depth.unwrap_or(2).min(10)
+        effective_crawl_limits(max_depth, None, 2, 100).0
     }
 
     fn clamp_pages(max_pages: Option<u32>) -> usize {
-        max_pages.unwrap_or(100).min(1000) as usize
+        effective_crawl_limits(None, max_pages, 2, 100).1
     }
 
     #[test]
@@ -1662,6 +1693,18 @@ mod tests {
     #[test]
     fn crawl_default_pages() {
         assert_eq!(clamp_pages(None), 100);
+    }
+
+    #[test]
+    fn crawl_omitted_limits_use_the_configured_crawler_defaults() {
+        // `[crawler] default_max_depth` / `default_max_pages` replace the
+        // built-in 2 / 100 when the request omits the field.
+        assert_eq!(effective_crawl_limits(None, None, 1, 5), (1, 5));
+        // An explicit request value still wins over the configured default.
+        assert_eq!(effective_crawl_limits(Some(3), Some(7), 1, 5), (3, 7));
+        // A configured default is clamped by the same ceilings as a requested
+        // value, so it cannot lift the hard 10 / 1,000 caps.
+        assert_eq!(effective_crawl_limits(None, None, 50, 5000), (10, 1000));
     }
 
     // ─────────────────────────── normalize_url (additional) ───────────────────────────

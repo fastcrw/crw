@@ -495,8 +495,8 @@ Start an async BFS crawl. Returns a job ID — poll with crw_check_crawl_status.
 
 Parameters:
   url             string    required  Starting URL
-  maxDepth        number    opt       Max crawl depth (default: 2)
-  maxPages        number    opt       Max pages (default: 10 via MCP, 100 via REST)
+  maxDepth        number    opt       Max crawl depth (default: 2; [crawler] default_max_depth)
+  maxPages        number    opt       Max pages (default: 100; [crawler] default_max_pages)
   jsonSchema      object    opt       JSON Schema for per-page structured extraction
   renderJs        boolean   opt       Force JS rendering
   waitFor         number    opt       ms to wait after page load
