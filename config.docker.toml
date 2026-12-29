@@ -158,10 +158,10 @@ attempt_scanned = false
 max_upload_bytes = 52428800
 upload_concurrency = 2
 # Sized so concurrent sandbox children fit the container mem_limit (2g):
-# 2 × sandbox_memory_bytes (512 MiB) + engine base ≈ 1.3 GiB < 2 GiB.
+# 2 × sandbox_memory_bytes (640 MiB) + engine base ≈ 1.6 GiB < 2 GiB.
 max_concurrent_parses = 2
 parse_timeout_ms = 30000
 max_decompressed_bytes = 104857600
 # Docker images accept untrusted uploads → isolate parses by default.
 sandbox = true
-sandbox_memory_bytes = 536870912
+sandbox_memory_bytes = 671088640

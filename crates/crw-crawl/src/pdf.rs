@@ -70,7 +70,7 @@ fn limits() -> &'static ParseLimits {
         max_pages_cap: 0,
         max_decompressed_bytes: 104_857_600, // 100 MiB
         sandbox: false,
-        sandbox_memory_bytes: 536_870_912,
+        sandbox_memory_bytes: 671_088_640,
     })
 }
 
@@ -210,7 +210,7 @@ async fn parse_in_subprocess(
         // Bound the child's VIRTUAL address space so a legitimately small PDF
         // doesn't trip `RLIMIT_AS` and abort. pdf-inspector parses with rayon, and
         // glibc spawns up to 8×ncpu malloc arenas reserving ~64 MiB of virtual
-        // space EACH — on a multi-core host that alone blows past a 512 MiB
+        // space EACH — on a multi-core host that alone blows past a 640 MiB
         // `RLIMIT_AS`, the alloc fails, the child SIGABRTs, and the parent
         // misreports it as `pdf_too_large`. Capping arenas + rayon threads keeps
         // virtual usage far under the cap while real RSS stays tiny.
