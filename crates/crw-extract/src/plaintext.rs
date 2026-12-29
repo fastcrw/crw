@@ -93,6 +93,35 @@ pub fn html_to_plaintext(html: &str) -> String {
     result.trim().to_string()
 }
 
+/// Text of the document with no separators added at element boundaries.
+///
+/// Used only as a scoring candidate for the markdown fallback, whose selection
+/// was tuned on this exact shape; the `plainText` format uses
+/// [`html_to_plaintext`].
+pub fn html_to_flat_text(html: &str) -> String {
+    let document = Html::parse_document(html);
+    let text: String = document.root_element().text().collect();
+    let mut result = String::with_capacity(text.len());
+    let mut prev_was_space = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if ch == '\n' {
+                if !prev_was_space {
+                    result.push('\n');
+                    prev_was_space = true;
+                }
+            } else if !prev_was_space {
+                result.push(' ');
+                prev_was_space = true;
+            }
+        } else {
+            result.push(ch);
+            prev_was_space = false;
+        }
+    }
+    result.trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
