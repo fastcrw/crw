@@ -756,9 +756,9 @@ pub fn extract(opts: ExtractOptions<'_>) -> CrwResult<ScrapeData> {
 
                 // Alt 5: plaintext fallback.
                 let plain_md = {
-                    let text = plaintext::html_to_plaintext(&content_html);
+                    let text = plaintext::html_to_flat_text(&content_html);
                     if text.trim().is_empty() {
-                        plaintext::html_to_plaintext(&basic_cleaned)
+                        plaintext::html_to_flat_text(&basic_cleaned)
                     } else {
                         text
                     }
