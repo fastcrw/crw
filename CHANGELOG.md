@@ -2,6 +2,13 @@
 
 All notable changes to CRW are documented here.
 
+## [0.61.3](https://github.com/fastcrw/crw/compare/v0.61.2...v0.61.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **pdf:** give the PDF sandbox 640 MiB so drawing-heavy files parse ([cae749a](https://github.com/fastcrw/crw/commit/cae749abbf62d7e85926fb6c4deaa8c47eb422ce))
+
 ## [0.61.2](https://github.com/fastcrw/crw/compare/v0.61.1...v0.61.2) (2026-12-28)
 
 
