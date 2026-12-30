@@ -8,6 +8,7 @@ const BLOCK_TAGS: &[&str] = &[
     "aside",
     "blockquote",
     "br",
+    "caption",
     "dd",
     "details",
     "div",
@@ -26,10 +27,12 @@ const BLOCK_TAGS: &[&str] = &[
     "h6",
     "header",
     "hr",
+    "legend",
     "li",
     "main",
     "nav",
     "ol",
+    "option",
     "p",
     "pre",
     "section",
@@ -45,22 +48,33 @@ const BLOCK_TAGS: &[&str] = &[
 /// Extract plain text from HTML, collapsing whitespace.
 ///
 /// Block-level element boundaries (and `<br>`) become line breaks and table
-/// cells are separated by a space, so adjacent elements never run together.
+/// cells are separated by a space, so adjacent elements never run together. A
+/// line break in the HTML source is only a space, except inside `<pre>`.
 pub fn html_to_plaintext(html: &str) -> String {
     let document = Html::parse_document(html);
     let mut text = String::new();
+    let mut pre_depth = 0usize;
     for edge in document.root_element().traverse() {
         match edge {
             Edge::Open(node) => match node.value() {
-                Node::Text(t) => text.push_str(t),
-                Node::Element(el) if BLOCK_TAGS.contains(&el.name()) => text.push('\n'),
+                Node::Text(t) if pre_depth > 0 => text.push_str(t),
+                Node::Text(t) => {
+                    text.extend(t.chars().map(|c| if c.is_whitespace() { ' ' } else { c }))
+                }
+                Node::Element(el) if BLOCK_TAGS.contains(&el.name()) => {
+                    pre_depth += usize::from(el.name() == "pre");
+                    text.push('\n');
+                }
                 _ => {}
             },
             Edge::Close(node) => {
                 if let Node::Element(el) = node.value() {
                     match el.name() {
                         "br" => {}
-                        n if BLOCK_TAGS.contains(&n) => text.push('\n'),
+                        n if BLOCK_TAGS.contains(&n) => {
+                            pre_depth -= usize::from(n == "pre");
+                            text.push('\n');
+                        }
                         "td" | "th" => text.push(' '),
                         _ => {}
                     }
