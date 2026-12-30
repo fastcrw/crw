@@ -618,13 +618,21 @@ pub struct SearchConfig {
     /// against the answer-accuracy benchmark before flip.
     #[serde(default)]
     pub answer_list_format: bool,
-    /// URL of a plain-text known-phishing host list (one host per line), fetched
-    /// at boot and hourly, or of a `.manifest.txt` naming its part files.
-    /// Results on a listed host are dropped from search.
-    /// An empty string disables the list (air-gapped self-hosts); the flag
+    /// URLs of plain-text known-phishing host lists (one host per line),
+    /// fetched at boot and hourly, or of a `.manifest.txt` naming its part
+    /// files. Each list is its own source with its own last good copy, so one
+    /// that is down or shrinks does not affect the others; a result on a host
+    /// listed by any of them is dropped from search.
+    ///
+    /// TOML takes an array, or one comma-separated string; the environment
+    /// variable (`CRW_SEARCH__SAFETY_BLOCKLIST_URL`) is comma-separated. An
+    /// empty list disables the screen (air-gapped self-hosts); the flag
     /// heuristics need no data and always run.
-    #[serde(default = "default_safety_blocklist_url")]
-    pub safety_blocklist_url: String,
+    #[serde(
+        default = "default_safety_blocklist_url",
+        deserialize_with = "deserialize_string_vec"
+    )]
+    pub safety_blocklist_url: Vec<String>,
 }
 
 impl SearchConfig {
@@ -675,9 +683,11 @@ impl Default for SearchConfig {
     }
 }
 
-fn default_safety_blocklist_url() -> String {
-    "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt"
-        .to_string()
+fn default_safety_blocklist_url() -> Vec<String> {
+    vec![
+        "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt"
+            .to_string(),
+    ]
 }
 fn default_query_expand_variants() -> usize {
     1
@@ -4879,9 +4889,25 @@ search_backend_url = "http://from-file:8080"
         assert!(!s.snippet_fallback);
         assert!(!s.rerank_relevance);
         assert!(!s.answer_list_format);
-        assert!(
-            s.safety_blocklist_url
-                .ends_with("phishing-domains-ACTIVE.manifest.txt")
+        assert_eq!(1, s.safety_blocklist_url.len());
+        assert!(s.safety_blocklist_url[0].ends_with("phishing-domains-ACTIVE.manifest.txt"));
+    }
+
+    #[test]
+    fn env_var_safety_blocklist_url_takes_several_lists() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_renderer_env();
+        unsafe {
+            std::env::set_var(
+                "CRW_SEARCH__SAFETY_BLOCKLIST_URL",
+                "https://a.example/l.txt,https://b.example/l.txt",
+            )
+        };
+        let cfg = AppConfig::load().unwrap();
+        unsafe { std::env::remove_var("CRW_SEARCH__SAFETY_BLOCKLIST_URL") };
+        assert_eq!(
+            cfg.search.safety_blocklist_url,
+            vec!["https://a.example/l.txt", "https://b.example/l.txt"]
         );
     }
 
@@ -4916,11 +4942,36 @@ search_backend_url = "http://from-file:8080"
     fn search_config_toml_safety_blocklist_url_override_and_disable() {
         let s: SearchConfig =
             toml::from_str("safety_blocklist_url = \"https://example.com/l.txt\"").unwrap();
-        assert_eq!(s.safety_blocklist_url, "https://example.com/l.txt");
+        assert_eq!(s.safety_blocklist_url, vec!["https://example.com/l.txt"]);
         let s: SearchConfig = toml::from_str("safety_blocklist_url = \"\"").unwrap();
         assert!(s.safety_blocklist_url.is_empty());
         let s: SearchConfig = toml::from_str("").unwrap();
         assert!(!s.safety_blocklist_url.is_empty());
+    }
+
+    #[test]
+    fn search_config_toml_safety_blocklist_url_takes_several_lists() {
+        // A TOML array, and a comma-separated string (the env-var shape).
+        let s: SearchConfig = toml::from_str(
+            "safety_blocklist_url = [\"https://a.example/l.txt\", \"https://b.example/l.txt\"]",
+        )
+        .unwrap();
+        assert_eq!(
+            s.safety_blocklist_url,
+            vec!["https://a.example/l.txt", "https://b.example/l.txt"]
+        );
+        let s: SearchConfig = toml::from_str(
+            "safety_blocklist_url = \"https://a.example/l.txt, https://b.example/l.txt\"",
+        )
+        .unwrap();
+        assert_eq!(
+            s.safety_blocklist_url,
+            vec!["https://a.example/l.txt", "https://b.example/l.txt"]
+        );
+        // Empty entries are dropped, so a trailing comma is harmless.
+        let s: SearchConfig =
+            toml::from_str("safety_blocklist_url = \"https://a.example/l.txt,\"").unwrap();
+        assert_eq!(s.safety_blocklist_url, vec!["https://a.example/l.txt"]);
     }
 
     #[test]
