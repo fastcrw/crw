@@ -62,7 +62,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 # EasyPrivacy matching for Chrome request interception (blocklist.rs). Without
 # `single-thread` the engine is Send + Sync and one copy serves every render.
-adblock = { version = "0.13.6", default-features = false, features = [
+adblock = { version = "0.14.0", default-features = false, features = [
     "embedded-domain-resolver",
     "full-regex-handling",
 ], optional = true }
