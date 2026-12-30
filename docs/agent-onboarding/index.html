@@ -331,7 +331,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <h2 id="authentication">Authentication</h2>
 <p>Every request requires an API key in the <code>Authorization</code> header:</p>
 <pre><code>Authorization: Bearer YOUR_API_KEY</code></pre>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">On self-hosted instances, authentication is configured via your server settings. Cloud only (fastcrw.com) provides a dashboard for key management.</div></div><h2 id="available-endpoints">Available Endpoints</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">On self-hosted instances, authentication is configured via your server settings. Cloud only (fastcrw.com) provides a dashboard for key management.</div></div>
+<h2 id="available-endpoints">Available Endpoints</h2>
 <table>
 <thead>
 <tr>
@@ -556,7 +557,8 @@ def poll_crawl(crawl_id: str, api_key: str, interval: float = 3.0) -&gt; dict:
 <li><strong>402</strong> means the request cannot run until the account changes. <code>errorCode: &quot;insufficient_credits&quot;</code> is an exhausted balance (the FREE plan&#39;s one-time lifetime credits, or a paid plan&#39;s included and top-up credits); <code>errorCode: &quot;llm_not_available&quot;</code> is a managed-LLM feature on the FREE plan. Retrying will not help. The response headers carry <code>X-FASTCRW-Credits-Available</code> and <code>X-FASTCRW-Upgrade-Url</code>, plus <code>X-FASTCRW-Stop-Reason</code> when an enabled auto-recharge could not run.</li>
 <li><strong>429</strong> means slow down: a request-rate or concurrency limit. Honor <code>Retry-After</code>. The legacy Firecrawl-compatible <code>/v2</code> surface (root <code>/v2</code>, <code>/firecrawl/v2</code>, <code>compat.fastcrw.com</code>) still answers an exhausted balance with a <code>429</code> without an <code>errorCode</code>.</li>
 </ul>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Stop-reason values (`card_declined`, `action_required`, `no_payment_method`, `no_consent`, `error`) and the response headers listed above (`X-FASTCRW-Stop-Reason`, `X-FASTCRW-Credits-Available`, `X-FASTCRW-Upgrade-Url`) are SaaS billing internals; verify against the [fastcrw.com dashboard docs](https://fastcrw.com/docs) if exact values matter for your integration.</div></div><p>Your agent should branch on <code>errorCode</code> and the status code, not guess from the error message:</p>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Stop-reason values (`card_declined`, `action_required`, `no_payment_method`, `no_consent`, `error`) and the response headers listed above (`X-FASTCRW-Stop-Reason`, `X-FASTCRW-Credits-Available`, `X-FASTCRW-Upgrade-Url`) are SaaS billing internals; verify against the [fastcrw.com dashboard docs](https://fastcrw.com/docs) if exact values matter for your integration.</div></div>
+<p>Your agent should branch on <code>errorCode</code> and the status code, not guess from the error message:</p>
 <pre data-lang="python"><code class="language-python">if resp.status_code == 402:
     body = resp.json()
     stop_reason = resp.headers.get(&quot;X-FASTCRW-Stop-Reason&quot;)

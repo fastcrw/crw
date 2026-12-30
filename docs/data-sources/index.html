@@ -334,7 +334,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <div class="page-capability"><strong>Needs:</strong> cloud mode (<code>CRW_API_KEY</code>)</div>
     <div class="page-capability"><strong>Keys:</strong> <code>npx -y crw-mcp connectors set-key</code></div>
   </div>
-</div><h2 id="what-they-are">What they are</h2>
+</div>
+<h2 id="what-they-are">What they are</h2>
 <p>In cloud mode, <code>crw-mcp</code> and <code>crw mcp</code> add two tools to the usual nine:</p>
 <ul>
 <li><code>crw_find_data</code> searches the catalogue and returns, for each match, the <code>provider</code>, the <code>capability</code> and the options it takes (<code>requiredOptions</code>, <code>optionalOptions</code>).</li>
@@ -375,7 +376,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 </tr>
 </tbody></table>
 <p>A source that runs on your machine is called under its own terms, so read them before relying on it; <code>provenance.licence</code> and <code>attributionText</code> say what applies to the data.</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">The hosted MCP endpoint (`https://fastcrw.com/mcp`, used by claude.ai on the web and ChatGPT) cannot run a source on your machine. It lists those sources with `requiresLocalInstall: true` and answers a call with `[client_execution_required]`. Install the local server to use them: `npx -y crw-mcp install --api-key <your fastCRW API key>` (Claude Code, Cursor, Codex, Windsurf, Gemini CLI, OpenCode; for Claude Desktop, add the cloud-mode config from [MCP Client Setup](/mcp-clients)). The data tools need cloud mode, so pass your key; without one the local server runs in embedded mode and has no data tools.</div></div><h2 id="store-your-own-key">Store your own key</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">The hosted MCP endpoint (`https://fastcrw.com/mcp`, used by claude.ai on the web and ChatGPT) cannot run a source on your machine. It lists those sources with `requiresLocalInstall: true` and answers a call with `[client_execution_required]`. Install the local server to use them: `npx -y crw-mcp install --api-key <your fastCRW API key>` (Claude Code, Cursor, Codex, Windsurf, Gemini CLI, OpenCode; for Claude Desktop, add the cloud-mode config from [MCP Client Setup](/mcp-clients)). The data tools need cloud mode, so pass your key; without one the local server runs in embedded mode and has no data tools.</div></div>
+<h2 id="store-your-own-key">Store your own key</h2>
 <p>Some sources that run on your machine need a free key from the source, and some need none. The <code>connectors</code> command manages those keys. It comes with <code>crw-mcp</code> (<code>npx -y crw-mcp connectors ...</code>) and with the <code>crw</code> CLI (<code>crw connectors ...</code>); both read your fastCRW API key from <code>CRW_API_KEY</code> or from <code>~/.config/crw/config.toml</code> (written by <code>crw setup</code>), and <code>crw-mcp</code> also takes <code>--api-key &lt;your fastCRW API key&gt;</code>.</p>
 <pre data-lang="bash"><code class="language-bash">npx -y crw-mcp connectors list</code></pre>
 <pre data-lang="text"><code class="language-text">PROVIDER     NAME                  KEY                LICENCE

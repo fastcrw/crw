@@ -378,7 +378,8 @@ product_urls = [
     if &quot;/catalogue/&quot; in u and &quot;/category/&quot; not in u
 ]
 print(f&quot;Found {len(product_urls)} product URLs&quot;)
-# Found 18 product URLs</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash">curl -s -X POST https://api.fastcrw.com/v1/map \
+# Found 18 product URLs</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash">curl -s -X POST https://api.fastcrw.com/v1/map \
   -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d '{
@@ -453,7 +454,8 @@ result = client.scrape(
 
 print(result[&quot;json&quot;])
 # {'title': 'Sharp Objects', 'price': '£47.82', 'availability': 'In stock',
-#  'rating': 'Four', 'description': &quot;WICKED above her hipbone...&quot;}</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash">curl -s -X POST https://api.fastcrw.com/v1/scrape \
+#  'rating': 'Four', 'description': &quot;WICKED above her hipbone...&quot;}</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash">curl -s -X POST https://api.fastcrw.com/v1/scrape \
   -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d '{
@@ -563,7 +565,8 @@ for page in pages:
     catalog.append(product)
 
 print(f&quot;Extracted {len(catalog)} products&quot;)
-print(json.dumps(catalog[:2], indent=2, ensure_ascii=False))</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash"># Step 4a: start the batch scrape job
+print(json.dumps(catalog[:2], indent=2, ensure_ascii=False))</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash"># Step 4a: start the batch scrape job
 # Schema goes inside the formats array as {&quot;type&quot;:&quot;json&quot;,&quot;schema&quot;:{...}},
 # NOT as a top-level &quot;jsonSchema&quot; field (which is silently ignored by the server).
 curl -s -X POST https://api.fastcrw.com/firecrawl/v2/batch/scrape \

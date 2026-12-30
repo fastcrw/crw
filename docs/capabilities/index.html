@@ -487,7 +487,8 @@ Authorization: Bearer YOUR_API_KEY</code></pre>
 <td>Per-result summaries. Same gate as <code>answer</code>.</td>
 </tr>
 </tbody></table>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`search.supported` reflects configuration, not a live health probe. A configured-but-unreachable backend still reports `true`; at request time `/v1/search` returns HTTP 503 with `error_code: "search_disabled"` when search is off, and a `422` when the backend is unreachable.</div></div><h3 id="screenshot"><code>screenshot</code></h3>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`search.supported` reflects configuration, not a live health probe. A configured-but-unreachable backend still reports `true`; at request time `/v1/search` returns HTTP 503 with `error_code: "search_disabled"` when search is off, and a `422` when the backend is unreachable.</div></div>
+<h3 id="screenshot"><code>screenshot</code></h3>
 <table>
 <thead>
 <tr>
@@ -532,7 +533,8 @@ Authorization: Bearer YOUR_API_KEY</code></pre>
 <td>Effective <code>[renderer] render_js_default</code>. Omitted when unset (auto-detect).</td>
 </tr>
 </tbody></table>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`available` means "constructible and pinnable", not "always in the auto ladder". `camoufox` is built whenever its endpoint is set even when it is excluded from auto, and `chrome_proxy` is held out of the auto ladder as a hard-block recovery arm when `auto_egress_escalation` is on.</div></div><h3 id="extract"><code>extract</code></h3>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`available` means "constructible and pinnable", not "always in the auto ladder". `camoufox` is built whenever its endpoint is set even when it is excluded from auto, and `chrome_proxy` is held out of the auto ladder as a hard-block recovery arm when `auto_egress_escalation` is on.</div></div>
+<h3 id="extract"><code>extract</code></h3>
 <table>
 <thead>
 <tr>

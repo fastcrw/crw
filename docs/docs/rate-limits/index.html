@@ -328,7 +328,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 
     <main class="content" id="content">
       <article id="article" role="main"><p>This page moved to <a href="https://docs.fastcrw.com/rate-limits">https://docs.fastcrw.com/rate-limits</a>.</p><h1 id="rate-limits">Rate Limits</h1>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Behaviour change (2026-10):** on the cloud API, running out of credits now answers `402 Payment Required` with `errorCode: "insufficient_credits"` instead of `429`. This applies to `/v1` and every surface except the legacy Firecrawl-compatible `/v2` (root `/v2`, `/firecrawl/v2` and `compat.fastcrw.com`), which keeps the credit `429` without an `errorCode`. A `429` on `/v1` now only means a request-rate or concurrency limit.</div></div><h2 id="window">Window</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Behaviour change (2026-10):** on the cloud API, running out of credits now answers `402 Payment Required` with `errorCode: "insufficient_credits"` instead of `429`. This applies to `/v1` and every surface except the legacy Firecrawl-compatible `/v2` (root `/v2`, `/firecrawl/v2` and `compat.fastcrw.com`), which keeps the credit `429` without an `errorCode`. A `429` on `/v1` now only means a request-rate or concurrency limit.</div></div>
+<h2 id="window">Window</h2>
 <p>CRW uses a <strong>token-bucket rate limiter</strong> scoped to the server process. Tokens refill continuously at the configured rate (<code>rate_limit_rps</code>). A burst can drain the bucket immediately; tokens replenish every second proportional to elapsed time.</p>
 <p>Self-hosted instances set <code>[server].rate_limit_rps</code> in their config (default: 10 RPS, 0 = unlimited). Cloud plans (fastcrw.com) enforce per-API-key plan limits instead.</p>
 <h2 id="concurrency-is-the-public-entitlement">Concurrency is the public entitlement</h2>
@@ -338,7 +339,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <li><strong>Request-rate guard</strong>: a secondary abuse control sized above ordinary use at the advertised concurrency. It is operational protection, not a per-plan product entitlement.</li>
 </ul>
 <p>If you are designing for throughput, size your worker pool against the concurrency limit below. Internal abuse-control thresholds may change and are intentionally not published as a per-plan contract.</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com) -- self-hosted instances can configure their own rate limits and have no concurrency cap of this kind.</div></div><h2 id="concurrency-limits-simultaneous-in-flight-requests">Concurrency limits (simultaneous in-flight requests)</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com) -- self-hosted instances can configure their own rate limits and have no concurrency cap of this kind.</div></div>
+<h2 id="concurrency-limits-simultaneous-in-flight-requests">Concurrency limits (simultaneous in-flight requests)</h2>
 <table>
 <thead>
 <tr>

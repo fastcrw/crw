@@ -360,7 +360,8 @@ urls = client.map(
 # Keep only docs pages (drop anchors, changelogs, API refs if unwanted)
 doc_urls = [u for u in urls if &quot;/api/&quot; not in u and &quot;#&quot; not in u]
 print(f&quot;Found {len(doc_urls)} documentation pages&quot;)
-# Found 87 documentation pages</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash">curl -s -X POST https://api.fastcrw.com/v1/map \
+# Found 87 documentation pages</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash">curl -s -X POST https://api.fastcrw.com/v1/map \
   -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d '{
@@ -436,7 +437,8 @@ for url in doc_urls[:50]:          # start small; remove slice for full run
     pages.append(page)
 
 print(f&quot;Scraped {len(pages)} pages&quot;)
-# Scraped 50 pages</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash"># POST /v1/scrape with chunkStrategy (one call per URL)
+# Scraped 50 pages</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="bash"><code class="language-bash"># POST /v1/scrape with chunkStrategy (one call per URL)
 curl -s -X POST https://api.fastcrw.com/v1/scrape \
   -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \

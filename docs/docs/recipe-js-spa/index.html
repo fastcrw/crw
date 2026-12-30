@@ -356,7 +356,8 @@ rendered_with = result[&quot;metadata&quot;][&quot;renderedWith&quot;]
 print(f&quot;renderedWith: {rendered_with}&quot;)
 print(f&quot;markdown length: {len(markdown)} chars&quot;)
 print(markdown[:300] or &quot;(empty)&quot;)</code></pre></div>
-    </div><p><strong>Expected output (SPA shell — nothing useful):</strong></p>
+    </div>
+<p><strong>Expected output (SPA shell — nothing useful):</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {
@@ -401,7 +402,8 @@ rendered_with = result[&quot;metadata&quot;][&quot;renderedWith&quot;]
 print(f&quot;renderedWith: {rendered_with}&quot;)
 print(f&quot;markdown length: {len(markdown)} chars&quot;)
 print(markdown[:500])</code></pre></div>
-    </div><p><strong>Expected output (hydrated content):</strong></p>
+    </div>
+<p><strong>Expected output (hydrated content):</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {
@@ -503,7 +505,8 @@ result = client.scrape(
 rendered_with = result[&quot;metadata&quot;][&quot;renderedWith&quot;]
 print(f&quot;renderedWith: {rendered_with}&quot;)   # &quot;lightpanda&quot;
 print(result[&quot;markdown&quot;][:400])</code></pre></div>
-    </div><p><strong>Expected response when pinning <code>&quot;chrome&quot;</code>:</strong></p>
+    </div>
+<p><strong>Expected response when pinning <code>&quot;chrome&quot;</code>:</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {

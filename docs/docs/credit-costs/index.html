@@ -328,7 +328,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 
     <main class="content" id="content">
       <article id="article" role="main"><p>This page moved to <a href="https://docs.fastcrw.com/credit-costs">https://docs.fastcrw.com/credit-costs</a>.</p><h1 id="credit-costs">Credit Costs</h1>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com) -- self-hosted instances do not have credit-based billing.</div></div><h2 id="current-billing-rules">Current billing rules</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com) -- self-hosted instances do not have credit-based billing.</div></div>
+<h2 id="current-billing-rules">Current billing rules</h2>
 <table>
 <thead>
 <tr>
@@ -396,7 +397,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <p>Every renderer costs 1 credit per page: there is no Chrome or proxy surcharge. The one exception is the opt-in <a href="/scraping#auto-and-max-mode">auto and max mode</a>, which you ask for per request and which is billed by traffic. <code>data.creditCost</code> matches the charge regardless of which renderer (HTTP, lightpanda, Chrome, chrome_proxy) actually served the page.</p>
 <p><code>extract</code> and structured-extraction scrapes are never a flat fee. They cost the base 1-credit render plus the real LLM cost of that call, metered per request. The open-source engine itself adds no surcharge beyond the 1-credit render cost; the LLM portion is applied by the managed cloud billing layer and tracked separately in <code>creditsUsed</code>.</p>
 <p>A monitor&#39;s check runs one scrape per tracked page, so its cost scales with pages watched, not with how often you poll the monitor&#39;s own status. Creating, listing, or reading a monitor&#39;s configuration never consumes credits, only an executed check does.</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Managed-LLM billing (fastcrw.com cloud only)**: token usage for managed LLM features (`extract`, `json`/`summary` scrape extraction, `answer`, `summarizeResults`) is billed on top of the base credit by the cloud platform, not by the open-source engine. Self-hosted deployments have no billing layer and are unaffected.</div></div><h2 id="billing-on-failure">Billing on failure</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Managed-LLM billing (fastcrw.com cloud only)**: token usage for managed LLM features (`extract`, `json`/`summary` scrape extraction, `answer`, `summarizeResults`) is billed on top of the base credit by the cloud platform, not by the open-source engine. Self-hosted deployments have no billing layer and are unaffected.</div></div>
+<h2 id="billing-on-failure">Billing on failure</h2>
 <p>A request is refunded, not charged, when the upstream response is a 4xx, a 5xx, or an HTTP 200 whose envelope carries <code>success: false</code> (an anti-bot wall or a target error page with nothing extractable). None of these count as billable work.</p>
 <p>A response that comes back HTTP 200 with <code>success: true</code> and content, even if it also carries a <code>warning</code> (for example a partially blocked page that still returned usable content), is charged normally. A warning on a successful result is not the same as a failure.</p>
 <h2 id="top-up-credits">Top-up credits</h2>

@@ -328,7 +328,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 
     <main class="content" id="content">
       <article id="article" role="main"><p>This page moved to <a href="https://docs.fastcrw.com/pergamon">https://docs.fastcrw.com/pergamon</a>.</p><h1 id="pergamon">Pergamon</h1>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com). Self-hosted instances have no provider registry and no credit wallet.</div></div><h2 id="overview">Overview</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com). Self-hosted instances have no provider registry and no credit wallet.</div></div>
+<h2 id="overview">Overview</h2>
 <p>Pergamon is the fastCRW data API. It puts official APIs, public registries and
 statistics offices behind the same key, the same credit wallet and the same error
 shape as the rest of fastCRW.</p>
@@ -496,7 +497,8 @@ seconds. A <code>find-tools</code> call is free and always runs.</p>
 <div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">If you already call Firecrawl's Alexandria, point your base URL here and send the
 request unchanged — the body key, the pseudo-provider, the option names and every
 response field match theirs. Only the provider and capability names are our own,
-because the catalogue is.<p>One value is deliberately different: with a <code>query</code>, <code>mode</code> is <code>&quot;text&quot;</code> and not
+because the catalogue is.
+<p>One value is deliberately different: with a <code>query</code>, <code>mode</code> is <code>&quot;text&quot;</code> and not
 <code>&quot;semantic&quot;</code>. Ranking here is lexical, and saying otherwise would misdescribe it.</div></div></p>
 <h3 id="find-tools">find-tools</h3>
 <p>The same call carries discovery, through the pseudo-provider <code>fastcrw</code>. It is free
@@ -654,7 +656,8 @@ missing match is better than a confident wrong one.</p>
 <div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`data.tools` is always present when you asked for tools, even when it is empty. If
 the tool leg itself fails, the response still carries your web results and a
 top-level `warning` says what went wrong. A search you paid for is never lost to
-a free leg beside it.</div></div><h2 id="credits">Credits</h2>
+a free leg beside it.</div></div>
+<h2 id="credits">Credits</h2>
 <p>One credit per call, flat, whatever the provider. The catalog endpoint is free.</p>
 <p>Nothing is billed for a failure: if the upstream returns an error, times out, or
 answers with something unusable, the credit is refunded automatically and the

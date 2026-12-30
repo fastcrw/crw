@@ -328,7 +328,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 
     <main class="content" id="content">
       <article id="article" role="main"><p>This page moved to <a href="https://docs.fastcrw.com/error-codes">https://docs.fastcrw.com/error-codes</a>.</p><h1 id="errors-and-warnings">Errors and Warnings</h1>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Behaviour change (2026-10):** on the cloud API, running out of credits now answers `402 Payment Required` with `errorCode: "insufficient_credits"` instead of `429`. This applies to `/v1` and every surface except the legacy Firecrawl-compatible `/v2` (root `/v2`, `/firecrawl/v2` and `compat.fastcrw.com`), which keeps the credit `429` without an `errorCode`. Branch on `errorCode`, with the HTTP status as a fallback.</div></div><h2 id="response-semantics">Response semantics</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Behaviour change (2026-10):** on the cloud API, running out of credits now answers `402 Payment Required` with `errorCode: "insufficient_credits"` instead of `429`. This applies to `/v1` and every surface except the legacy Firecrawl-compatible `/v2` (root `/v2`, `/firecrawl/v2` and `compat.fastcrw.com`), which keeps the credit `429` without an `errorCode`. Branch on `errorCode`, with the HTTP status as a fallback.</div></div>
+<h2 id="response-semantics">Response semantics</h2>
 <ul>
 <li><code>success: true</code> means the pipeline produced usable page content.</li>
 <li><code>success: false</code> means the request failed -- either an engine error or the target returned an error status (4xx/5xx) with minimal content.</li>

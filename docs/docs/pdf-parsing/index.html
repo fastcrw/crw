@@ -340,7 +340,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="/quick-start">Quick Start</a>
     <a class="page-btn secondary" href="#crawl-parse-workflow">Crawl → Parse Workflow</a>
   </div>
-</div><h2 id="pdf-parsing-with-crw">PDF Parsing with CRW</h2>
+</div>
+<h2 id="pdf-parsing-with-crw">PDF Parsing with CRW</h2>
 <h3 id="firecrawlv2parse">/firecrawl/v2/parse</h3>
 <pre data-lang="http"><code class="language-http">POST /firecrawl/v2/parse
 Content-Type: multipart/form-data</code></pre>
@@ -395,7 +396,8 @@ with open(&quot;/path/to/document.pdf&quot;, &quot;rb&quot;) as f:
     )
 
 print(resp.json()[&quot;data&quot;][&quot;markdown&quot;])</code></pre></div>
-    </div><h3 id="response">Response</h3>
+    </div>
+<h3 id="response">Response</h3>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {
@@ -548,7 +550,8 @@ print(resp.json()[&quot;data&quot;][&quot;markdown&quot;])</code></pre></div>
 <td>Cap the number of pages converted. Useful for very large documents where you only need the first N pages.</td>
 </tr>
 </tbody></table>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">fastCRW performs **text-layer extraction only**. Image-only (scanned) PDFs that have no embedded text layer will return empty or near-empty markdown. No warning is guaranteed for individual scanned pages — check `numPages` vs actual content length if you expect text.</div></div><h2 id="sdk-usage">SDK usage</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">fastCRW performs **text-layer extraction only**. Image-only (scanned) PDFs that have no embedded text layer will return empty or near-empty markdown. No warning is guaranteed for individual scanned pages — check `numPages` vs actual content length if you expect text.</div></div>
+<h2 id="sdk-usage">SDK usage</h2>
 <h3 id="python-sdk-clientparse_file">Python SDK — <code>client.parse_file()</code></h3>
 <p>The Python SDK <code>parse_file()</code> works in both HTTP mode (cloud or self-hosted server) and local subprocess mode.</p>
 <pre data-lang="python"><code class="language-python">from crw import CrwClient

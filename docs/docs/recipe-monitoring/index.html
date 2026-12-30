@@ -367,7 +367,8 @@ Your server      ← verifies X-CRW-Signature, posts to Slack</code></pre>
       &quot;events&quot;: [&quot;monitor.page&quot;, &quot;monitor.check.completed&quot;],
       &quot;metadata&quot;: { &quot;slackChannel&quot;: &quot;#pricing-alerts&quot; }
     }
-  }'</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="python"><code class="language-python">import os
+  }'</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="python"><code class="language-python">import os
 import requests
 
 res = requests.post(
@@ -621,7 +622,8 @@ python webhook_handler.py</code></pre>
 <div class="code-tabs">
       <div class="code-tabs-header"><button class="code-tab active" data-tab="0">cURL</button><button class="code-tab" data-tab="1">Python</button></div>
       <div class="code-tab-panel active" data-panel="0"><pre data-lang="bash"><code class="language-bash">curl &quot;https://fastcrw.com/api/v1/monitor/$MONITOR_ID/checks/$CHECK_ID?status=changed&quot; \
-  -H &quot;Authorization: Bearer $CRW_API_KEY&quot;</code></pre><p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="python"><code class="language-python">import os, requests
+  -H &quot;Authorization: Bearer $CRW_API_KEY&quot;</code></pre>
+<p>::</div><div class="code-tab-panel" data-panel="1"><pre data-lang="python"><code class="language-python">import os, requests
 
 monitor_id = &quot;019df960-06e7-7383-9d89-82c0113dc31a&quot;
 check_id   = &quot;019e1234-abcd-7000-8000-000000000001&quot;

@@ -467,7 +467,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <td>Human-readable content plus structured fields</td>
 </tr>
 </tbody></table>
-<div class="callout callout-tip"><div class="callout-icon"></div><div class="callout-content">In production, request only the formats you will actually store or process. Requesting more formats is convenient for debugging but adds unnecessary overhead.</div></div><h2 id="markdown">Markdown</h2>
+<div class="callout callout-tip"><div class="callout-icon"></div><div class="callout-content">In production, request only the formats you will actually store or process. Requesting more formats is convenient for debugging but adds unnecessary overhead.</div></div>
+<h2 id="markdown">Markdown</h2>
 <p>The default and most commonly used format. crw uses <code>fast_html2md</code> for conversion with a multi-step fallback chain:</p>
 <ol>
 <li>Convert main-content HTML to Markdown</li>

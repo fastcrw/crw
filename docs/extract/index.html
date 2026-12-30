@@ -338,7 +338,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="/scraping">View Scrape</a>
     <a class="page-btn secondary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Try in Playground</a>
   </div>
-</div><div class="playground-panel">
+</div>
+<div class="playground-panel">
   <div class="playground-kicker">Try it in the Playground</div>
   <div class="playground-title">Verify the page before you verify the schema</div>
   <div class="playground-copy">A reliable extraction flow is simple: confirm the page scrapes cleanly, then add the smallest possible schema, then expand only if the page really contains the extra fields you want.</div>
@@ -346,7 +347,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Open Playground</a>
     <a class="page-btn secondary" href="/quick-start">Open Quick Start</a>
   </div>
-</div><h2 id="extracting-structured-data-with-crw">Extracting structured data with CRW</h2>
+</div>
+<h2 id="extracting-structured-data-with-crw">Extracting structured data with CRW</h2>
 <h3 id="v1scrape">/v1/scrape</h3>
 <pre data-lang="http"><code class="language-http">POST /v1/scrape</code></pre>
 <p>Authentication:</p>
@@ -431,7 +433,8 @@ console.log(body.data.json);</code></pre></div><div class="code-tab-panel" data-
       &quot;required&quot;:[&quot;title&quot;]
     }
   }'</code></pre></div>
-    </div><h3 id="response">Response</h3>
+    </div>
+<h3 id="response">Response</h3>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {
@@ -524,7 +527,9 @@ console.log(body.data.json);</code></pre></div><div class="code-tab-panel" data-
 <td>Narrow the page before extraction</td>
 </tr>
 </tbody></table>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Firecrawl-compatible aliases `formats: ["extract"]` and `formats: ["llm-extract"]` are accepted, but `["json"]` is the canonical CRW shape.</div></div><div class="callout callout-warning"><div class="callout-icon"></div><div class="callout-content">On self-hosted deployments, JSON extraction requires either `[extraction.llm]` in `config.toml` or a per-request `llmApiKey`. Without one of those, CRW returns an extraction error instead of guessed output.</div></div><h2 id="schema-design">Schema design</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Firecrawl-compatible aliases `formats: ["extract"]` and `formats: ["llm-extract"]` are accepted, but `["json"]` is the canonical CRW shape.</div></div>
+<div class="callout callout-warning"><div class="callout-icon"></div><div class="callout-content">On self-hosted deployments, JSON extraction requires either `[extraction.llm]` in `config.toml` or a per-request `llmApiKey`. Without one of those, CRW returns an extraction error instead of guessed output.</div></div>
+<h2 id="schema-design">Schema design</h2>
 <p>The easiest extraction schema is a small one:</p>
 <ul>
 <li>ask for the fields you actually need,</li>

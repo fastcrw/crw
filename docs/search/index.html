@@ -339,7 +339,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Try it in the Playground</a>
     <a class="page-btn secondary" href="/scraping">View Scrape</a>
   </div>
-</div><div class="playground-panel">
+</div>
+<div class="playground-panel">
   <div class="playground-kicker">Try it in the Playground</div>
   <div class="playground-title">Start with result discovery only</div>
   <div class="playground-copy">Use a small query and <code>limit: 5</code> first. Add <code>scrapeOptions</code> only when you already know you need page content from those search results.</div>
@@ -347,8 +348,10 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Open Playground</a>
     <a class="page-btn secondary" href="https://fastcrw.com/register?ref=docs-search-inline" target="_blank" rel="noopener">Get API Key</a>
   </div>
-</div><p><strong>Try it without a key:</strong> run this exact request in the <a href="https://fastcrw.com/playground?query=web+scraping+tools&mode=search" target="_blank" rel="noopener">playground</a> (rate-limited preview, no signup).</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Self-hosted users**: `docker compose up` boots the search sidecar automatically (reachable inside the Compose network as `searxng:8080`). `/v1/search` is live on `http://localhost:3000` with no extra setup. To point at a search backend you already run instead, set `CRW_SEARCH__SEARCH_BACKEND_URL=http://your-host:8080` and remove the `searxng` service from your compose file. To disable search entirely, set `[search].enabled = false` — the route returns a clear `search_disabled` error (HTTP 503). See the [Docker → Search backend](/docker) section for the full setup, the `SEARXNG_BASE_URL` vs `search_backend_url` distinction, and cold-start timing.</div></div><h2 id="searching-the-web-with-crw">Searching the web with CRW</h2>
+</div>
+<p><strong>Try it without a key:</strong> run this exact request in the <a href="https://fastcrw.com/playground?query=web+scraping+tools&mode=search" target="_blank" rel="noopener">playground</a> (rate-limited preview, no signup).</p>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Self-hosted users**: `docker compose up` boots the search sidecar automatically (reachable inside the Compose network as `searxng:8080`). `/v1/search` is live on `http://localhost:3000` with no extra setup. To point at a search backend you already run instead, set `CRW_SEARCH__SEARCH_BACKEND_URL=http://your-host:8080` and remove the `searxng` service from your compose file. To disable search entirely, set `[search].enabled = false` — the route returns a clear `search_disabled` error (HTTP 503). See the [Docker → Search backend](/docker) section for the full setup, the `SEARXNG_BASE_URL` vs `search_backend_url` distinction, and cold-start timing.</div></div>
+<h2 id="searching-the-web-with-crw">Searching the web with CRW</h2>
 <h3 id="v1search">/v1/search</h3>
 <pre data-lang="http"><code class="language-http">POST http://localhost:3000/v1/search          # self-hosted
 POST https://api.fastcrw.com/v1/search        # hosted</code></pre>
@@ -412,8 +415,10 @@ curl -X POST https://api.fastcrw.com/v1/search \
   -H &quot;Authorization: Bearer YOUR_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d '{&quot;query&quot;: &quot;web scraping tools&quot;, &quot;limit&quot;: 5}'</code></pre></div>
-    </div><div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">1000 free credits, no card.
-<a href="https://fastcrw.com/register?ref=docs-search-inline" target="_blank" rel="noopener">Get your API key</a></div></div><h3 id="response">Response</h3>
+    </div>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">1000 free credits, no card.
+<a href="https://fastcrw.com/register?ref=docs-search-inline" target="_blank" rel="noopener">Get your API key</a></div></div>
+<h3 id="response">Response</h3>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: [
@@ -438,7 +443,8 @@ above, and puts `answer`, `citations`, `llmUsage` and `warnings` at the top
 level. A self-hosted engine wraps them one level deeper as `data.results`, with
 those four fields as siblings inside `data`. Portable clients should read
 `data.results` when it is present and fall back to `data`. Full side-by-side in
-[Response shapes](/response-shapes).</div></div><h2 id="parameters">Parameters</h2>
+[Response shapes](/response-shapes).</div></div>
+<h2 id="parameters">Parameters</h2>
 <table>
 <thead>
 <tr>
@@ -778,7 +784,8 @@ with nothing to report are omitted, not emitted as <code>null</code> or <code>[]
   &quot;categories&quot;: [&quot;research&quot;, &quot;it&quot;]
 }</code></pre>
 <p>In the second example, <code>research</code> still drives CRW&#39;s curated academic engines while <code>it</code> is forwarded to the search backend as a native category — both apply to the same query.</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Which passthrough categories actually return results depends on the engines your search backend enables. The bundled sidecar uses `use_default_settings: true` (see `config/searxng/settings.yml`), so all of the upstream defaults are available. An unknown or disabled category is silently ignored by the backend (it falls back to `general`) rather than erroring. The categories a given instance exposes are governed by that same mounted `settings.yml`.</div></div><h3 id="backend-query-parameters-crw-sends">Backend query parameters CRW sends</h3>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Which passthrough categories actually return results depends on the engines your search backend enables. The bundled sidecar uses `use_default_settings: true` (see `config/searxng/settings.yml`), so all of the upstream defaults are available. An unknown or disabled category is silently ignored by the backend (it falls back to `general`) rather than erroring. The categories a given instance exposes are governed by that same mounted `settings.yml`.</div></div>
+<h3 id="backend-query-parameters-crw-sends">Backend query parameters CRW sends</h3>
 <p>For reference (and when debugging a self-hosted backend directly), this is how the public request fields map onto the <code>/search</code> query parameters CRW emits:</p>
 <table>
 <thead>

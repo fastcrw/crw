@@ -325,7 +325,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     </aside>
 
     <main class="content" id="content">
-      <article id="article" role="main"><p align="right"><a href="https://github.com/fastcrw/crw/blob/main/README.zh-CN.md">中文文档 (README.zh-CN.md)</a></p><div class="page-intro">
+      <article id="article" role="main"><p align="right"><a href="https://github.com/fastcrw/crw/blob/main/README.zh-CN.md">中文文档 (README.zh-CN.md)</a></p>
+<div class="page-intro">
   <div class="page-kicker">Get Started</div>
   <h1 id="crw-docs">CRW Docs</h1>
   <p class="page-subtitle">Open-source web scraping API for agents and RAG. Scrape, crawl, search, map, and extract data from any site with one Rust binary, self-hosted or on fastCRW Cloud.</p>
@@ -338,9 +339,11 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="/quick-start">Make your first request</a>
     <a class="page-btn secondary" href="/self-hosting">Self-host CRW</a>
   </div>
-</div><h2 id="setting-up-an-ai-coding-agent">Setting up an AI coding agent?</h2>
+</div>
+<h2 id="setting-up-an-ai-coding-agent">Setting up an AI coding agent?</h2>
 <p>Paste this into Claude Code, Cursor, Codex, Windsurf, or any other coding agent&#39;s chat:</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Install fastCRW for web access: run <code>npx crw-mcp@latest install</code> to add the MCP server and skill, then use the <code>crw_scrape</code>, <code>crw_search</code>, <code>crw_map</code>, and <code>crw_crawl</code> tools (or the native <code>/v1</code> REST API) to fetch, search, and crawl the web with the <code>CRW_API_KEY</code> in my environment.</div></div><p>Full reference written for autonomous agents: <a href="/agent-onboarding">Agent Onboarding Guide</a>.</p>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Install fastCRW for web access: run <code>npx crw-mcp@latest install</code> to add the MCP server and skill, then use the <code>crw_scrape</code>, <code>crw_search</code>, <code>crw_map</code>, and <code>crw_crawl</code> tools (or the native <code>/v1</code> REST API) to fetch, search, and crawl the web with the <code>CRW_API_KEY</code> in my environment.</div></div>
+<p>Full reference written for autonomous agents: <a href="/agent-onboarding">Agent Onboarding Guide</a>.</p>
 <h2 id="pick-your-endpoint">Pick your endpoint</h2>
 <div class="card-grid"><a href="/scraping" class="doc-card">
         <div class="doc-card-icon"></div>
@@ -366,14 +369,16 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
         <div class="doc-card-icon"></div>
         <div class="doc-card-title">MCP</div>
         <div class="doc-card-desc">Give Claude, Cursor, Codex, and other agents live web access.</div>
-      </a></div><blockquote>
+      </a></div>
+<blockquote>
 <p><strong>New to CRW? Use <code>/v1</code>.</strong> The <code>/v1</code> routes are the native fastCRW API for new integrations. Use <code>/firecrawl/v2</code> when migrating existing Firecrawl v2 SDK code or when you need compatibility-only routes such as batch scrape or PDF parse.</p>
 </blockquote>
 <div class="playground-panel">
   <div class="playground-kicker">30-second example</div>
   <div class="playground-title">The shortest path to a successful response</div>
   <div class="playground-copy">If this request works, you already understand the core CRW model: known URL in, clean content out. Everything else in the docs builds on that.</div>
-</div><p><strong>Try it without a key:</strong> run this exact request in the <a href="https://fastcrw.com/playground?url=https%3A%2F%2Fexample.com&mode=scrape" target="_blank" rel="noopener">playground</a> (rate-limited preview, no signup).</p>
+</div>
+<p><strong>Try it without a key:</strong> run this exact request in the <a href="https://fastcrw.com/playground?url=https%3A%2F%2Fexample.com&mode=scrape" target="_blank" rel="noopener">playground</a> (rate-limited preview, no signup).</p>
 <h2 id="does-this-work-for-me">Does this work for me?</h2>
 <table>
 <thead>
@@ -449,7 +454,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
         <div class="doc-card-icon"></div>
         <div class="doc-card-title">Add MCP tools</div>
         <div class="doc-card-desc">Give Claude, Cursor, Codex, and other hosts live web access.</div>
-      </a></div><h2 id="choose-your-path">Choose your path</h2>
+      </a></div>
+<h2 id="choose-your-path">Choose your path</h2>
 <div class="card-grid"><a href="/quick-start" class="doc-card">
         <div class="doc-card-icon"></div>
         <div class="doc-card-title">Cloud API</div>
@@ -462,7 +468,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
         <div class="doc-card-icon"></div>
         <div class="doc-card-title">Self-host</div>
         <div class="doc-card-desc">Best when you want your own infrastructure, auth, and deployment controls.</div>
-      </a></div><h2 id="why-teams-switch-to-crw">Why teams switch to CRW</h2>
+      </a></div>
+<h2 id="why-teams-switch-to-crw">Why teams switch to CRW</h2>
 <p>CRW is meant to feel easy on day one without closing off the more serious use cases:</p>
 <ul>
 <li>one native <code>/v1</code> API surface for single-page scrape, discovery, bounded crawl, search, and extraction,</li>

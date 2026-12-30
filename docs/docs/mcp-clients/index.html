@@ -340,7 +340,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="/mcp">Open MCP Overview</a>
     <a class="page-btn secondary" href="https://fastcrw.com" target="_blank" rel="noopener">Get fastcrw.com API Key</a>
   </div>
-</div><h2 id="start-here">Start here</h2>
+</div>
+<h2 id="start-here">Start here</h2>
 <p>Use one of these three patterns:</p>
 <table>
 <thead>
@@ -403,11 +404,13 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <li><code>goto</code> — navigate the browser to an URL</li>
 <li><code>tree</code> — accessibility snapshot of the current page</li>
 </ul>
-<div class="callout callout-tip"><div class="callout-icon"></div><div class="callout-content">If you only remember one rule, remember this one: local embedded mode is the easiest setup (up to 10 tools, with `crw_search` appearing automatically when a search backend is configured), and fastcrw.com cloud mode is the easiest way to get all 11 tools including always-on web search and data sources.</div></div><h2 id="claude-code">Claude Code</h2>
+<div class="callout callout-tip"><div class="callout-icon"></div><div class="callout-content">If you only remember one rule, remember this one: local embedded mode is the easiest setup (up to 10 tools, with `crw_search` appearing automatically when a search backend is configured), and fastcrw.com cloud mode is the easiest way to get all 11 tools including always-on web search and data sources.</div></div>
+<h2 id="claude-code">Claude Code</h2>
 <h3 id="local-embedded">Local embedded</h3>
 <pre data-lang="bash"><code class="language-bash">claude mcp add crw -- npx -y crw-mcp</code></pre>
 <div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">1000 free credits, no card.
-<a href="https://fastcrw.com/register?ref=docs-mcp-clients-inline" target="_blank" rel="noopener">Get your API key</a></div></div><h3 id="fastcrwcom-cloud">fastcrw.com cloud</h3>
+<a href="https://fastcrw.com/register?ref=docs-mcp-clients-inline" target="_blank" rel="noopener">Get your API key</a></div></div>
+<h3 id="fastcrwcom-cloud">fastcrw.com cloud</h3>
 <pre data-lang="bash"><code class="language-bash">claude mcp add crw \
   -e CRW_API_URL=https://api.fastcrw.com \
   -e CRW_API_KEY=YOUR_API_KEY \
@@ -434,7 +437,8 @@ args = [&quot;crw-mcp&quot;]
 [mcp_servers.crw.env]
 CRW_API_URL = &quot;https://api.fastcrw.com&quot;
 CRW_API_KEY = &quot;YOUR_API_KEY&quot;</code></pre>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Codex uses the same stdio MCP server as Claude Code. The only difference is where you register it.</div></div><h2 id="claude-desktop">Claude Desktop</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Codex uses the same stdio MCP server as Claude Code. The only difference is where you register it.</div></div>
+<h2 id="claude-desktop">Claude Desktop</h2>
 <p>Edit the config file for your OS:</p>
 <table>
 <thead>
@@ -528,7 +532,8 @@ CRW_API_KEY = &quot;YOUR_API_KEY&quot;</code></pre>
     }
   }
 }</code></pre>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Windsurf has a total MCP tool limit. CRW stays lightweight: local embedded mode exposes up to 10 tools (`crw_search` is hidden unless a search backend is configured), and cloud mode always exposes all 11 tools.</div></div><h2 id="cline">Cline</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Windsurf has a total MCP tool limit. CRW stays lightweight: local embedded mode exposes up to 10 tools (`crw_search` is hidden unless a search backend is configured), and cloud mode always exposes all 11 tools.</div></div>
+<h2 id="cline">Cline</h2>
 <p>Edit the Cline MCP settings file:</p>
 <table>
 <thead>
@@ -675,7 +680,8 @@ CRW_API_KEY = &quot;YOUR_API_KEY&quot;</code></pre>
     }
   ]
 }</code></pre>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`id` must be a valid UUID. Set `executionHost` to `host`, not `sandbox`: embedded `crw-mcp` auto-downloads and spawns LightPanda under `~/.crw` and needs the macOS host (the sandbox VM has no `npx`, network, or `~/.crw`).</div></div><h3 id="fastcrwcom-cloud-8">fastcrw.com cloud</h3>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">`id` must be a valid UUID. Set `executionHost` to `host`, not `sandbox`: embedded `crw-mcp` auto-downloads and spawns LightPanda under `~/.crw` and needs the macOS host (the sandbox VM has no `npx`, network, or `~/.crw`).</div></div>
+<h3 id="fastcrwcom-cloud-8">fastcrw.com cloud</h3>
 <p>Add <code>CRW_API_URL</code> and your <code>CRW_API_KEY</code> as environment variables. Add <code>CRW_API_KEY</code> through the UI so osaurus stores it in the Keychain (listed under <code>secretEnvKeys</code>), rather than committing it to the JSON file:</p>
 <pre data-lang="json"><code class="language-json">{
   &quot;providers&quot;: [

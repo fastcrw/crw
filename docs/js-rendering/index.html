@@ -393,7 +393,8 @@ pool_size = 4</code></pre>
 </tr>
 </tbody></table>
 <div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">1000 free credits, no card.
-<a href="https://fastcrw.com/register?ref=docs-js-rendering-inline" target="_blank" rel="noopener">Get your API key</a></div></div><h2 id="global-default">Global default</h2>
+<a href="https://fastcrw.com/register?ref=docs-js-rendering-inline" target="_blank" rel="noopener">Get your API key</a></div></div>
+<h2 id="global-default">Global default</h2>
 <p>To force JS rendering for every request that doesn&#39;t specify <code>renderJs</code> explicitly, set <code>render_js_default</code> in your config:</p>
 <pre data-lang="toml"><code class="language-toml">[renderer]
 mode = &quot;chrome&quot;
@@ -504,7 +505,8 @@ CRW_RENDERER__FORCE_JS=true</code></pre>
 <li><code>2000</code> for typical JS-heavy pages,</li>
 <li><code>3000</code> to <code>5000</code> only when you have confirmed the target hydrates slowly.</li>
 </ul>
-<div class="callout callout-warning"><div class="callout-icon"></div><div class="callout-content">Long waits are not automatically safer. They increase latency and can hide the fact that the page is blocked rather than merely slow.</div></div><h2 id="auto-detection">Auto-detection</h2>
+<div class="callout callout-warning"><div class="callout-icon"></div><div class="callout-content">Long waits are not automatically safer. They increase latency and can hide the fact that the page is blocked rather than merely slow.</div></div>
+<h2 id="auto-detection">Auto-detection</h2>
 <p>When <code>renderJs</code> is <code>null</code>, crw fetches the page via HTTP first, then checks for SPA signals:</p>
 <p><strong>Triggered when body text &lt; 200 chars and:</strong></p>
 <ul>

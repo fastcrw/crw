@@ -373,7 +373,8 @@ guide covers moving from Firecrawl Cloud.</p>
     &quot;url&quot;: &quot;https://news.ycombinator.com&quot;,
     &quot;formats&quot;: [&quot;markdown&quot;]
   }'</code></pre></div>
-    </div><p><strong>Self-hosted:</strong> if you run your own <code>crw-server</code>, use your server&#39;s address (e.g. <code>http://crw:3000</code>) wherever this guide says <code>https://api.fastcrw.com</code>. Authentication is optional on self-hosted; disable it with <code>[server] auth_required = false</code> in your <code>config.toml</code>.</p>
+    </div>
+<p><strong>Self-hosted:</strong> if you run your own <code>crw-server</code>, use your server&#39;s address (e.g. <code>http://crw:3000</code>) wherever this guide says <code>https://api.fastcrw.com</code>. Authentication is optional on self-hosted; disable it with <code>[server] auth_required = false</code> in your <code>config.toml</code>.</p>
 <p>:::note{title=&quot;Keeping the Firecrawl SDK? Change one line&quot;}
 You don&#39;t have to swap SDKs. Point your existing Firecrawl client at
 <strong><code>https://compat.fastcrw.com</code></strong> and it works. Same string in every language, no
@@ -408,7 +409,8 @@ affected.
 <h3 id="python">Python</h3>
 <div class="code-tabs">
       <div class="code-tabs-header"><button class="code-tab active" data-tab="0">Before (firecrawl-py)</button><button class="code-tab" data-tab="1">After (crw)</button></div>
-      <div class="code-tab-panel active" data-panel="0"><pre data-lang="bash"><code class="language-bash">pip install firecrawl-py</code></pre><p><pre data-lang="python"><code class="language-python">from firecrawl import FirecrawlApp
+      <div class="code-tab-panel active" data-panel="0"><pre data-lang="bash"><code class="language-bash">pip install firecrawl-py</code></pre>
+<p><pre data-lang="python"><code class="language-python">from firecrawl import FirecrawlApp
 
 app = FirecrawlApp(api_key=&quot;fc-...&quot;)
 
@@ -430,7 +432,8 @@ print(result[&quot;markdown&quot;][:500])</code></pre></div>
 <h3 id="typescript-javascript">TypeScript / JavaScript</h3>
 <div class="code-tabs">
       <div class="code-tabs-header"><button class="code-tab active" data-tab="0">Before (@mendable/firecrawl-js)</button><button class="code-tab" data-tab="1">After (crw-sdk)</button></div>
-      <div class="code-tab-panel active" data-panel="0"><pre data-lang="bash"><code class="language-bash">npm install @mendable/firecrawl-js</code></pre><p><pre data-lang="typescript"><code class="language-typescript">import FirecrawlApp from &quot;@mendable/firecrawl-js&quot;;
+      <div class="code-tab-panel active" data-panel="0"><pre data-lang="bash"><code class="language-bash">npm install @mendable/firecrawl-js</code></pre>
+<p><pre data-lang="typescript"><code class="language-typescript">import FirecrawlApp from &quot;@mendable/firecrawl-js&quot;;
 
 const app = new FirecrawlApp({ apiKey: &quot;fc-...&quot; });
 
@@ -517,7 +520,8 @@ result = client.scrape(
     json_schema=schema,
 )
 print(result[&quot;json&quot;])</code></pre></div>
-    </div><div class="code-tabs">
+    </div>
+<div class="code-tabs">
       <div class="code-tabs-header"><button class="code-tab active" data-tab="0">TypeScript — before (Firecrawl /extract)</button><button class="code-tab" data-tab="1">TypeScript — after (crw-sdk scrape + jsonSchema)</button></div>
       <div class="code-tab-panel active" data-panel="0"><pre data-lang="typescript"><code class="language-typescript">import FirecrawlApp from &quot;@mendable/firecrawl-js&quot;;
 
@@ -553,7 +557,8 @@ const result = await client.scrape(&quot;https://example.com/product&quot;, {
   jsonSchema: schema,
 });
 console.log(result.json);</code></pre></div>
-    </div><hr>
+    </div>
+<hr>
 <h2 id="behavioral-differences-to-validate">Behavioral differences to validate</h2>
 <p>The following table lists the gaps documented in <a href="https://github.com/fastcrw/crw/blob/main/COMPATIBILITY-firecrawl.md">the capability matrix</a>. Validate each that applies to your workload <strong>before</strong> switching production traffic.</p>
 <table>

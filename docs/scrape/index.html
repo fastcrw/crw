@@ -340,7 +340,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Try it in the Playground</a>
     <a class="page-btn secondary" href="/quick-start">Open Quick Start</a>
   </div>
-</div><div class="playground-panel">
+</div>
+<div class="playground-panel">
   <div class="playground-kicker">Try it in the Playground</div>
   <div class="playground-title">Validate the happy path first</div>
   <div class="playground-copy">Paste one URL, request <code>formats: ["markdown"]</code>, and confirm you get a clean response back. Add JS rendering, selectors, or extraction only after the plain request looks right.</div>
@@ -348,7 +349,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Open Playground</a>
     <a class="page-btn secondary" href="/extract">Jump to Extract</a>
   </div>
-</div><p><strong>Try it without a key:</strong> run this exact request in the <a href="https://fastcrw.com/playground?url=https%3A%2F%2Fexample.com&mode=scrape" target="_blank" rel="noopener">playground</a> (rate-limited preview, no signup).</p>
+</div>
+<p><strong>Try it without a key:</strong> run this exact request in the <a href="https://fastcrw.com/playground?url=https%3A%2F%2Fexample.com&mode=scrape" target="_blank" rel="noopener">playground</a> (rate-limited preview, no signup).</p>
 <h2 id="scraping-a-url-with-crw">Scraping a URL with CRW</h2>
 <h3 id="v1scrape">/v1/scrape</h3>
 <pre data-lang="http"><code class="language-http">POST /v1/scrape</code></pre>
@@ -413,8 +415,10 @@ console.log(body.data.markdown);</code></pre></div><div class="code-tab-panel" d
     &quot;formats&quot;: [&quot;markdown&quot;],
     &quot;onlyMainContent&quot;: true
   }'</code></pre></div>
-    </div><div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">1000 free credits, no card.
-<a href="https://fastcrw.com/register?ref=docs-scraping-inline" target="_blank" rel="noopener">Get your API key</a></div></div><h3 id="response">Response</h3>
+    </div>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">1000 free credits, no card.
+<a href="https://fastcrw.com/register?ref=docs-scraping-inline" target="_blank" rel="noopener">Get your API key</a></div></div>
+<h3 id="response">Response</h3>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {
@@ -873,7 +877,8 @@ caller&#39;s, never hides the banner, and the reject is not kept for later reque
 <li>Where it runs: <code>/v1/scrape</code>, <code>/v1/batch/scrape</code>, <code>/firecrawl/v1/scrape</code>, <code>/firecrawl/v2/scrape</code>, the <code>crw_scrape</code> MCP tool and <code>crw scrape --dismiss-cookies</code>. <code>/firecrawl/v2/batch/scrape</code> and the deprecated root <code>/v2/scrape</code> alias ignore it. Firecrawl&#39;s <code>dismissPopups</code> is ignored everywhere.</li>
 </ul>
 <h2 id="auto-and-max-mode">Auto and max mode</h2>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com), Standard plan and up. A self-hosted engine ignores `mode`.</div></div><p>Some pages answer with an anti-bot challenge instead of content. The default <code>standard</code> mode reports those as a failed scrape, refunded. <code>mode</code> lets you pay to get through:</p>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">Cloud only (fastcrw.com), Standard plan and up. A self-hosted engine ignores `mode`.</div></div>
+<p>Some pages answer with an anti-bot challenge instead of content. The default <code>standard</code> mode reports those as a failed scrape, refunded. <code>mode</code> lets you pay to get through:</p>
 <table>
 <thead>
 <tr>

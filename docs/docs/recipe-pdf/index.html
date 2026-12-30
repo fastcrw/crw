@@ -364,7 +364,8 @@ print(md[:600])</code></pre></div><div class="code-tab-panel" data-panel="1"><pr
   -H &quot;Authorization: Bearer $CRW_API_KEY&quot; \
   -F &quot;file=@annual_report.pdf;type=application/pdf&quot; \
   | jq '{ pages: .data.metadata.numPages, preview: .data.markdown[:300] }'</code></pre></div>
-    </div><p><strong>Expected response:</strong></p>
+    </div>
+<p><strong>Expected response:</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
   &quot;data&quot;: {
@@ -459,7 +460,8 @@ print(f&quot;Auditor : {fields.get('auditor')}&quot;)</code></pre></div><div cla
     }
   }' \
   | jq '.data.json'</code></pre></div>
-    </div><p><strong>Expected response (<code>.data</code> excerpt):</strong></p>
+    </div>
+<p><strong>Expected response (<code>.data</code> excerpt):</strong></p>
 <pre data-lang="json"><code class="language-json">{
   &quot;markdown&quot;: &quot;# Apple Inc. Form 10-K\n\nFor the fiscal year ended...&quot;,
   &quot;json&quot;: {
@@ -516,7 +518,8 @@ curl -s -X POST https://api.fastcrw.com/firecrawl/v2/parse \
   -F &quot;file=@annual_report.pdf;type=application/pdf&quot; \
   -F 'options={&quot;formats&quot;:[&quot;markdown&quot;],&quot;parsers&quot;:[{&quot;type&quot;:&quot;pdf&quot;,&quot;maxPages&quot;:10}]}' \
   | jq '{ pages: .data.metadata.numPages, markdown_preview: .data.markdown[:300] }'</code></pre></div>
-    </div><blockquote>
+    </div>
+<blockquote>
 <p><strong>Note — <code>parsers=</code> accepts strings or objects.</strong> The SDK type annotation is
 <code>parsers: list[str | dict] | None</code>, matching the server&#39;s <code>ParserSpec</code>
 deserializer.  Pass a bare string (<code>[&quot;pdf&quot;]</code>) when no extra options are needed,

@@ -338,7 +338,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="/map">Use Map First</a>
     <a class="page-btn secondary" href="/scraping">View Scrape</a>
   </div>
-</div><div class="playground-panel">
+</div>
+<div class="playground-panel">
   <div class="playground-kicker">Try it in the Playground</div>
   <div class="playground-title">Validate scope before you scale up</div>
   <div class="playground-copy">Use <code>maxPages: 5</code> and <code>maxDepth: 1</code> first. If the returned batch is wrong, a larger crawl only makes the mistake more expensive.</div>
@@ -346,7 +347,8 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/playground" target="_blank" rel="noopener">Open Playground</a>
     <a class="page-btn secondary" href="/quick-start">Open Quick Start</a>
   </div>
-</div><h2 id="crawling-a-site-with-crw">Crawling a site with CRW</h2>
+</div>
+<h2 id="crawling-a-site-with-crw">Crawling a site with CRW</h2>
 <h3 id="v1crawl">/v1/crawl</h3>
 <pre data-lang="http"><code class="language-http">POST /v1/crawl
 GET /v1/crawl/{id}
@@ -420,7 +422,8 @@ console.log((await status.json()).status);</code></pre></div><div class="code-ta
     &quot;maxPages&quot;: 5,
     &quot;formats&quot;: [&quot;markdown&quot;]
   }'</code></pre></div>
-    </div><h3 id="response">Response</h3>
+    </div>
+<h3 id="response">Response</h3>
 <p>Start response:</p>
 <pre data-lang="json"><code class="language-json">{
   &quot;success&quot;: true,
@@ -436,7 +439,7 @@ console.log((await status.json()).status);</code></pre></div><div class="code-ta
 }</code></pre>
 <h2 id="parameters">Parameters</h2>
 <blockquote>
-<p><strong>Defaults depend on how you call it.</strong> The server defaults <code>maxDepth</code> to <code>2</code> and <code>maxPages</code> to <code>100</code> when a raw HTTP request omits them (the table below). The official Python and TypeScript SDKs use lower client-side defaults instead (<code>maxDepth: 2</code>, <code>maxPages: 10</code>) and always send them explicitly — see <a href="/docs/sdk-reference#crawl">SDK Reference</a>. Neither number is wrong; they are just set at different layers.</p>
+<p><strong>Defaults depend on how you call it.</strong> The server defaults <code>maxDepth</code> to <code>[crawler] default_max_depth</code> (<code>2</code>) and <code>maxPages</code> to <code>[crawler] default_max_pages</code> (<code>100</code>) when a raw HTTP request omits them (the table below); set those keys in <code>[crawler]</code> to change what an omitted field gets. The official Python and TypeScript SDKs use lower client-side defaults instead (<code>maxDepth: 2</code>, <code>maxPages: 10</code>) and always send them explicitly — see <a href="/docs/sdk-reference#crawl">SDK Reference</a>. Neither number is wrong; they are just set at different layers.</p>
 </blockquote>
 <blockquote>
 <p><strong>Ceilings are clamped, not rejected.</strong> <code>maxDepth</code> above <code>10</code> is silently clamped to <code>10</code>, and <code>maxPages</code> above <code>1000</code> is silently clamped to <code>1000</code> — the request still succeeds, it just runs at the ceiling instead of the value you sent.</p>

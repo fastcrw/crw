@@ -341,10 +341,13 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
     <a class="page-btn primary" href="https://fastcrw.com/register?ref=docs-monitoring-inline" target="_blank" rel="noopener">Get API Key</a>
     <a class="page-btn secondary" href="/crawling">View Crawl</a>
   </div>
-</div><h2 id="what-this-is-for">What this is for</h2>
+</div>
+<h2 id="what-this-is-for">What this is for</h2>
 <p>Use monitoring when you need to know the moment a page changes and only care about the changes that matter — competitor pricing, product catalogs, job listings, docs, changelogs, research papers, or government filings. A monitor runs scheduled scrapes or crawls, diffs each result against the last retained snapshot, classifies every page (<code>same</code>, <code>new</code>, <code>changed</code>, <code>removed</code>, or <code>error</code>), and delivers a structured diff. The output is just the change, so your agent ingests far fewer tokens than re-scraping everything.</p>
 <p>Reach for <code>monitoring</code> instead of polling <code>/v1/scrape</code> yourself when you want the schedule, snapshot storage, diffing, retries, and noise filtering handled for you.</p>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Self-hosted users**: the scheduler, durable state, notifications, and billing are part of the hosted product. The open-core engine ships the **stateless `changeTracking` primitive** (diff one scrape against a snapshot you supply) and `/v1/change-tracking/diff`, both default-on, to drive your own scheduling loop. See [self-hosting monitoring](#self-hosting-monitoring) below.</div></div><div class="callout callout-info"><div class="callout-icon"></div><div class="callout-content">**Two-namespace split**<p><strong>Monitor CRUD</strong> (<code>/v1/monitor</code> and all sub-resources) is a <strong>SaaS-only control-plane feature</strong> served at <code>https://fastcrw.com/api</code>. It is not present in the open-source engine — no <code>/v1/monitor</code> route ships in <code>crw-server</code>.</p>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">**Self-hosted users**: the scheduler, durable state, notifications, and billing are part of the hosted product. The open-core engine ships the **stateless `changeTracking` primitive** (diff one scrape against a snapshot you supply) and `/v1/change-tracking/diff`, both default-on, to drive your own scheduling loop. See [self-hosting monitoring](#self-hosting-monitoring) below.</div></div>
+<div class="callout callout-info"><div class="callout-icon"></div><div class="callout-content">**Two-namespace split**
+<p><strong>Monitor CRUD</strong> (<code>/v1/monitor</code> and all sub-resources) is a <strong>SaaS-only control-plane feature</strong> served at <code>https://fastcrw.com/api</code>. It is not present in the open-source engine — no <code>/v1/monitor</code> route ships in <code>crw-server</code>.</p>
 <p><strong>Engine endpoints</strong> (scrape, crawl, map, search, change-tracking) are served at <code>https://api.fastcrw.com</code> on the hosted product and at your own origin when self-hosting.</p>
 <p><strong>Self-hosted installs have no monitor management API.</strong> Use the stateless <code>changeTracking</code> primitive and <code>/v1/change-tracking/diff</code> with your own scheduler — see <a href="#self-hosting-monitoring">Self-hosting monitoring</a> below.</div></div></p>
 <h2 id="endpoints">Endpoints</h2>
@@ -361,7 +364,8 @@ GET    /v1/monitor/{id}/checks/{checkId}     # get one check + its pages</code><
 <h2 id="create-a-monitor">Create a monitor</h2>
 <p>Describe what to watch and how often. A <code>goal</code> enables the LLM judge so you are only alerted on meaningful changes.</p>
 <div class="code-tabs">
-      <div class="code-tabs-header"></div><pre><code>&lt;/div&gt;
+      <div class="code-tabs-header"></div>
+<pre><code>&lt;/div&gt;
 </code></pre>
 <p>The response returns the monitor with its normalized cron, computed <code>nextRunAt</code>, and <code>estimatedCreditsPerMonth</code> (an upper bound when judging is enabled). When the monitor has a webhook, the signing secret is returned <strong>once</strong> here as <code>webhookSecret</code>.</p>
 <pre data-lang="json"><code class="language-json">{
@@ -576,7 +580,8 @@ curl -s -X POST &quot;http://localhost:3000/v1/change-tracking/diff&quot; \
     &quot;previous&quot;: { &quot;markdown&quot;: &quot;Starter $19&quot;, &quot;contentHash&quot;: &quot;abc&quot; },
     &quot;current&quot;:  { &quot;markdown&quot;: &quot;Starter $24&quot; }
   }'</code></pre>
-<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">The engine keeps no monitor state, no scheduler, and no database — self-host monitoring is your scheduler plus these stateless primitives, with your own LLM key for judging.</div></div><h2 id="change-tracking">Change Tracking</h2>
+<div class="callout callout-note"><div class="callout-icon"></div><div class="callout-content">The engine keeps no monitor state, no scheduler, and no database — self-host monitoring is your scheduler plus these stateless primitives, with your own LLM key for judging.</div></div>
+<h2 id="change-tracking">Change Tracking</h2>
 <p>Change tracking is a <strong>stateless</strong> primitive: you supply the current scraped content and the previous snapshot; the engine returns the diff and the new snapshot to persist as the next baseline. The engine stores nothing.</p>
 <p>Two entry points exist depending on whether you are running a single-page scrape or driving a custom orchestration loop:</p>
 <table>
