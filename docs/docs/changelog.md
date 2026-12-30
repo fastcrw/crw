@@ -8,6 +8,16 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.61.4](https://github.com/fastcrw/crw/compare/v0.61.3...v0.61.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **crawl:** honor [crawler] default_max_depth and default_max_pages ([0fd63eb](https://github.com/fastcrw/crw/commit/0fd63eb59de0d9f6e1da7a1d786b9df1dec52d6f)), refs [#948](https://github.com/fastcrw/crw/issues/948)
+* **extract:** keep hard-wrapped source on one line in plainText ([2e7473d](https://github.com/fastcrw/crw/commit/2e7473de890b44431431f4f7768f658197ed9823))
+* **extract:** separate block elements, br and table cells in plainText output ([a0886a5](https://github.com/fastcrw/crw/commit/a0886a581712a541dce25d14da75f88bec5f040a))
+* **extract:** separate block elements, br and table cells in plainText output ([8841a66](https://github.com/fastcrw/crw/commit/8841a668c2098f4382e82109dcca1d270e8ff6fa))
+
 ## [0.61.3](https://github.com/fastcrw/crw/compare/v0.61.2...v0.61.3) (2026-12-29)
 
 
