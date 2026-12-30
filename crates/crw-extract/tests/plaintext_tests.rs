@@ -47,3 +47,18 @@ fn plaintext_separates_adjacent_elements() {
         "Opening hours\nShop closes at 17:00.\nMonday\nTuesday\nItem Price\nTent €1,299.00\nStove €45.00\nCall\nus"
     );
 }
+
+#[test]
+fn plaintext_source_line_breaks_are_spaces_outside_pre() {
+    let html = "<p>Hard\n   wrapped <b>source</b>\ntext.</p><pre>one\ntwo</pre><p>After\npre</p>";
+    assert_eq!(
+        html_to_plaintext(html),
+        "Hard wrapped source text.\none\ntwo\nAfter pre"
+    );
+}
+
+#[test]
+fn plaintext_separates_captions_legends_and_options() {
+    let html = "<table><caption>Prices</caption><tr><td>1</td></tr></table><fieldset><legend>Size</legend><select><option>S</option><option>M</option></select></fieldset>";
+    assert_eq!(html_to_plaintext(html), "Prices\n1\nSize\nS\nM");
+}
