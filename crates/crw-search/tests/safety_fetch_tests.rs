@@ -98,7 +98,7 @@ async fn loader_fills_the_shared_list_and_survives_a_failing_endpoint() {
         .mount(&server)
         .await;
     let shared = safety::new_shared();
-    safety::spawn_blocklist_refresh(shared.clone(), format!("{}/list.txt", server.uri()));
+    safety::spawn_blocklist_refresh(shared.clone(), vec![format!("{}/list.txt", server.uri())]);
     for _ in 0..50 {
         if safety::current(&shared).len() == 2 {
             break;
@@ -110,4 +110,41 @@ async fn loader_fills_the_shared_list_and_survives_a_failing_endpoint() {
         &safety::current(&shared),
         "https://a.bad.test/"
     ));
+}
+
+#[tokio::test]
+async fn loader_takes_the_union_of_several_lists_and_survives_one_failing() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/first.txt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("first.test\nshared.test\n"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/second.txt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("second.test\nshared.test\n"))
+        .mount(&server)
+        .await;
+    let shared = safety::new_shared();
+    safety::spawn_blocklist_refresh(
+        shared.clone(),
+        vec![
+            format!("{}/first.txt", server.uri()),
+            // Nothing listens here: this source fails, the first still loads.
+            format!("{}/missing.txt", server.uri()),
+            format!("{}/second.txt", server.uri()),
+        ],
+    );
+    for _ in 0..50 {
+        if safety::current(&shared).len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let list = safety::current(&shared);
+    assert_eq!(list.len(), 3);
+    assert!(safety::blocked(&list, "https://a.first.test/"));
+    assert!(safety::blocked(&list, "https://b.second.test/"));
+    assert!(safety::blocked(&list, "https://shared.test/"));
+    assert!(!safety::blocked(&list, "https://elsewhere.test/"));
 }
