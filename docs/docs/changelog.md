@@ -8,6 +8,19 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.62.1](https://github.com/fastcrw/crw/compare/v0.62.0...v0.62.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **browse:** apply the destination check to child targets ([7ce1a22](https://github.com/fastcrw/crw/commit/7ce1a22eef338f17b916536e63a1e87e432956e9))
+* **config:** keep proxy credentials on user-chosen endpoints ([fa140b7](https://github.com/fastcrw/crw/commit/fa140b79903d9e722f45e8351ec887df01ac0c78))
+* **config:** take client endpoint and keys from user settings ([df18423](https://github.com/fastcrw/crw/commit/df1842368e5a64da243ac09c918d519ec038ade5))
+* encode research ids and protect credentials and keys ([72d57eb](https://github.com/fastcrw/crw/commit/72d57ebadb8c86e2393431dd711802264ede27bf))
+* **map:** list the start URL once when it ends with a slash ([2dce940](https://github.com/fastcrw/crw/commit/2dce940d5c18862b769296bd548faffe96f6b897))
+* **server:** apply require_byok_header on every LLM route ([210855b](https://github.com/fastcrw/crw/commit/210855b53816da5aa0271cd77b8c8235863a077f))
+* **server:** ignore x-crw headers unless the front end is trusted ([dabcfe5](https://github.com/fastcrw/crw/commit/dabcfe5e953a37b37066645f437fcc5bf1d5e886))
+
 ## [0.62.0](https://github.com/fastcrw/crw/compare/v0.61.4...v0.62.0) (2026-12-31)
 
 
