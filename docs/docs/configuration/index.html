@@ -336,12 +336,29 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <li><code>config.local.toml</code> in the working directory</li>
 <li>File specified by <code>CRW_CONFIG</code> environment variable</li>
 </ol>
+<p>Files in the working directory (<code>config.default.toml</code>, <code>config.local.toml</code>) can come with any
+project you check out, so what they can redirect is limited. Your own settings are
+<code>~/.config/crw/config.toml</code>, <code>CRW_*</code> environment variables and the file named by <code>CRW_CONFIG</code>.</p>
+<ul>
+<li><code>[client] api_url</code> and <code>api_key</code> in a working directory file are ignored.</li>
+<li>An LLM <code>base_url</code> there is used only when those files also set the <code>api_key</code>.</li>
+<li>A Camoufox or CloakBrowser endpoint there is dropped if it would receive an <code>api_key</code> that you
+set elsewhere.</li>
+<li>If your own settings hold proxy credentials (<code>proxy_base_user</code>, <code>proxy_base_pass</code>, or
+<code>user:pass@</code> in <code>crawler.proxy</code> or <code>proxy_list</code>), these come from your own settings only: the
+<code>ws_url</code> of <code>[renderer.chrome]</code>, <code>[renderer.chrome_proxy]</code> and <code>[renderer.playwright]</code>, the
+CloakBrowser <code>base_url</code>, <code>cloak_proxy_host</code>, <code>crawler.proxy</code> and <code>crawler.proxy_list</code>.</li>
+</ul>
+<p>The standalone <code>crw-server</code> binary is the exception: you choose the folder it starts in, so it
+reads the files there in full. <code>crw serve</code>, like the other <code>crw</code> commands and the MCP servers,
+follows the rule above.</p>
 <h2 id="full-reference">Full reference</h2>
 <pre data-lang="toml"><code class="language-toml">[server]
 host = &quot;0.0.0.0&quot;
 port = 3000
 request_timeout_secs = 120
 rate_limit_rps = 10              # Max requests/second (global). 0 = unlimited.
+# trust_frontend_headers = false # honour inbound x-crw-* headers; only behind a trusted front end
 
 [renderer]
 mode = &quot;auto&quot;               # auto | lightpanda | playwright | chrome | camoufox | none
@@ -577,6 +594,10 @@ CRW_CONFIG=config.stealth crw-server</code></pre>
 <tr>
 <td><code>server.rate_limit_rps</code></td>
 <td><code>CRW_SERVER__RATE_LIMIT_RPS</code></td>
+</tr>
+<tr>
+<td><code>server.trust_frontend_headers</code></td>
+<td><code>CRW_SERVER__TRUST_FRONTEND_HEADERS</code></td>
 </tr>
 <tr>
 <td><code>crawler.stealth.enabled</code></td>

@@ -414,6 +414,50 @@ crw search "renewable energy trends 2024" --json --fields title,url,snippet --li
 <pre data-lang="toml"><code class="language-toml">[server]
 cors_allowed_origins = [&quot;https://app.example.com&quot;]</code></pre>
 <p>or <code>CRW_SERVER__CORS_ALLOWED_ORIGINS=&quot;https://app.example.com,https://admin.example.com&quot;</code>. A literal <code>&quot;*&quot;</code> is rejected — wildcard CORS is exactly what this setting replaces. (The <code>/openapi.json</code> schema endpoint is intentionally readable cross-origin so SDK generators can fetch it.)</p>
+<h2 id="trusted-front-end-headers">Trusted Front-End Headers</h2>
+<p>A front end that serves several tenants through one engine can set per-request <code>x-crw-*</code> headers:</p>
+<table>
+<thead>
+<tr>
+<th>Header</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>x-crw-cache-scope</code></td>
+<td>Page-cache scope. Requests with different scopes never share a cached page</td>
+</tr>
+<tr>
+<td><code>x-crw-cloak-allow</code></td>
+<td>Lets the request use the cloak tier when <code>renderer.cloak_opt_in_only</code> is on</td>
+</tr>
+<tr>
+<td><code>x-crw-force-cloak</code></td>
+<td>Starts the request on the cloak tier</td>
+</tr>
+<tr>
+<td><code>x-crw-cloak-max-bytes</code></td>
+<td>Caps the proxy bytes the cloak tier may spend on the page</td>
+</tr>
+<tr>
+<td><code>x-crw-paid-rescue</code></td>
+<td>Lets <code>/v1/search</code> use the paid tier of your search backend</td>
+</tr>
+<tr>
+<td><code>x-crw-deadline-default</code></td>
+<td>Marks <code>deadlineMs</code> as the front end&#39;s default, not the caller&#39;s</td>
+</tr>
+</tbody></table>
+<p>By default the engine drops every inbound <code>x-crw-*</code> header, on every route, because it cannot tell your front end from any other caller. An API key does not change that. If your front end sets these headers, turn them on:</p>
+<pre data-lang="toml"><code class="language-toml">[server]
+trust_frontend_headers = true</code></pre>
+<p>or <code>CRW_SERVER__TRUST_FRONTEND_HEADERS=true</code>. Do this only when both hold:</p>
+<ul>
+<li>the front end is the only thing that can reach the engine, and</li>
+<li>it never copies a client&#39;s own <code>x-crw-*</code> headers onto the request it sends.</li>
+</ul>
+<p>The rule goes by prefix, so it also covers <code>[extraction.llm].require_byok_header</code> when you give that header an <code>x-crw-</code> name, such as <code>X-CRW-Tenant</code>: with the switch off the engine treats it as missing.</p>
+<p><strong>Upgrading:</strong> if your front end sends these headers, set the switch when you upgrade. Without it, requests from all your tenants share one page-cache scope and cloak or paid search grants stop working. The engine logs one warning the first time it drops such a header.</p>
 <h2 id="runtime-isolation">Runtime Isolation</h2>
 <p>Treat page fetching and browser rendering as higher-risk components than your application logic.</p>
 <ul>
@@ -465,7 +509,7 @@ model    = &quot;gpt-4o-mini&quot;</code></pre>
 <p><strong>SaaS / multi-tenant (per-request keys):</strong></p>
 <ul>
 <li>Set <code>CRW_DISABLE_SERVER_LLM_KEY=1</code> in opencore&#39;s environment. With this env var set, opencore refuses to boot if <code>[extraction.llm].api_key</code> is also configured — the most common operator mistake.</li>
-<li>Set <code>[extraction.llm].require_byok_header = &quot;X-CRW-Tenant&quot;</code> (or similar). CRW rejects LLM-touching requests that lack that header AND do not pass a per-request <code>llmApiKey</code>. Your SaaS layer adds the header on every forwarded request; direct public callers cannot.</li>
+<li>Set <code>[extraction.llm].require_byok_header = &quot;X-CRW-Tenant&quot;</code> (or similar). CRW rejects LLM-touching requests that lack that header AND do not pass a per-request <code>llmApiKey</code>. This covers every route, <code>/mcp</code> included. Your SaaS layer adds the header on every forwarded request. CRW checks only that the header is present, so your public proxy must remove it from incoming requests: a caller who can reach CRW directly can send it too. A name that starts with <code>x-crw-</code>, like this one, also needs <code>[server].trust_frontend_headers = true</code> (see <a href="#trusted-front-end-headers">Trusted Front-End Headers</a>).</li>
 <li>Don&#39;t expose opencore on a public address; keep it behind your SaaS proxy.</li>
 <li>Use <code>GET /v1/capabilities</code> on boot from the SaaS layer to verify the opencore version&#39;s feature set before showing LLM toggles in your UI.</li>
 </ul>
