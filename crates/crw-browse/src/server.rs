@@ -21,6 +21,7 @@ use tokio::sync::RwLock;
 
 use crw_renderer::cdp_conn::CdpConnection;
 
+use crate::outbound::OutboundGuard;
 use crate::session::{BrowserSession, SessionRegistry};
 use crate::tools;
 
@@ -60,8 +61,9 @@ pub struct CrwBrowse {
     /// screenshot/PDF fallback. `None` until the first tool that needs it
     /// initialises it via [`Self::ensure_chrome_connection`]. Behind a
     /// `RwLock<Option<Arc<...>>>` so concurrent readers share a single
-    /// connection without serialising on a write lock.
-    chrome_conn: Arc<RwLock<Option<Arc<CdpConnection>>>>,
+    /// connection without serialising on a write lock. Held through its guard,
+    /// which all screenshots on the connection share.
+    chrome_conn: Arc<RwLock<Option<Arc<OutboundGuard>>>>,
     #[allow(dead_code)] // read by the #[tool_handler] generated glue
     tool_router: ToolRouter<Self>,
 }
@@ -335,7 +337,7 @@ impl CrwBrowse {
     /// caught downstream by the screenshot byte-count sanity check.
     pub(crate) async fn ensure_chrome_connection(
         &self,
-    ) -> Result<Option<Arc<CdpConnection>>, crw_core::error::CrwError> {
+    ) -> Result<Option<Arc<OutboundGuard>>, crw_core::error::CrwError> {
         let url = match self.config.chrome_ws_url.clone().or_else(|| {
             if self.config.ws_url.is_empty() {
                 None
@@ -347,7 +349,7 @@ impl CrwBrowse {
             None => return Ok(None),
         };
         if let Some(c) = self.chrome_conn.read().await.clone()
-            && !c.is_closed()
+            && !c.conn.is_closed()
         {
             return Ok(Some(c));
         }
@@ -356,13 +358,16 @@ impl CrwBrowse {
         // holding the write lock across that await starves every other
         // session creation in flight. Cost of releasing: under racy startup
         // two callers may both reach this branch and both connect; the
-        // double-check below keeps the first to install, and the loser's
-        // Arc<CdpConnection> is dropped and cleanly closed by Drop.
-        let new_conn = Arc::new(CdpConnection::connect(&url, Duration::from_secs(10)).await?);
+        // double-check below keeps the first to install, and the loser closes
+        // its connection, so the browser stops waiting for its answers.
+        let conn = CdpConnection::connect(&url, Duration::from_secs(10)).await?;
+        let new_conn = Arc::new(OutboundGuard::new(Arc::new(conn)));
+        new_conn.watch(Duration::from_secs(10)).await;
         let mut slot = self.chrome_conn.write().await;
         if let Some(c) = slot.clone()
-            && !c.is_closed()
+            && !c.conn.is_closed()
         {
+            new_conn.conn.close().await;
             return Ok(Some(c));
         }
         *slot = Some(new_conn.clone());

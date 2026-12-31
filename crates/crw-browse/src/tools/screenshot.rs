@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
 use crate::errors::{ErrorCode, ErrorResponse};
+use crate::outbound::OutboundGuard;
 use crate::response::ToolResponse;
 use crate::server::CrwBrowse;
 use crate::tools::common::{MAX_TIMEOUT_MS, clamp_timeout, err_result, no_session_err, ok_result};
@@ -309,11 +310,12 @@ async fn resolve_screenshot_path(
 /// the caller usually just wants a one-shot snapshot — keeping them open
 /// would slow down the next call (state to reset) without useful sharing.
 async fn capture_via_chrome(
-    conn: &std::sync::Arc<crw_renderer::cdp_conn::CdpConnection>,
+    guard: &OutboundGuard,
     url: &str,
     format: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, ErrorResponse> {
+    let conn = &guard.conn;
     // 1. Create + attach a target.
     let create = conn
         .send_recv(
@@ -349,7 +351,7 @@ async fn capture_via_chrome(
     // because `Target.closeTarget` is a fast no-arg control message; if it's
     // hanging, capping the wait keeps a busy CDP from blocking the response,
     // and the orphan target is cheap (Chrome reaps closed sessions).
-    let work = capture_inner(conn, &target_id, url, format, timeout).await;
+    let work = capture_inner(guard, &target_id, url, format, timeout).await;
     let close_timeout = Duration::from_secs(3);
     let _ = conn
         .send_recv(
@@ -363,12 +365,13 @@ async fn capture_via_chrome(
 }
 
 async fn capture_inner(
-    conn: &std::sync::Arc<crw_renderer::cdp_conn::CdpConnection>,
+    guard: &OutboundGuard,
     target_id: &str,
     url: &str,
     format: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, ErrorResponse> {
+    let conn = &guard.conn;
     let attach = conn
         .send_recv(
             "Target.attachToTarget",
@@ -401,7 +404,8 @@ async fn capture_inner(
                 ErrorResponse::new(ErrorCode::CdpError, format!("Chrome {method} failed: {e}"))
             })?;
     }
-    crate::tools::goto::enable_outbound_guard(conn, &sid, timeout)
+    guard
+        .guard_page(target_id, &sid, timeout)
         .await
         .map_err(|e| {
             ErrorResponse::new(
@@ -412,12 +416,6 @@ async fn capture_inner(
 
     // Subscribe before navigate so we don't miss the load event.
     let mut events = conn.subscribe();
-    let guard_rx = conn.subscribe();
-    let guard_conn = conn.clone();
-    let guard_sid = sid.clone();
-    let guard = tokio::spawn(async move {
-        crate::tools::goto::run_outbound_guard(guard_conn, guard_rx, &guard_sid).await;
-    });
 
     let navigate = conn
         .send_recv(
@@ -428,7 +426,6 @@ async fn capture_inner(
         )
         .await;
     if let Err(e) = navigate {
-        guard.abort();
         return Err(ErrorResponse::new(
             ErrorCode::NavBlocked,
             format!("Chrome Page.navigate failed: {e}"),
@@ -440,14 +437,12 @@ async fn capture_inner(
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Err(_) => {
-                guard.abort();
                 return Err(ErrorResponse::new(
                     ErrorCode::Timeout,
                     "Chrome Page.loadEventFired did not arrive",
                 ));
             }
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                guard.abort();
                 return Err(ErrorResponse::new(
                     ErrorCode::CdpError,
                     "Chrome event channel closed",
@@ -473,14 +468,12 @@ async fn capture_inner(
     {
         Ok(resp) => resp,
         Err(e) => {
-            guard.abort();
             return Err(ErrorResponse::new(
                 ErrorCode::CdpError,
                 format!("Chrome Page.captureScreenshot failed: {e}"),
             ));
         }
     };
-    guard.abort();
     let b64 = resp.get("data").and_then(|v| v.as_str()).ok_or_else(|| {
         ErrorResponse::new(
             ErrorCode::CdpError,
