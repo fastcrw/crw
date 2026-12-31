@@ -4,7 +4,7 @@ use crate::commands::setup::config_file::{self, ClientSection, UserConfig};
 use crate::commands::setup::signin;
 use crate::commands::setup::ui::{self, SetupError};
 use console::style;
-use dialoguer::{Input, Select};
+use dialoguer::{Password, Select};
 use serde::Deserialize;
 
 const API_BASE_URL: &str = "https://api.fastcrw.com";
@@ -197,8 +197,8 @@ fn cloud_env_conflicts(
 /// Get and validate API key from user.
 async fn get_api_key() -> Result<String, SetupError> {
     loop {
-        let api_key: String = Input::with_theme(&ui::select_style())
-            .with_prompt("  Paste your API key")
+        let api_key: String = Password::with_theme(&ui::select_style())
+            .with_prompt("  Paste your API key (input is hidden)")
             .validate_with(|input: &String| {
                 if input.trim().is_empty() {
                     Err("API key cannot be empty")
@@ -211,7 +211,7 @@ async fn get_api_key() -> Result<String, SetupError> {
                     Ok(())
                 }
             })
-            .interact_text()
+            .interact()
             .map_err(ui::handle_dialoguer_error)?;
 
         let api_key = api_key.trim().to_string();

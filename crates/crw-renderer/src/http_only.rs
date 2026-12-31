@@ -364,6 +364,17 @@ fn should_arm_proxy(status: u16, challenge: Option<ChallengeHeader>) -> bool {
     is_ratelimit_status(status) || challenge.is_some()
 }
 
+/// Can this request carry a login? Any header may hold a key under a name of
+/// its own, so all but the plain browser ones count, and so does URL userinfo.
+/// Such a fetch needs a verified connection and never takes the relaxed retry.
+fn carries_credentials(url: &str, headers: &HashMap<String, String>) -> bool {
+    headers.keys().any(|k| {
+        !["accept", "accept-language", "cache-control", "user-agent"]
+            .iter()
+            .any(|name| k.eq_ignore_ascii_case(name))
+    }) || url::Url::parse(url).is_ok_and(|u| !u.username().is_empty() || u.password().is_some())
+}
+
 /// Is `CRW_HTTP_TLS_RELAXED_FALLBACK` enabled? When on, a fetch that fails TLS
 /// certificate verification is retried ONCE with verification disabled (small
 /// orgs frequently misconfigure their chain — e.g. a CA cert served as the leaf,
@@ -1232,7 +1243,10 @@ impl PageFetcher for HttpFetcher {
                     direct_rescue_used = true;
                 }
                 Ok(Err(e))
-                    if !use_relaxed && self.relaxed_client.is_some() && is_cert_error(&e) =>
+                    if !use_relaxed
+                        && self.relaxed_client.is_some()
+                        && is_cert_error(&e)
+                        && !carries_credentials(url, headers) =>
                 {
                     tracing::warn!(
                         "TLS verification failed for {url} ({e}); retrying once with relaxed TLS (tls_unverified)",
@@ -2155,6 +2169,93 @@ mod tests {
             "expected the proxy's body, got: {}",
             res.html
         );
+    }
+
+    /// The relaxed-TLS retry still rescues a plain fetch of a self-signed
+    /// origin, and is not taken when the request carries a login.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn relaxed_tls_retry_is_not_used_for_a_request_with_credentials() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("crw-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (key, cert) = (dir.join("key.pem"), dir.join("cert.pem"));
+        let made = Command::new("openssl")
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            ])
+            .args([
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+            ])
+            .args(["-addext", "basicConstraints=critical,CA:FALSE"])
+            .arg("-keyout")
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .stderr(Stdio::null())
+            .status()
+            .expect("openssl is required");
+        assert!(made.success());
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut server = Command::new("openssl")
+            .args(["s_server", "-quiet", "-www", "-accept", &addr.to_string()])
+            .arg("-key")
+            .arg(&key)
+            .arg("-cert")
+            .arg(&cert)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(addr).is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        let client = |relaxed| {
+            build_client("test-ua", None, std::time::Duration::from_secs(5), relaxed).unwrap()
+        };
+        let fetcher = HttpFetcher {
+            client: client(false),
+            relaxed_client: Some(client(true)),
+            ratelimit_proxy_client: None,
+            has_static_proxy: false,
+            inject_stealth_headers: false,
+            web_bot_auth: None,
+            request_timeout: HTTP_REQUEST_TIMEOUT,
+        };
+        let fetch = async |url: String, header: Option<&str>| {
+            let headers = header
+                .map(|h| HashMap::from([(h.to_string(), "secret".to_string())]))
+                .unwrap_or_default();
+            fetcher
+                .fetch(&url, &headers, None, Deadline::from_request_ms(10_000))
+                .await
+        };
+        let plain = fetch(format!("https://{addr}/"), None).await;
+        let cookie = fetch(format!("https://{addr}/"), Some("Cookie")).await;
+        let auth = fetch(format!("https://{addr}/"), Some("authorization")).await;
+        let custom = fetch(format!("https://{addr}/"), Some("X-API-Key")).await;
+        let agent = fetch(format!("https://{addr}/"), Some("User-Agent")).await;
+        let userinfo = fetch(format!("https://u:p@{addr}/"), None).await;
+        server.kill().unwrap();
+        server.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(plain.is_ok(), "{:?}", plain.err());
+        assert!(cookie.is_err(), "cookie sent over unverified TLS");
+        assert!(auth.is_err(), "authorization sent over unverified TLS");
+        assert!(custom.is_err(), "custom key sent over unverified TLS");
+        assert!(agent.is_ok(), "{:?}", agent.err());
+        assert!(userinfo.is_err(), "userinfo sent over unverified TLS");
     }
 
     /// Without an armed proxy the same reset still fails — the arm is what fixes

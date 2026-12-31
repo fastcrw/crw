@@ -2,7 +2,7 @@
 
 use crate::commands::setup::ui::{self, SetupError};
 use console::style;
-use dialoguer::{Input, Select};
+use dialoguer::{Input, Password, Select};
 
 /// Supported LLM providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,8 +270,11 @@ fn prompt_provider() -> Result<LlmProvider, SetupError> {
 
 /// Prompt for API key.
 fn prompt_api_key(provider: LlmProvider) -> Result<String, SetupError> {
-    let api_key: String = Input::with_theme(&ui::select_style())
-        .with_prompt(format!("  Enter your {} API key", provider.name()))
+    let api_key: String = Password::with_theme(&ui::select_style())
+        .with_prompt(format!(
+            "  Enter your {} API key (input is hidden)",
+            provider.name()
+        ))
         .validate_with(|input: &String| {
             if input.trim().is_empty() {
                 Err("API key cannot be empty")
@@ -281,7 +284,7 @@ fn prompt_api_key(provider: LlmProvider) -> Result<String, SetupError> {
                 Ok(())
             }
         })
-        .interact_text()
+        .interact()
         .map_err(ui::handle_dialoguer_error)?;
 
     Ok(api_key.trim().to_string())
