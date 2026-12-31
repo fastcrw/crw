@@ -178,6 +178,56 @@ fn norm_arxiv(s: &str) -> String {
     ver_re().replace(s, "").to_lowercase()
 }
 
+/// arXiv ids from before April 2007: `hep-th/9901001`, `math.ag/0301001`.
+fn old_arxiv_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)^[a-z-]+(\.[a-z]{2})?/\d{7}$").unwrap())
+}
+
+/// Semantic Scholar URL for one paper. `arxiv` comes from the request path, so
+/// it is encoded: it stays one path segment and cannot add a query of its own.
+/// Only a well-formed old id keeps its slash, the form upstream documents.
+fn ss_paper_url(api: &str, arxiv: &str, tail: &str) -> String {
+    let id = if old_arxiv_re().is_match(arxiv) {
+        arxiv.to_string()
+    } else {
+        enc(arxiv)
+    };
+    format!("https://api.semanticscholar.org/{api}/arXiv:{id}{tail}")
+}
+
+/// OpenAlex `filter=` for one paper id, the id encoded as above.
+fn openalex_id_filter(id: &str) -> String {
+    if let Some(d) = id.strip_prefix("doi:") {
+        format!("filter=doi:{}", enc(d))
+    } else if id.starts_with('W') {
+        format!("filter=openalex_id:{}", enc(id))
+    } else {
+        format!("filter=doi:10.48550/arxiv.{}", enc(&norm_arxiv(id)))
+    }
+}
+
+/// OpenAlex `&filter=` for a search, empty when nothing is set.
+fn openalex_search_filter(f: &SearchFilters) -> String {
+    let mut filter = String::new();
+    if let Some(from) = &f.from {
+        filter.push_str(&format!(",from_publication_date:{}", enc(from)));
+    }
+    if let Some(to) = &f.to {
+        filter.push_str(&format!(",to_publication_date:{}", enc(to)));
+    }
+    if let Some(a) = &f.authors {
+        filter.push_str(&format!(",raw_author_name.search:{}", enc(a)));
+    }
+    // ponytail: `f.categories` (arXiv cat like "cs.LG") needs an arXiv-cat ->
+    // OpenAlex-concept/topic map to filter on; deferred. Currently ignored.
+    if filter.is_empty() {
+        String::new()
+    } else {
+        format!("&filter={}", filter.trim_start_matches(','))
+    }
+}
+
 /// Cached GET → JSON with exponential backoff on 429/5xx (2s, 4s, 8s).
 /// `x_api_key` adds the SS `x-api-key` header.
 async fn get_json(url: &str, x_api_key: Option<&str>) -> Option<serde_json::Value> {
@@ -388,23 +438,7 @@ async fn openalex_search(
     k: usize,
     f: &SearchFilters,
 ) -> Vec<PaperHit> {
-    let mut filter = String::new();
-    if let Some(from) = &f.from {
-        filter.push_str(&format!(",from_publication_date:{from}"));
-    }
-    if let Some(to) = &f.to {
-        filter.push_str(&format!(",to_publication_date:{to}"));
-    }
-    if let Some(a) = &f.authors {
-        filter.push_str(&format!(",raw_author_name.search:{}", enc(a)));
-    }
-    // ponytail: `f.categories` (arXiv cat like "cs.LG") needs an arXiv-cat ->
-    // OpenAlex-concept/topic map to filter on; deferred. Currently ignored.
-    let filter_param = if filter.is_empty() {
-        String::new()
-    } else {
-        format!("&filter={}", filter.trim_start_matches(','))
-    };
+    let filter_param = openalex_search_filter(f);
     let url = format!(
         "https://api.openalex.org/works?search={}{}&per_page={}&select=id,display_name,ids,abstract_inverted_index,cited_by_count,relevance_score{}",
         enc(&oa_sanitize(query)),
@@ -774,8 +808,10 @@ fn as_arxiv_id(id: &str) -> Option<String> {
 /// resolves reliably where OpenAlex's `10.48550/arxiv.<id>` DOI lookup misses
 /// (published papers carry their venue DOI in OpenAlex, not the arXiv one).
 async fn ss_inspect(keys: &ResearchKeys<'_>, arxiv: &str) -> Option<ResearchPaperMeta> {
-    let url = format!(
-        "https://api.semanticscholar.org/graph/v1/paper/arXiv:{arxiv}?fields=title,abstract,authors,externalIds,publicationDate,fieldsOfStudy"
+    let url = ss_paper_url(
+        "graph/v1/paper",
+        arxiv,
+        "?fields=title,abstract,authors,externalIds,publicationDate,fieldsOfStudy",
     );
     let v = get_json(&url, keys.s2_key).await?;
     let title = v.get("title")?.as_str()?.to_string();
@@ -819,13 +855,7 @@ async fn ss_inspect(keys: &ResearchKeys<'_>, arxiv: &str) -> Option<ResearchPape
 
 /// OpenAlex inspect for work ids / DOIs / arXiv-preprint-only papers.
 async fn openalex_inspect(keys: &ResearchKeys<'_>, id: &str) -> Option<ResearchPaperMeta> {
-    let filter = if let Some(d) = id.strip_prefix("doi:") {
-        format!("filter=doi:{d}")
-    } else if id.starts_with('W') {
-        format!("filter=openalex_id:{id}")
-    } else {
-        format!("filter=doi:10.48550/arxiv.{}", norm_arxiv(id))
-    };
+    let filter = openalex_id_filter(id);
     let url = format!(
         "https://api.openalex.org/works?{}&select=id,display_name,ids,abstract_inverted_index,authorships,primary_topic,publication_date{}",
         filter,
@@ -908,8 +938,10 @@ async fn ss_expand(keys: &ResearchKeys<'_>, arxiv: &str, mode: Mode) -> Vec<Pape
         Mode::References => ("references", "citedPaper"),
         Mode::Citers => ("citations", "citingPaper"),
         Mode::Similar => {
-            let url = format!(
-                "https://api.semanticscholar.org/recommendations/v1/papers/forpaper/arXiv:{arxiv}?fields=externalIds,title&limit=100"
+            let url = ss_paper_url(
+                "recommendations/v1/papers/forpaper",
+                arxiv,
+                "?fields=externalIds,title&limit=100",
             );
             let Some(v) = get_json(&url, keys.s2_key).await else {
                 return Vec::new();
@@ -921,8 +953,10 @@ async fn ss_expand(keys: &ResearchKeys<'_>, arxiv: &str, mode: Mode) -> Vec<Pape
                 .unwrap_or_default();
         }
     };
-    let url = format!(
-        "https://api.semanticscholar.org/graph/v1/paper/arXiv:{arxiv}/{path}?fields={field}.externalIds,{field}.title&limit=100"
+    let url = ss_paper_url(
+        "graph/v1/paper",
+        arxiv,
+        &format!("/{path}?fields={field}.externalIds,{field}.title&limit=100"),
     );
     let Some(v) = get_json(&url, keys.s2_key).await else {
         return Vec::new();
@@ -971,6 +1005,38 @@ mod tests {
             .map(|m| norm_arxiv(m.as_str()))
             .collect();
         assert_eq!(ids, vec!["1706.03762", "2301.07041"]);
+    }
+
+    #[test]
+    fn caller_values_stay_inside_their_url_slot() {
+        for id in [
+            "../../author/1234.5678",
+            "1234.5678?limit=1&x=#y",
+            "hep-th/../9901001",
+        ] {
+            let raw = ss_paper_url("graph/v1/paper", id, "?fields=title");
+            let url = url::Url::parse(&raw).unwrap();
+            let segments: Vec<_> = url.path_segments().unwrap().collect();
+            assert_eq!(segments.len(), 4, "{raw}");
+            assert_eq!(segments[..3], ["graph", "v1", "paper"], "{raw}");
+            assert_eq!(url.query(), Some("fields=title"), "{raw}");
+        }
+        for id in ["hep-th/9901001", "math.ag/0301001"] {
+            assert_eq!(
+                ss_paper_url("graph/v1/paper", id, "?fields=title"),
+                format!("https://api.semanticscholar.org/graph/v1/paper/arXiv:{id}?fields=title")
+            );
+        }
+        for id in ["doi:1&api_key=x", "W1&per_page=200", "1&select=x#y"] {
+            assert!(!openalex_id_filter(id).contains(['&', '#']), "{id}");
+        }
+        let f = SearchFilters {
+            from: Some("2020-01-01&per_page=200".into()),
+            to: Some("2021-01-01#x".into()),
+            ..Default::default()
+        };
+        assert_eq!(openalex_search_filter(&f).matches('&').count(), 1);
+        assert!(!openalex_search_filter(&f).contains('#'));
     }
 
     #[test]
