@@ -100,6 +100,7 @@ host = "0.0.0.0"
 port = 3000
 request_timeout_secs = 120
 rate_limit_rps = 10        # Max requests/second (global). 0 = unlimited.
+# trust_frontend_headers = false  # honour inbound x-crw-* headers; only behind a trusted front end
 
 [renderer]
 mode = "auto"  # auto | lightpanda | playwright | chrome | none

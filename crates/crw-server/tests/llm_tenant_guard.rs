@@ -67,7 +67,7 @@ impl Rig {
             .await;
 
         let mut config: AppConfig = toml::from_str(&format!(
-            "[server]\nrate_limit_rps = 0\n[search]\nenabled = true\nsearch_backend_url = \"{}\"\n",
+            "[server]\nrate_limit_rps = 0\ntrust_frontend_headers = true\n[search]\nenabled = true\nsearch_backend_url = \"{}\"\n",
             mock.uri()
         ))
         .unwrap();
@@ -548,4 +548,19 @@ async fn capabilities_say_what_this_caller_can_use() {
         assert_eq!(body["search"]["answer"], json!(usable));
         assert_eq!(body["search"]["summarizeResults"], json!(usable));
     }
+}
+
+/// The tenant header may carry the `x-crw-` prefix, which the engine drops from
+/// every caller by default: then it is a missing header, not a way in.
+#[tokio::test]
+async fn an_x_crw_tenant_header_needs_the_front_end_to_be_trusted() {
+    let rig = Rig::new(Some("X-CRW-Tenant"), |c| {
+        c.server.trust_frontend_headers = false
+    })
+    .await;
+    for case in cases(&rig.page) {
+        let (status, body) = rig.send(&case, Some("acme")).await;
+        assert_refused(&case, status, &body);
+    }
+    assert!(rig.keys().await.is_empty());
 }

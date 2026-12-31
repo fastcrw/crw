@@ -15,6 +15,10 @@ rate_limit_rps = 10              # Max requests/second (global). 0 = unlimited.
 # engine directly. A literal "*" is rejected (that is the permissive wildcard
 # this setting replaces). Env: CRW_SERVER__CORS_ALLOWED_ORIGINS="https://a,https://b".
 # cors_allowed_origins = ["https://app.example.com"]
+# Honour inbound x-crw-* headers (page-cache scope, cloak access, paid search
+# rescue). false (default) drops them all. Turn on only behind a front end that
+# sets or strips them itself. Env: CRW_SERVER__TRUST_FRONTEND_HEADERS.
+# trust_frontend_headers = false
 
 # [request]
 # deadline_ms_default = 8000
