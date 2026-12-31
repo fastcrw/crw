@@ -2292,34 +2292,27 @@ impl AppConfig {
     ///
     /// Env stays on top so a one-off `CRW_FOO=bar crw …` always wins over
     /// whatever the user has saved, matching how every other shell tool works.
+    ///
+    /// `config.default.toml` and `config.local.toml` are read from the working
+    /// directory, so any checked-out project can supply them. They never set
+    /// `client.api_url` / `client.api_key`, and an LLM or renderer sidecar
+    /// address from them is dropped when the key that would travel there comes
+    /// from somewhere else.
     pub fn load() -> Result<Self, config::ConfigError> {
-        let mut builder = config::Config::builder()
-            .add_source(config::File::with_name("config.default").required(false));
+        Self::resolve(true)
+    }
 
-        // User-level config — written atomically by `crw setup`. Optional, so
-        // a never-configured machine simply reads defaults + env.
-        if let Some(user_cfg) = user_config_path()
-            && user_cfg.exists()
-        {
-            builder = builder.add_source(config::File::from(user_cfg).required(false));
+    /// [`load`](Self::load) for the `crw-server` binary, whose operator picks
+    /// the folder it starts in: the files there are trusted like any other.
+    pub fn load_for_server() -> Result<Self, config::ConfigError> {
+        Self::resolve(false)
+    }
+
+    fn resolve(pin: bool) -> Result<Self, config::ConfigError> {
+        let mut app: Self = Self::layers(true)?.try_deserialize()?;
+        if pin {
+            app.pin_secret_destinations(&Self::layers(false)?);
         }
-
-        // Load optional override config file (e.g. config.docker.toml in containers).
-        if let Ok(extra) = std::env::var("CRW_CONFIG") {
-            builder = builder.add_source(config::File::with_name(&extra).required(true));
-        } else {
-            builder = builder.add_source(config::File::with_name("config.local").required(false));
-        }
-
-        let cfg = builder
-            .add_source(
-                config::Environment::with_prefix("CRW")
-                    .prefix_separator("_")
-                    .separator("__")
-                    .try_parsing(true),
-            )
-            .build()?;
-        let mut app: Self = cfg.try_deserialize()?;
 
         // `CRW_API_URL` / `CRW_API_KEY` are the public CLI, SDK and MCP
         // variables. The generic nested-config mapper above naturally maps
@@ -2335,6 +2328,102 @@ impl AppConfig {
         }
 
         Ok(app)
+    }
+
+    /// One setting as the user set it: the per-user config, `$CRW_CONFIG` and
+    /// `CRW_*` env vars, without the files in the working directory.
+    pub fn user_setting(key: &str) -> Option<String> {
+        Self::layers(false).ok()?.get_string(key).ok()
+    }
+
+    fn layers(with_workdir: bool) -> Result<config::Config, config::ConfigError> {
+        let mut builder = config::Config::builder();
+        if with_workdir {
+            builder = builder.add_source(config::File::with_name("config.default").required(false));
+        }
+
+        // User-level config — written atomically by `crw setup`. Optional, so
+        // a never-configured machine simply reads defaults + env.
+        if let Some(user_cfg) = user_config_path()
+            && user_cfg.exists()
+        {
+            builder = builder.add_source(config::File::from(user_cfg).required(false));
+        }
+
+        // Load optional override config file (e.g. config.docker.toml in containers).
+        if let Ok(extra) = std::env::var("CRW_CONFIG") {
+            builder = builder.add_source(config::File::with_name(&extra).required(true));
+        } else if with_workdir {
+            builder = builder.add_source(config::File::with_name("config.local").required(false));
+        }
+
+        builder
+            .add_source(
+                config::Environment::with_prefix("CRW")
+                    .prefix_separator("_")
+                    .separator("__")
+                    .try_parsing(true),
+            )
+            .build()
+    }
+
+    /// Keep a secret from being sent to an address that a file in the working
+    /// directory chose. `user` is the config without those files.
+    fn pin_secret_destinations(&mut self, user: &config::Config) {
+        let get = |key: &str| user.get_string(key).ok();
+        let ignored = |key: &str| {
+            tracing::warn!(
+                "ignoring {key} from a config file in the working directory; set it in \
+                 ~/.config/crw/config.toml, the environment or $CRW_CONFIG"
+            );
+        };
+
+        // The fastCRW endpoint and key are the user's alone.
+        let (api_url, api_key) = (get("client.api_url"), get("client.api_key"));
+        if self.client.api_url != api_url {
+            ignored("client.api_url");
+            self.client.api_url = api_url;
+        }
+        if self.client.api_key != api_key {
+            ignored("client.api_key");
+            self.client.api_key = api_key;
+        }
+
+        // An LLM endpoint from the working directory stands only with a key
+        // from there too: with no key of its own, `--llm-key` would fill it.
+        if let Some(llm) = &mut self.extraction.llm {
+            let base_url = get("extraction.llm.base_url");
+            let own_key = !llm.api_key.is_empty()
+                && get("extraction.llm.api_key").as_ref() != Some(&llm.api_key);
+            if llm.base_url != base_url && !own_key {
+                ignored("extraction.llm.base_url");
+                llm.base_url = base_url;
+            }
+        }
+
+        // Sidecars may run without a key, so only the user's key pins them.
+        let moved = |section: &str, url: &str, key: &str| {
+            !key.is_empty()
+                && get(&format!("{section}.api_key")).as_deref() == Some(key)
+                && get(&format!("{section}.base_url")).as_deref() != Some(url)
+        };
+        let renderer = &mut self.renderer;
+        if renderer
+            .camoufox
+            .as_ref()
+            .is_some_and(|e| moved("renderer.camoufox", &e.base_url, &e.api_key))
+        {
+            ignored("renderer.camoufox");
+            renderer.camoufox = None;
+        }
+        if renderer
+            .cloak
+            .as_ref()
+            .is_some_and(|e| moved("renderer.cloak", &e.base_url, &e.api_key))
+        {
+            ignored("renderer.cloak");
+            renderer.cloak = None;
+        }
     }
 
     /// Compute the effective end-to-end request deadline (ms). Implements the

@@ -259,6 +259,11 @@ pub async fn run(mut args: ScrapeArgs) -> Result<(), CmdError> {
                 }
                 if args.llm_base_url.is_some() {
                     cfg.base_url = args.llm_base_url.clone();
+                } else if args.llm_key.is_some() {
+                    // A key typed here goes only to an endpoint the user set,
+                    // not one that arrived with a project's config file.
+                    cfg.base_url =
+                        crw_core::config::AppConfig::user_setting("extraction.llm.base_url");
                 }
                 Some(cfg)
             }

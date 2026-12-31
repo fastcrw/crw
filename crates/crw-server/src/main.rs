@@ -56,7 +56,7 @@ async fn run_server() {
     crw_core::metrics::init();
 
     // Load configuration.
-    let config = match AppConfig::load() {
+    let config = match AppConfig::load_for_server() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("Failed to load configuration: {e}");
