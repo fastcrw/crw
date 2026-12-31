@@ -498,3 +498,49 @@ async fn filter_by_path_off_maps_the_whole_site() {
         result.urls
     );
 }
+
+/// The start URL is one entry of the result, whichever way it was typed: with a
+/// trailing slash it used to be listed raw next to the normalized form its own
+/// sitemap yields, and took a second `max_urls` slot.
+#[tokio::test]
+async fn start_url_with_a_trailing_slash_is_listed_once() {
+    let server = MockServer::start().await;
+    let locs: String = ["/", "/a", "/shop/", "/shop/b"]
+        .iter()
+        .map(|p| format!("<url><loc>{}{p}</loc></url>", server.uri()))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/sitemap.xml"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            r#"<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{locs}</urlset>"#
+        )))
+        .mount(&server)
+        .await;
+    let r = renderer().await;
+
+    for (seed, crawl_fallback) in [("", false), ("/", false), ("/", true)] {
+        let base = format!("{}{seed}", server.uri());
+        let mut o = opts(&base, &r, Instant::now() + Duration::from_secs(20), false);
+        o.crawl_fallback = crawl_fallback;
+        let mut urls = discover_urls(o).await.expect("discovery succeeds").urls;
+        urls.sort();
+        let want: Vec<String> = ["", "/a", "/shop", "/shop/b"]
+            .iter()
+            .map(|p| format!("{}{p}", server.uri()))
+            .collect();
+        assert_eq!(urls, want, "seed {base}, crawl_fallback {crawl_fallback}");
+    }
+
+    let base = format!("{}/shop/", server.uri());
+    let mut o = opts(&base, &r, Instant::now() + Duration::from_secs(20), false);
+    o.crawl_fallback = false;
+    let mut urls = discover_urls(o).await.expect("discovery succeeds").urls;
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            format!("{}/shop", server.uri()),
+            format!("{}/shop/b", server.uri())
+        ]
+    );
+}
