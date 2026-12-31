@@ -331,15 +331,10 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          # Trusted publishing needs npm 11.5.1 or later, which Node 24 bundles,
+          # so this job downloads no npm of its own.
+          node-version: 24
           registry-url: https://registry.npmjs.org
-
-      # Trusted publishing needs npm 11.5.1 or later; the npm bundled with
-      # Node 22 is older. Pinned to the 11 line: npm 12 changed the JSON shape
-      # of `npm view <pkg>@<version> <field> --json` (it wraps the value in an
-      # array), which the verify scripts read.
-      - name: Update npm for trusted publishing
-        run: npm install -g npm@11
 
       - name: Download and verify platform release assets
         shell: bash
@@ -615,15 +610,10 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          # Trusted publishing needs npm 11.5.1 or later, which Node 24 bundles,
+          # so this job downloads no npm of its own.
+          node-version: 24
           registry-url: https://registry.npmjs.org
-
-      # Trusted publishing needs npm 11.5.1 or later; the npm bundled with
-      # Node 22 is older. Pinned to the 11 line: npm 12 changed the JSON shape
-      # of `npm view <pkg>@<version> <field> --json` (it wraps the value in an
-      # array), which the verify scripts read.
-      - name: Update npm for trusted publishing
-        run: npm install -g npm@11
 
       - name: Build + test
         shell: bash
