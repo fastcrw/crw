@@ -16,6 +16,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout};
@@ -183,8 +184,10 @@ pub struct RowUsage {
 
 pub async fn enrich(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<EnrichRequest>, JsonRejection>,
 ) -> Result<Json<EnrichResponse>, AppError> {
+    let state = state.for_request(&headers);
     let Json(req) = body.map_err(AppError::from)?;
     Ok(Json(enrich_inner(&state, req).await?))
 }
@@ -338,11 +341,7 @@ fn validate_options(name: &str, options: &[String]) -> Result<(), CrwError> {
 
 fn llm_config(state: &AppState, req: &EnrichRequest) -> Result<LlmConfig, CrwError> {
     let server = state.config.extraction.llm.as_ref();
-    if server.is_some_and(|c| c.require_byok_header.is_some()) && req.llm_api_key.is_none() {
-        return Err(CrwError::InvalidRequest(
-            "LLM features require a per-request llmApiKey (BYOK header guard active)".into(),
-        ));
-    }
+    state.check_llm_access(true, req.llm_api_key.as_deref())?;
     let byok = ScrapeRequest {
         llm_api_key: req.llm_api_key.clone(),
         llm_provider: req.llm_provider.clone(),

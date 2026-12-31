@@ -165,7 +165,7 @@ Anyone who can reach your opencore can spend on that key. Front it with auth, ne
 **SaaS / multi-tenant (per-request keys):**
 
 - Set `CRW_DISABLE_SERVER_LLM_KEY=1` in opencore's environment. With this env var set, opencore refuses to boot if `[extraction.llm].api_key` is also configured — the most common operator mistake.
-- Set `[extraction.llm].require_byok_header = "X-CRW-Tenant"` (or similar). CRW rejects LLM-touching requests that lack that header AND do not pass a per-request `llmApiKey`. Your SaaS layer adds the header on every forwarded request; direct public callers cannot.
+- Set `[extraction.llm].require_byok_header = "X-CRW-Tenant"` (or similar). CRW rejects LLM-touching requests that lack that header AND do not pass a per-request `llmApiKey`. This covers every route, `/mcp` included. Your SaaS layer adds the header on every forwarded request. CRW checks only that the header is present, so your public proxy must remove it from incoming requests: a caller who can reach CRW directly can send it too.
 - Don't expose opencore on a public address; keep it behind your SaaS proxy.
 - Use `GET /v1/capabilities` on boot from the SaaS layer to verify the opencore version's feature set before showing LLM toggles in your UI.
 

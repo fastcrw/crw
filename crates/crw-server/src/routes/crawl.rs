@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use crw_core::error::CrwError;
 use crw_core::types::{CrawlRequest, CrawlStartResponse, CrawlState, CrawlStatus};
 use uuid::Uuid;
@@ -37,8 +38,10 @@ pub(crate) fn lift_scrape_options(mut body: serde_json::Value) -> serde_json::Va
 /// Response format matches Firecrawl: { success: true, id: "..." }
 pub async fn start_crawl(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Result<Json<CrawlStartResponse>, AppError> {
+    let state = state.for_request(&headers);
     let Json(raw) = body.map_err(AppError::from)?;
     let req: CrawlRequest = serde_json::from_value(lift_scrape_options(raw))
         .map_err(|e| CrwError::InvalidRequest(format!("Invalid crawl request: {e}")))?;
@@ -49,6 +52,8 @@ pub async fn start_crawl(
         .map_err(CrwError::InvalidRequest)?;
 
     validate_crawl_renderer(&req, &state)?;
+    // The schema is what makes a crawl call the model, once per page.
+    state.check_llm_access(req.json_schema.is_some(), None)?;
 
     let id = state.start_crawl_job(req).await;
 

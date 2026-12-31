@@ -147,6 +147,7 @@ pub async fn start_crawl(
     headers: HeaderMap,
     body: Result<Json<V2CrawlRequest>, JsonRejection>,
 ) -> Result<Json<V2CrawlStartResponse>, V2Error> {
+    let state = state.for_request(&headers);
     let Json(v2) = body.map_err(AppError::from)?;
     let parsed_url = url::Url::parse(&v2.url)
         .map_err(|e| CrwError::InvalidRequest(format!("Invalid URL: {e}")))?;
@@ -175,6 +176,8 @@ pub async fn start_crawl(
         markdown_include_images: None,
     };
     validate_crawl_renderer(&req, &state)?;
+    // The schema is what makes a crawl call the model, once per page.
+    state.check_llm_access(req.json_schema.is_some(), None)?;
 
     let id = state.start_crawl_job(req).await;
     let base = base_url(&headers);

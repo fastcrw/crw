@@ -1,9 +1,10 @@
+use axum::http::HeaderMap;
 use crw_core::Deadline;
 use crw_core::config::AppConfig;
 use crw_core::error::{CrwError, CrwResult};
 use crw_core::types::{
-    CrawlRequest, CrawlState, CrawlStatus, RequestedRenderer, ScrapeRequest,
-    resolve_pinned_renderer, resolve_render_js,
+    ChangeTrackingMode, CrawlRequest, CrawlState, CrawlStatus, OutputFormat, RequestedRenderer,
+    ScrapeRequest, resolve_pinned_renderer, resolve_render_js,
 };
 use crw_crawl::crawl::{
     CrawlOptions, FinalUrlScreen, blocklisted_redirect, failed_page, run_crawl,
@@ -297,10 +298,53 @@ impl ExtractRecord {
     }
 }
 
+/// Splits off the server's LLM key when `require_byok_header` is set: the first
+/// config has none, the second is the original. The other LLM settings stay, as
+/// defaults for a request that brings its own key. Every LLM call refuses an
+/// empty key before any I/O; the quality fallback, which runs on pages that
+/// never asked for an LLM, is turned off instead.
+fn withhold_llm_key(config: AppConfig) -> (Arc<AppConfig>, Option<Arc<AppConfig>>) {
+    let full = Arc::new(config);
+    let mut keyless = AppConfig::clone(&full);
+    match keyless.extraction.llm.as_mut() {
+        Some(llm) if llm.require_byok_header.is_some() => llm.api_key.clear(),
+        _ => return (full, None),
+    }
+    keyless.extraction.llm_fallback.enable = false;
+    (Arc::new(keyless), Some(full))
+}
+
+/// Whether a scrape asks for anything a model produces.
+pub(crate) fn scrape_needs_llm(req: &ScrapeRequest) -> bool {
+    let tracking_needs_llm = || {
+        req.change_tracking.as_ref().is_some_and(|ct| {
+            ct.modes.contains(&ChangeTrackingMode::Json)
+                || (req.judge_enabled == Some(true)
+                    && req.goal.as_deref().is_some_and(|g| !g.trim().is_empty()))
+        })
+    };
+    formats_need_llm(&req.formats)
+        || (req.formats.contains(&OutputFormat::ChangeTracking) && tracking_needs_llm())
+}
+
+pub(crate) fn formats_need_llm(formats: &[OutputFormat]) -> bool {
+    formats.iter().any(|f| {
+        matches!(
+            f,
+            OutputFormat::Json | OutputFormat::Summary | OutputFormat::Question
+        )
+    })
+}
+
 /// Shared application state.
 #[derive(Clone)]
 pub struct AppState {
+    /// With `[extraction.llm].require_byok_header` set this copy carries no LLM
+    /// key: see [`AppState::for_request`].
     pub config: Arc<AppConfig>,
+    /// The operator's full config while `config` has its LLM key withheld.
+    /// `None` when nothing is withheld.
+    keyed_config: Option<Arc<AppConfig>>,
     pub renderer: Arc<FallbackRenderer>,
     pub crawl_jobs: Arc<RwLock<HashMap<Uuid, CrawlJob>>>,
     /// `/v2/extract` jobs. Separate from `crawl_jobs` because an extract result
@@ -437,8 +481,10 @@ impl AppState {
             n => Some(Arc::new(tokio::sync::Semaphore::new(n))),
         };
 
+        let (config, keyed_config) = withhold_llm_key(config);
         let state = Self {
-            config: Arc::new(config),
+            config,
+            keyed_config,
             renderer: Arc::new(renderer),
             crawl_jobs: Arc::new(RwLock::new(HashMap::new())),
             extract_jobs: Arc::new(RwLock::new(HashMap::new())),
@@ -483,6 +529,54 @@ impl AppState {
         });
 
         Ok(state)
+    }
+
+    /// The state a request may use. While `require_byok_header` withholds the
+    /// server's LLM key, a request that carries the header gets the state with
+    /// the key; any other keeps this one. Every route that can end in an LLM
+    /// call goes through here, and one that forgets has no key to spend.
+    pub(crate) fn for_request(&self, headers: &HeaderMap) -> Self {
+        let trusted = self.keyed_config.as_ref().filter(|full| {
+            full.extraction
+                .llm
+                .as_ref()
+                .and_then(|llm| llm.require_byok_header.as_deref())
+                .and_then(|name| headers.get(name))
+                .is_some_and(|value| !value.is_empty())
+        });
+        match trusted {
+            Some(full) => Self {
+                config: full.clone(),
+                keyed_config: None,
+                ..self.clone()
+            },
+            None => self.clone(),
+        }
+    }
+
+    /// The config as the operator wrote it, for reporting only.
+    pub(crate) fn operator_config(&self) -> &AppConfig {
+        self.keyed_config.as_ref().unwrap_or(&self.config)
+    }
+
+    pub(crate) fn llm_key_withheld(&self) -> bool {
+        self.keyed_config.is_some()
+    }
+
+    /// 400 when a request that `needs_llm` has no key to run on: the server's is
+    /// withheld and it brought none. Pass `None` as `request_key` where the
+    /// route cannot use a caller's key.
+    pub(crate) fn check_llm_access(
+        &self,
+        needs_llm: bool,
+        request_key: Option<&str>,
+    ) -> CrwResult<()> {
+        if needs_llm && self.llm_key_withheld() && request_key.is_none_or(str::is_empty) {
+            return Err(CrwError::InvalidRequest(
+                "LLM features require a per-request llm_api_key (BYOK header guard active)".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Screens a page's final URL against the shared host list. The list is read

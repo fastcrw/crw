@@ -4,6 +4,7 @@
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::http::HeaderMap;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -143,8 +144,10 @@ fn shape(results: SearchData) -> V2SearchData {
 
 pub async fn search(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<V2SearchResponse>, V2Error> {
+    let state = state.for_request(&headers);
     let Json(raw) = body.map_err(AppError::from)?;
     let normalized = normalize_search_body(raw);
     // `network` is a `/v1` token; v2 keeps the unknown-format error it always

@@ -486,6 +486,7 @@ pub async fn scrape(
     req.web_bot_auth = web_bot_auth;
     validate_renderer_pin(req.renderer, req.render_js, &state)?;
 
+    let state = state.for_request(&headers);
     let llm_config = state.config.extraction.llm.as_ref();
     if req.formats.contains(&OutputFormat::Summary)
         && llm_config.is_none()
@@ -505,6 +506,10 @@ pub async fn scrape(
             crate::routes::scrape::NO_LLM_FOR_QUESTION.into(),
         )));
     }
+    state.check_llm_access(
+        crate::state::scrape_needs_llm(&req),
+        req.llm_api_key.as_deref(),
+    )?;
 
     let user_agent = &state.config.crawler.user_agent;
     let default_stealth =

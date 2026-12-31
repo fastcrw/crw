@@ -193,8 +193,11 @@ pub async fn local_capabilities(
 ) -> Result<crw_server::routes::capabilities::Capabilities, String> {
     let state = crw_server::state::AppState::new(config)
         .map_err(|e| format!("failed to build the local engine state: {e}"))?;
-    let axum::Json(caps) =
-        crw_server::routes::capabilities::capabilities(axum::extract::State(state)).await;
+    let axum::Json(caps) = crw_server::routes::capabilities::capabilities(
+        axum::extract::State(state),
+        Default::default(),
+    )
+    .await;
     Ok(caps)
 }
 

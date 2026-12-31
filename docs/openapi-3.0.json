@@ -681,7 +681,7 @@
                         },
                         "requireByokHeader": {
                           "type": "string",
-                          "description": "Header name required on LLM-touching requests; omitted when no header guard is configured"
+                          "description": "Header name a request must carry to use the server LLM key; a request without it needs its own llmApiKey, on the endpoints that take one. Omitted when no header guard is configured"
                         }
                       }
                     },
@@ -728,7 +728,7 @@
                           "items": {
                             "type": "string"
                           },
-                          "description": "Formats that additionally need an LLM: a server key (llm.serverKeyConfigured) or a per-request llmApiKey. Requesting them without one is a hard error, never a silent downgrade. When llm.requireByokHeader is set the server key is NOT sufficient: the scrape and extract paths reject these formats unless the request carries llmApiKey.",
+                          "description": "Formats that additionally need an LLM: a server key (llm.serverKeyConfigured) or a per-request llmApiKey. Requesting them without one is a hard error, never a silent downgrade. When llm.requireByokHeader is set, the server key is used only for requests that carry that header; any other request needs its own llmApiKey, on the endpoints that take one.",
                           "example": [
                             "json",
                             "summary",
@@ -851,7 +851,7 @@
                       "properties": {
                         "supported": {
                           "type": "boolean",
-                          "description": "POST /v1/extract works for a request that carries no credentials of its own. The route is ALWAYS mounted, but it needs an LLM: false means a server LLM key is absent, or llm.requireByokHeader is set (which makes the server key insufficient). false does NOT mean 'not implemented' — a request carrying llmApiKey still extracts on a self-hosted instance."
+                          "description": "POST /v1/extract works for a request that carries no credentials of its own. The route is ALWAYS mounted, but it needs an LLM: false means a server LLM key is absent, or llm.requireByokHeader is set and this request did not carry that header. false does NOT mean 'not implemented' — a request carrying llmApiKey still extracts on a self-hosted instance."
                         },
                         "maxUrls": {
                           "type": "integer",

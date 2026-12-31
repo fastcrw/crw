@@ -22,6 +22,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use serde::Serialize;
 
 use crate::state::AppState;
@@ -47,9 +48,8 @@ pub struct ExtractCapabilities {
     /// `POST /v1/extract` (async multi-URL structured extraction) works for a
     /// request that carries NO credentials of its own. The route is ALWAYS
     /// mounted, but it needs an LLM: it rejects a keyless request when no
-    /// server LLM key is configured, and it rejects one regardless of the
-    /// server key when `llm.requireByokHeader` is set. Same gate as
-    /// `search.answer`, plus the header guard.
+    /// server LLM key is configured, or when `llm.requireByokHeader` is set and
+    /// the request does not carry that header. Same gate as `search.answer`.
     ///
     /// `false` does not mean "not implemented" — a request carrying `llmApiKey`
     /// still extracts. It means "not usable without your own key".
@@ -152,9 +152,9 @@ pub struct FormatCapabilities {
     /// (`llm.serverKeyConfigured`) or a per-request `llmApiKey`. Without one,
     /// requesting them is a hard error, never a silent downgrade.
     ///
-    /// When `llm.requireByokHeader` is set, the server key alone is NOT enough:
-    /// the scrape and extract paths reject these formats unless the request
-    /// carries `llmApiKey`, even on a deploy that has a server key.
+    /// When `llm.requireByokHeader` is set, the server key is used only for
+    /// requests that carry that header; any other request needs its own
+    /// `llmApiKey`, on the endpoints that take one.
     pub llm_required: Vec<&'static str>,
     /// Change-tracking diff modes this instance supports. The SaaS
     /// capability-gate checks `supported` contains `"changeTracking"` before
@@ -266,21 +266,20 @@ const LLM_REQUIRED_FORMATS: &[&str] = &["json", "summary", "question"];
 const CHANGE_TRACKING_MODES: &[&str] = &["gitDiff", "json"];
 const LLM_REQUIRED_CHANGE_TRACKING_MODES: &[&str] = &["json"];
 
-pub async fn capabilities(State(state): State<AppState>) -> Json<Capabilities> {
-    let llm_cfg = state.config.extraction.llm.as_ref();
+pub async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Json<Capabilities> {
+    let state = state.for_request(&headers);
+    let llm_cfg = state.operator_config().extraction.llm.as_ref();
     let server_key_configured = llm_cfg.map(|c| !c.api_key.is_empty()).unwrap_or(false);
-    // With the BYOK header guard on, the scrape and extract paths reject
-    // LLM-backed work unless the request brings its own key — the server key
-    // does not count. `search` has no such guard, hence the split.
-    let byok_header_required = llm_cfg.is_some_and(|c| c.require_byok_header.is_some());
-    let llm_ready_without_caller_key = server_key_configured && !byok_header_required;
+    // With the BYOK header guard on, LLM-backed work needs the header or the
+    // caller's own key: without the header the server key does not count.
+    let llm_ready_without_caller_key = server_key_configured && !state.llm_key_withheld();
 
     // Search is usable exactly when the SearXNG client was constructed, which
     // happens only when `search.enabled && search.search_backend_url.is_some()`.
     let search_supported = state.searxng.is_some();
     // Answer / summarize additionally need an LLM. Report what works with NO
     // caller-supplied key; BYOK still enables them per request.
-    let search_llm_ready = search_supported && server_key_configured;
+    let search_llm_ready = search_supported && llm_ready_without_caller_key;
 
     // Screenshot capture needs a renderer that can actually capture. The
     // predicate is shared with the request-time filter in crw-renderer, so this

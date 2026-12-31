@@ -14,7 +14,7 @@ use crw_crawl::single::scrape_url;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::state::{AppState, validate_crawl_renderer};
+use crate::state::{AppState, scrape_needs_llm, validate_crawl_renderer};
 
 /// The tool error for a scrape the HTTP route answers with `anti_bot`.
 ///
@@ -90,6 +90,9 @@ async fn call_tool_inner(state: &AppState, tool_name: &str, args: Value) -> Resu
             req.max_age = Some(0);
             req.store_in_cache = Some(false);
             validate_url(&req.url).await?;
+            state
+                .check_llm_access(scrape_needs_llm(&req), req.llm_api_key.as_deref())
+                .map_err(|e| format!("{e}"))?;
             let llm_config = state.config.extraction.llm.as_ref();
             let user_agent = &state.config.crawler.user_agent;
             let default_stealth =
@@ -129,6 +132,9 @@ async fn call_tool_inner(state: &AppState, tool_name: &str, args: Value) -> Resu
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
             validate_url(&req.url).await?;
             validate_crawl_renderer(&req, state).map_err(|e| format!("{e}"))?;
+            state
+                .check_llm_access(req.json_schema.is_some(), None)
+                .map_err(|e| format!("{e}"))?;
             let id = state.start_crawl_job(req).await;
             Ok(json!({"success": true, "id": id.to_string()}))
         }
@@ -265,6 +271,9 @@ async fn call_tool_inner(state: &AppState, tool_name: &str, args: Value) -> Resu
 
             // Optional ScrapeRequest-shaped fields (formats/jsonSchema/parsers).
             let req: ScrapeRequest = serde_json::from_value(args.clone()).unwrap_or_default();
+            state
+                .check_llm_access(scrape_needs_llm(&req), None)
+                .map_err(|e| format!("{e}"))?;
             let llm_config = state.config.extraction.llm.as_ref();
             let filename = args
                 .get("filename")
@@ -404,7 +413,7 @@ pub async fn mcp_handler(
         }
     };
 
-    match handle_request(&state, req).await {
+    match handle_request(&state.for_request(&headers), req).await {
         Some(resp) => (
             StatusCode::OK,
             [("content-type", "application/json")],

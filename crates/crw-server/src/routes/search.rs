@@ -270,6 +270,7 @@ pub async fn search(
     headers: HeaderMap,
     body: Result<Json<SearchRequest>, JsonRejection>,
 ) -> Result<Json<SearchResponse>, AppError> {
+    let state = state.for_request(&headers);
     let Json(mut req) = body.map_err(AppError::from)?;
     // Read the entitlement from the header, never from the body: `paid_rescue`
     // is `serde(skip)`, so a caller cannot grant it to itself by sending the
@@ -296,6 +297,18 @@ pub async fn search_inner(
     req: SearchRequest,
 ) -> Result<SearchResponse, CrwError> {
     validate_request(&req, state.config.search.max_limit)?;
+    state.check_llm_access(
+        req.answer.unwrap_or(false) || req.summarize_results.unwrap_or(false),
+        req.llm_api_key.as_deref(),
+    )?;
+    // The per-result scrapes run on the server's key only: the request's own
+    // key does not reach them.
+    state.check_llm_access(
+        req.scrape_options
+            .as_ref()
+            .is_some_and(|o| crate::state::formats_need_llm(&o.formats)),
+        None,
+    )?;
     if let (Some(base_url), Some(_)) = (req.base_url.as_deref(), req.llm_api_key.as_ref()) {
         crw_crawl::single::check_caller_llm_endpoint(base_url).await?;
     }
