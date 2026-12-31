@@ -117,12 +117,21 @@ async fn loader_takes_the_union_of_several_lists_and_survives_one_failing() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/first.txt"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("first.test\nshared.test\n"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("first.test\nshared.test\na.test\nb.test\nc.test\nd.test\n"),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/second.txt"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("second.test\nshared.test\n"))
+        // Loads last and is much smaller: it must be measured against its own
+        // size, not rejected as a shrunken copy of the first list.
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("second.test\nshared.test\n")
+                .set_delay(Duration::from_millis(300)),
+        )
         .mount(&server)
         .await;
     let shared = safety::new_shared();
@@ -136,13 +145,13 @@ async fn loader_takes_the_union_of_several_lists_and_survives_one_failing() {
         ],
     );
     for _ in 0..50 {
-        if safety::current(&shared).len() == 3 {
+        if safety::current(&shared).len() == 7 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let list = safety::current(&shared);
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.len(), 7);
     assert!(safety::blocked(&list, "https://a.first.test/"));
     assert!(safety::blocked(&list, "https://b.second.test/"));
     assert!(safety::blocked(&list, "https://shared.test/"));
