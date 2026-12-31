@@ -18,6 +18,7 @@ host = "0.0.0.0"
 port = 3000
 request_timeout_secs = 120
 rate_limit_rps = 10              # Max requests/second (global). 0 = unlimited.
+# trust_frontend_headers = false # honour inbound x-crw-* headers; only behind a trusted front end
 
 [renderer]
 mode = "auto"               # auto | lightpanda | playwright | chrome | camoufox | none
@@ -219,6 +220,7 @@ Use the `CRW_` prefix with `__` as a nesting separator:
 | `crawler.max_concurrency` | `CRW_CRAWLER__MAX_CONCURRENCY` |
 | `crawler.requests_per_second` | `CRW_CRAWLER__REQUESTS_PER_SECOND` |
 | `server.rate_limit_rps` | `CRW_SERVER__RATE_LIMIT_RPS` |
+| `server.trust_frontend_headers` | `CRW_SERVER__TRUST_FRONTEND_HEADERS` |
 | `crawler.stealth.enabled` | `CRW_CRAWLER__STEALTH__ENABLED` |
 | `crawler.proxy` | `CRW_CRAWLER__PROXY` |
 | `renderer.proxy_base_user` | `CRW_RENDERER__PROXY_BASE_USER` |

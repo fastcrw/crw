@@ -87,6 +87,35 @@ cors_allowed_origins = ["https://app.example.com"]
 
 or `CRW_SERVER__CORS_ALLOWED_ORIGINS="https://app.example.com,https://admin.example.com"`. A literal `"*"` is rejected — wildcard CORS is exactly what this setting replaces. (The `/openapi.json` schema endpoint is intentionally readable cross-origin so SDK generators can fetch it.)
 
+## Trusted Front-End Headers
+
+A front end that serves several tenants through one engine can set per-request `x-crw-*` headers:
+
+| Header | Effect |
+|---|---|
+| `x-crw-cache-scope` | Page-cache scope. Requests with different scopes never share a cached page |
+| `x-crw-cloak-allow` | Lets the request use the cloak tier when `renderer.cloak_opt_in_only` is on |
+| `x-crw-force-cloak` | Starts the request on the cloak tier |
+| `x-crw-cloak-max-bytes` | Caps the proxy bytes the cloak tier may spend on the page |
+| `x-crw-paid-rescue` | Lets `/v1/search` use the paid tier of your search backend |
+| `x-crw-deadline-default` | Marks `deadlineMs` as the front end's default, not the caller's |
+
+By default the engine drops every inbound `x-crw-*` header, on every route, because it cannot tell your front end from any other caller. An API key does not change that. If your front end sets these headers, turn them on:
+
+```toml
+[server]
+trust_frontend_headers = true
+```
+
+or `CRW_SERVER__TRUST_FRONTEND_HEADERS=true`. Do this only when both hold:
+
+- the front end is the only thing that can reach the engine, and
+- it never copies a client's own `x-crw-*` headers onto the request it sends.
+
+The rule goes by prefix, so it also covers `[extraction.llm].require_byok_header` when you give that header an `x-crw-` name, such as `X-CRW-Tenant`: with the switch off the engine treats it as missing.
+
+**Upgrading:** if your front end sends these headers, set the switch when you upgrade. Without it, requests from all your tenants share one page-cache scope and cloak or paid search grants stop working. The engine logs one warning the first time it drops such a header.
+
 ## Runtime Isolation
 
 Treat page fetching and browser rendering as higher-risk components than your application logic.
@@ -165,7 +194,7 @@ Anyone who can reach your opencore can spend on that key. Front it with auth, ne
 **SaaS / multi-tenant (per-request keys):**
 
 - Set `CRW_DISABLE_SERVER_LLM_KEY=1` in opencore's environment. With this env var set, opencore refuses to boot if `[extraction.llm].api_key` is also configured — the most common operator mistake.
-- Set `[extraction.llm].require_byok_header = "X-CRW-Tenant"` (or similar). CRW rejects LLM-touching requests that lack that header AND do not pass a per-request `llmApiKey`. This covers every route, `/mcp` included. Your SaaS layer adds the header on every forwarded request. CRW checks only that the header is present, so your public proxy must remove it from incoming requests: a caller who can reach CRW directly can send it too.
+- Set `[extraction.llm].require_byok_header = "X-CRW-Tenant"` (or similar). CRW rejects LLM-touching requests that lack that header AND do not pass a per-request `llmApiKey`. This covers every route, `/mcp` included. Your SaaS layer adds the header on every forwarded request. CRW checks only that the header is present, so your public proxy must remove it from incoming requests: a caller who can reach CRW directly can send it too. A name that starts with `x-crw-`, like this one, also needs `[server].trust_frontend_headers = true` (see [Trusted Front-End Headers](#trusted-front-end-headers)).
 - Don't expose opencore on a public address; keep it behind your SaaS proxy.
 - Use `GET /v1/capabilities` on boot from the SaaS layer to verify the opencore version's feature set before showing LLM toggles in your UI.
 

@@ -51,6 +51,34 @@ pub async fn request_log(req: Request, next: Next) -> Response {
     res
 }
 
+/// Drops every inbound `x-crw-*` header. Installed over the whole app unless
+/// `[server].trust_frontend_headers` is on: handlers read these headers as
+/// grants from a trusted front end, so none may arrive from an ordinary caller.
+/// By prefix, so a header added later is covered without being listed here.
+pub async fn strip_frontend_headers(mut req: Request, next: Next) -> Response {
+    let sent: Vec<_> = req
+        .headers()
+        .keys()
+        .filter(|name| name.as_str().starts_with("x-crw-"))
+        .cloned()
+        .collect();
+    if !sent.is_empty() {
+        // Once per process: a front end that relied on these headers must not
+        // lose them silently, and a caller must not be able to flood the log.
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "ignoring x-crw-* request headers; set server.trust_frontend_headers = true \
+                 only if a trusted front end sends them"
+            );
+        });
+    }
+    for name in sent {
+        req.headers_mut().remove(name);
+    }
+    next.run(req).await
+}
+
 /// Constant-time byte comparison to prevent timing attacks.
 /// Does not leak the length of valid keys via timing side-channels:
 /// always iterates over the longer of the two inputs.
@@ -103,6 +131,41 @@ pub async fn auth_middleware(
         _ => {
             let body = ApiResponse::<()>::err("Missing Authorization header");
             (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use axum::{Router, routing::get};
+
+    #[tokio::test]
+    async fn strip_frontend_headers_drops_the_prefix_and_nothing_else() {
+        let echo = |headers: HeaderMap| async move {
+            let names: Vec<_> = headers.keys().map(|k| k.as_str().to_owned()).collect();
+            Json(names)
+        };
+        let app = Router::new()
+            .route("/", get(echo))
+            .layer(axum::middleware::from_fn(strip_frontend_headers));
+        let names: Vec<String> = axum_test::TestServer::new(app)
+            .get("/")
+            .add_header("x-crw-force-cloak", "1")
+            .add_header("x-crw-cloak-allow", "1")
+            .add_header("X-Crw-Cloak-Max-Bytes", "999")
+            .add_header("x-crw-cache-scope", "a")
+            .add_header("x-crw-cache-scope", "b")
+            .add_header("x-crw-deadline-default", "1")
+            .add_header("X-Crw-Paid-Rescue", "1")
+            .add_header("authorization", "Bearer k")
+            .add_header("x-request-id", "1")
+            .await
+            .json();
+        assert!(!names.iter().any(|n| n.starts_with("x-crw-")), "{names:?}");
+        for kept in ["authorization", "x-request-id"] {
+            assert!(names.iter().any(|n| n == kept), "{kept} was dropped");
         }
     }
 }

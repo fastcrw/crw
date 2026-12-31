@@ -777,6 +777,13 @@ pub struct ServerConfig {
     /// `CRW_SERVER__CORS_ALLOWED_ORIGINS`.
     #[serde(default, deserialize_with = "deserialize_string_vec")]
     pub cors_allowed_origins: Vec<String>,
+    /// Honour inbound `x-crw-*` headers. They grant things a caller must not
+    /// grant itself (page-cache scope, cloak access and byte cap, paid search
+    /// rescue), so `false` (default) drops all of them on every route. Turn it
+    /// on only when a front end that sets or strips these headers is the only
+    /// thing that can reach the engine.
+    #[serde(default)]
+    pub trust_frontend_headers: bool,
 }
 
 impl Default for ServerConfig {
@@ -787,6 +794,7 @@ impl Default for ServerConfig {
             request_timeout_secs: default_request_timeout(),
             rate_limit_rps: default_rate_limit_rps(),
             cors_allowed_origins: Vec::new(),
+            trust_frontend_headers: false,
         }
     }
 }
@@ -3524,6 +3532,7 @@ search_backend_url = "http://from-file:8080"
         assert_eq!(s.request_timeout_secs, 60);
         assert_eq!(s.rate_limit_rps, 10);
         assert!(s.cors_allowed_origins.is_empty());
+        assert!(!s.trust_frontend_headers);
     }
 
     #[test]

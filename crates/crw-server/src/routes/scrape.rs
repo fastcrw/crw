@@ -12,8 +12,8 @@ use crate::state::{AppState, scrape_needs_llm, validate_renderer_pin};
 /// Trusted header the SaaS sets when the `deadline_ms` on the body is its own
 /// default, written because the caller sent none (the SaaS always sends one,
 /// see `crw-saas/src/lib/scrape-deadline.ts`). Same channel as
-/// `x-crw-force-cloak`: the engine is not internet-exposed in the managed
-/// deployment.
+/// `x-crw-force-cloak`: dropped before it gets here unless
+/// `[server].trust_frontend_headers` is on.
 const DEADLINE_DEFAULT_HEADER: &str = "x-crw-deadline-default";
 
 /// The deadline for one synchronous scrape. Its length is always
@@ -53,9 +53,9 @@ pub async fn scrape(
 ) -> Result<Json<ApiResponse<ScrapeData>>, AppError> {
     let Json(mut req) = body.map_err(AppError::from)?;
     // `force_cloak` is `skip_deserializing`, so it is never read from the body.
-    // The only source is this trusted, SaaS-set header (the engine is not
-    // internet-exposed in the managed deployment), so a caller cannot force the
-    // expensive cloak tier.
+    // The only source is this trusted, SaaS-set header, which
+    // `strip_frontend_headers` drops unless `[server].trust_frontend_headers`
+    // is on, so a caller cannot force the expensive cloak tier.
     req.force_cloak = Some(
         headers
             .get("x-crw-force-cloak")

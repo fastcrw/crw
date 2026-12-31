@@ -28,6 +28,7 @@ pub fn create_app(state: AppState) -> Router {
     let timeout = Duration::from_secs(state.config.effective_request_timeout_secs());
     let rate_limit_rps = state.config.server.rate_limit_rps;
     let cors_origins = state.config.server.cors_allowed_origins.clone();
+    let trust_frontend_headers = state.config.server.trust_frontend_headers;
 
     // Native vs Firecrawl-compat surface split.
     //
@@ -163,6 +164,15 @@ pub fn create_app(state: AppState) -> Router {
     let app = match build_cors_layer(&cors_origins) {
         Some(cors) => app.layer(cors),
         None => app,
+    };
+
+    // Over the whole router, so no surface (v1, v2, /firecrawl, /mcp) can forget.
+    let app = if trust_frontend_headers {
+        app
+    } else {
+        app.layer(axum::middleware::from_fn(
+            crate::middleware::strip_frontend_headers,
+        ))
     };
 
     // Outermost, so the line also covers the rate-limit 429, the body-limit 413
