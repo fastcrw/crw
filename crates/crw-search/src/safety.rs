@@ -7,7 +7,7 @@
 //!   removed) so the caller can decide.
 
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -429,105 +429,113 @@ fn accept_fresh(current: usize, fresh: usize, rejects_in_a_row: u32) -> bool {
     fresh > 0 && (fresh >= current / 2 || rejects_in_a_row >= MAX_REJECTS)
 }
 
-/// One list source's refresh state: its URLs' `ETag`s, its last good list and
-/// the count of shrunken refreshes rejected in a row.
-struct Source {
-    url: String,
-    etags: Vec<Option<String>>,
-    list: Option<Blocklist>,
-    rejects: u32,
+/// The last good list of each source, in config order.
+type SourceLists = Arc<Mutex<Vec<Option<Arc<Blocklist>>>>>;
+
+/// Store one source's fresh list and put the union of all loaded lists on the
+/// shared handle. A single loaded list is shared as it is, not copied.
+fn publish(handle: &SharedBlocklist, lists: &SourceLists, source: usize, list: Blocklist) {
+    let mut lists = lists.lock().unwrap_or_else(|p| p.into_inner());
+    lists[source] = Some(Arc::new(list));
+    let loaded: Vec<&Arc<Blocklist>> = lists.iter().flatten().collect();
+    let fresh = match loaded[..] {
+        [only] => Arc::clone(only),
+        _ => Arc::new(Blocklist::union(loaded.into_iter().map(Arc::as_ref))),
+    };
+    let old = match handle.write() {
+        Ok(mut g) => std::mem::replace(&mut *g, fresh),
+        Err(p) => std::mem::replace(&mut *p.into_inner(), fresh),
+    };
+    // The guard is gone; the old list is freed outside the lock.
+    drop(old);
 }
 
-/// Fetch every source once. A source that fails, or whose list shrinks by over
-/// half (see [`accept_fresh`]), keeps its own last good list and does not
-/// affect the others. Returns whether any source took a fresh list.
-async fn refresh_sources(http: &reqwest::Client, sources: &mut [Source]) -> bool {
-    let mut changed = false;
-    for source in sources {
-        match fetch_list(http, &source.url, &source.etags).await {
+/// Fetch each list now and then hourly (with `If-None-Match`, so an unchanged
+/// hour costs a 304 per file, plus the manifest if there is one). Every URL has
+/// its own loop, last good list and retry clock, so one that is down, slow or
+/// shrinks does not hold up the others, and the screen matches the union of the
+/// lists loaded. A failure logs a warning: the screen fails open. Call from the
+/// server entry points only.
+pub fn spawn_blocklist_refresh(handle: SharedBlocklist, urls: Vec<String>) {
+    let http = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("safety blocklist: could not build http client: {e}");
+            return;
+        }
+    };
+    let lists: SourceLists = Arc::new(Mutex::new(vec![None; urls.len()]));
+    for (source, url) in urls.into_iter().enumerate() {
+        tokio::spawn(refresh_source(
+            http.clone(),
+            handle.clone(),
+            lists.clone(),
+            source,
+            url,
+        ));
+    }
+}
+
+async fn refresh_source(
+    http: reqwest::Client,
+    handle: SharedBlocklist,
+    lists: SourceLists,
+    source: usize,
+    url: String,
+) {
+    let mut etags: Vec<Option<String>> = Vec::new();
+    let mut retry = RETRY_UNLOADED;
+    let mut rejects = 0u32;
+    let mut have = 0usize;
+    loop {
+        match fetch_list(&http, &url, &etags).await {
             Ok(Fetched::NotModified) => {
-                tracing::debug!(url = %source.url, "safety blocklist: unchanged");
+                tracing::debug!(%url, "safety blocklist: unchanged");
             }
             Ok(Fetched::Fresh(list, new_etags)) => {
-                let have = source.list.as_ref().map_or(0, Blocklist::len);
-                if accept_fresh(have, list.len(), source.rejects) {
-                    source.rejects = 0;
-                    tracing::info!(hosts = list.len(), url = %source.url, "safety blocklist loaded");
-                    source.list = Some(list);
-                    source.etags = new_etags;
-                    changed = true;
+                let hosts = list.len();
+                if accept_fresh(have, hosts, rejects) {
+                    let (handle, lists) = (handle.clone(), lists.clone());
+                    // Joining large lists takes a while: off the async workers.
+                    match tokio::task::spawn_blocking(move || {
+                        publish(&handle, &lists, source, list)
+                    })
+                    .await
+                    {
+                        Ok(()) => {
+                            tracing::info!(hosts, %url, "safety blocklist loaded");
+                            rejects = 0;
+                            have = hosts;
+                            etags = new_etags;
+                        }
+                        Err(e) => tracing::warn!(%url, "safety blocklist: publish failed: {e}"),
+                    }
                 } else {
-                    source.rejects += 1;
+                    rejects += 1;
                     tracing::warn!(
-                        hosts = list.len(),
+                        hosts,
                         current = have,
-                        url = %source.url,
+                        %url,
                         "safety blocklist refresh rejected (empty or shrank by over half), keeping the last list"
                     );
                 }
             }
             Err(e) => {
-                tracing::warn!(
-                    url = %source.url,
-                    "safety blocklist refresh failed, keeping the last list: {e}"
-                );
+                tracing::warn!(%url, "safety blocklist refresh failed, keeping the last list: {e}");
             }
         }
-    }
-    changed
-}
-
-/// Fetch each list now and then hourly (with `If-None-Match`, so an unchanged
-/// hour costs a 304 per file, plus the manifest if there is one). Every URL is
-/// its own source: it keeps its own last good list, so one that is down or
-/// shrinks does not take the others down with it, and the screen matches the
-/// union of the lists loaded. A failure logs a warning: the screen fails open.
-/// Call from the server entry points only.
-pub fn spawn_blocklist_refresh(handle: SharedBlocklist, urls: Vec<String>) {
-    tokio::spawn(async move {
-        let http = match reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("safety blocklist: could not build http client: {e}");
-                return;
-            }
+        let wait = if have == 0 {
+            let w = retry;
+            retry = (retry * 2).min(REFRESH_EVERY);
+            w
+        } else {
+            REFRESH_EVERY
         };
-        let mut sources: Vec<Source> = urls
-            .into_iter()
-            .map(|url| Source {
-                url,
-                etags: Vec::new(),
-                list: None,
-                rejects: 0,
-            })
-            .collect();
-        let mut retry = RETRY_UNLOADED;
-        loop {
-            if refresh_sources(&http, &mut sources).await {
-                let lists: Vec<&Blocklist> =
-                    sources.iter().filter_map(|s| s.list.as_ref()).collect();
-                let fresh = Arc::new(Blocklist::union(lists));
-                let old = match handle.write() {
-                    Ok(mut g) => std::mem::replace(&mut *g, fresh),
-                    Err(p) => std::mem::replace(&mut *p.into_inner(), fresh),
-                };
-                // The guard is gone; the old list is freed outside the lock.
-                drop(old);
-            }
-            let wait = if sources.iter().any(|s| s.list.is_none()) {
-                let w = retry;
-                retry = (retry * 2).min(REFRESH_EVERY);
-                w
-            } else {
-                retry = RETRY_UNLOADED;
-                REFRESH_EVERY
-            };
-            tokio::time::sleep(wait).await;
-        }
-    });
+        tokio::time::sleep(wait).await;
+    }
 }
 
 #[cfg(test)]

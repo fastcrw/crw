@@ -130,7 +130,7 @@ async fn loader_takes_the_union_of_several_lists_and_survives_one_failing() {
         shared.clone(),
         vec![
             format!("{}/first.txt", server.uri()),
-            // Nothing listens here: this source fails, the first still loads.
+            // Not mounted, so it answers 404: the other two still load.
             format!("{}/missing.txt", server.uri()),
             format!("{}/second.txt", server.uri()),
         ],
@@ -147,4 +147,41 @@ async fn loader_takes_the_union_of_several_lists_and_survives_one_failing() {
     assert!(safety::blocked(&list, "https://b.second.test/"));
     assert!(safety::blocked(&list, "https://shared.test/"));
     assert!(!safety::blocked(&list, "https://elsewhere.test/"));
+}
+
+#[tokio::test]
+async fn a_slow_list_does_not_hold_up_the_others() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/slow.txt"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("slow.test\n")
+                .set_delay(Duration::from_secs(60)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/quick.txt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("quick.test\n"))
+        .mount(&server)
+        .await;
+    let shared = safety::new_shared();
+    safety::spawn_blocklist_refresh(
+        shared.clone(),
+        vec![
+            format!("{}/slow.txt", server.uri()),
+            format!("{}/quick.txt", server.uri()),
+        ],
+    );
+    for _ in 0..50 {
+        if !safety::current(&shared).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(safety::blocked(
+        &safety::current(&shared),
+        "https://a.quick.test/"
+    ));
 }
