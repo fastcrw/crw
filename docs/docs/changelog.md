@@ -8,6 +8,18 @@ The source of truth is the repository root changelog. Do not edit this docs page
 
 All notable changes to CRW are documented here.
 
+## [0.62.0](https://github.com/fastcrw/crw/compare/v0.61.4...v0.62.0) (2026-12-31)
+
+
+### Features
+
+* **search:** load more than one phishing blocklist ([#944](https://github.com/fastcrw/crw/issues/944)) ([ae274a2](https://github.com/fastcrw/crw/commit/ae274a29d27d1636bc34a05cadcb58cd568f382e))
+
+
+### Bug Fixes
+
+* **search:** refresh each blocklist in its own loop ([afd619f](https://github.com/fastcrw/crw/commit/afd619fd3e79bec0f2e6aa690276fa433047d945))
+
 ## [0.61.4](https://github.com/fastcrw/crw/compare/v0.61.3...v0.61.4) (2026-12-30)
 
 
