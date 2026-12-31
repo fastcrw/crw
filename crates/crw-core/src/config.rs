@@ -2311,7 +2311,7 @@ impl AppConfig {
     fn resolve(pin: bool) -> Result<Self, config::ConfigError> {
         let mut app: Self = Self::layers(true)?.try_deserialize()?;
         if pin {
-            app.pin_secret_destinations(&Self::layers(false)?);
+            app.pin_secret_destinations(&Self::layers(false)?)?;
         }
 
         // `CRW_API_URL` / `CRW_API_KEY` are the public CLI, SDK and MCP
@@ -2369,7 +2369,10 @@ impl AppConfig {
 
     /// Keep a secret from being sent to an address that a file in the working
     /// directory chose. `user` is the config without those files.
-    fn pin_secret_destinations(&mut self, user: &config::Config) {
+    fn pin_secret_destinations(
+        &mut self,
+        user: &config::Config,
+    ) -> Result<(), config::ConfigError> {
         let get = |key: &str| user.get_string(key).ok();
         let ignored = |key: &str| {
             tracing::warn!(
@@ -2401,6 +2404,63 @@ impl AppConfig {
             }
         }
 
+        // Proxy credentials travel to browser endpoints and to proxy hosts. When
+        // the user has any, all of those are the user's own values. LightPanda
+        // and Camoufox are left out: neither is ever handed them.
+        let own: CrawlerConfig = match user.get("crawler") {
+            Err(config::ConfigError::NotFound(_)) => CrawlerConfig::default(),
+            found => found?,
+        };
+        let has_proxy_credentials = [
+            get("renderer.proxy_base_user"),
+            get("renderer.proxy_base_pass"),
+        ]
+        .iter()
+        .flatten()
+        .any(|v| !v.is_empty())
+            || own
+                .proxy
+                .iter()
+                .chain(&own.proxy_list)
+                .any(|p| p.contains('@'));
+        if has_proxy_credentials {
+            let renderer = &mut self.renderer;
+            for (key, endpoint) in [
+                ("renderer.playwright.ws_url", &mut renderer.playwright),
+                ("renderer.chrome.ws_url", &mut renderer.chrome),
+                ("renderer.chrome_proxy.ws_url", &mut renderer.chrome_proxy),
+            ] {
+                let url = get(key);
+                if endpoint.as_ref().map(|e| &e.ws_url) != url.as_ref() {
+                    ignored(key);
+                    *endpoint = url.map(|ws_url| CdpEndpoint { ws_url });
+                }
+            }
+            let url = get("renderer.cloak.base_url");
+            if let Some(cloak) = &mut renderer.cloak
+                && Some(&cloak.base_url) != url.as_ref()
+            {
+                ignored("renderer.cloak.base_url");
+                match url {
+                    Some(url) => cloak.base_url = url,
+                    None => renderer.cloak = None,
+                }
+            }
+            let host = get("renderer.cloak_proxy_host");
+            if renderer.cloak_proxy_host != host {
+                ignored("renderer.cloak_proxy_host");
+                renderer.cloak_proxy_host = host;
+            }
+            if self.crawler.proxy != own.proxy {
+                ignored("crawler.proxy");
+                self.crawler.proxy = own.proxy;
+            }
+            if self.crawler.proxy_list != own.proxy_list {
+                ignored("crawler.proxy_list");
+                self.crawler.proxy_list = own.proxy_list;
+            }
+        }
+
         // Sidecars may run without a key, so only the user's key pins them.
         let moved = |section: &str, url: &str, key: &str| {
             !key.is_empty()
@@ -2424,6 +2484,7 @@ impl AppConfig {
             ignored("renderer.cloak");
             renderer.cloak = None;
         }
+        Ok(())
     }
 
     /// Compute the effective end-to-end request deadline (ms). Implements the
