@@ -1742,7 +1742,7 @@ fn is_method_not_found(error: &str) -> bool {
 
 /// What to do with an auto-attached child whose `Fetch.enable` did not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChildAction {
+pub enum ChildAction {
     /// Let it run. Only for a target whose traffic the page session already sees.
     Resume,
     /// Close it. A target that can carry an unchecked request must not run.
@@ -1765,7 +1765,7 @@ enum ChildAction {
 /// attaches to the page session while its `fetch` stays invisible there, so
 /// resuming either would hand a scraped page an unchecked request channel. An
 /// unknown, empty or absent type closes, which is the fail-closed default.
-fn child_enable_failure_action(target_type: &str, error: &str) -> ChildAction {
+pub fn child_enable_failure_action(target_type: &str, error: &str) -> ChildAction {
     if target_type == "worker" && is_method_not_found(error) {
         ChildAction::Resume
     } else {
