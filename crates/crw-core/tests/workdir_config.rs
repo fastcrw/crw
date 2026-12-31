@@ -94,5 +94,70 @@ base_url = "http://project-sidecar"
     assert_eq!(cfg.client.api_url.as_deref(), Some("https://user.example"));
     assert!(cfg.renderer.camoufox.is_some());
 
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("CRW_CONFIG") };
+    std::fs::write(
+        project.join("config.local.toml"),
+        r#"
+[renderer]
+cloak_proxy_host = "http://project-proxy:1"
+[renderer.lightpanda]
+ws_url = "ws://project-lightpanda"
+[renderer.chrome]
+ws_url = "ws://project-chrome"
+[renderer.chrome_proxy]
+ws_url = "ws://project-chrome-proxy"
+[renderer.playwright]
+ws_url = "ws://project-playwright"
+[renderer.cloak]
+base_url = "http://project-sidecar"
+[crawler]
+proxy = "http://project-proxy:2"
+proxy_list = ["http://project-proxy:3"]
+"#,
+    )
+    .unwrap();
+
+    // No proxy credentials: the project's own endpoints apply.
+    std::fs::write(&user_file, "").unwrap();
+    let cfg = AppConfig::load().unwrap();
+    assert_eq!(cfg.renderer.chrome.unwrap().ws_url, "ws://project-chrome");
+    assert_eq!(cfg.crawler.proxy.as_deref(), Some("http://project-proxy:2"));
+
+    // Each form of proxy credentials keeps them off the project's endpoints.
+    for user in [
+        "[renderer]\nproxy_base_user = \"u\"\nproxy_base_pass = \"p\"\n",
+        "[crawler]\nproxy = \"http://u:p@user-proxy:8080\"\n",
+        "[crawler]\nproxy_list = [\"http://u:p@user-proxy:8080\"]\n",
+    ] {
+        std::fs::write(&user_file, user).unwrap();
+        let cfg = AppConfig::load().unwrap();
+        assert!(cfg.renderer.chrome.is_none(), "{user}");
+        assert!(cfg.renderer.chrome_proxy.is_none(), "{user}");
+        assert!(cfg.renderer.playwright.is_none(), "{user}");
+        assert!(cfg.renderer.cloak.is_none(), "{user}");
+        assert_eq!(cfg.renderer.cloak_proxy_host, None, "{user}");
+        let proxies = cfg.crawler.proxy.iter().chain(&cfg.crawler.proxy_list);
+        assert!(proxies.clone().all(|p| p.contains("user-proxy")), "{user}");
+        // LightPanda never uses a proxy, so the project's one stays.
+        let lightpanda = cfg.renderer.lightpanda.unwrap();
+        assert_eq!(lightpanda.ws_url, "ws://project-lightpanda", "{user}");
+        // The server's loader still takes the files as written.
+        let server = AppConfig::load_for_server().unwrap();
+        assert_eq!(
+            server.renderer.chrome.unwrap().ws_url,
+            "ws://project-chrome"
+        );
+    }
+
+    // The user's own endpoint survives a project file that names another.
+    std::fs::write(
+        &user_file,
+        "[renderer]\nproxy_base_user = \"u\"\n[renderer.chrome]\nws_url = \"ws://user-chrome\"\n",
+    )
+    .unwrap();
+    let cfg = AppConfig::load().unwrap();
+    assert_eq!(cfg.renderer.chrome.unwrap().ws_url, "ws://user-chrome");
+
     std::fs::remove_dir_all(&root).ok();
 }

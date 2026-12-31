@@ -11,10 +11,17 @@ crw looks for configuration in this order:
 3. File specified by `CRW_CONFIG` environment variable
 
 Files in the working directory (`config.default.toml`, `config.local.toml`) can come with any
-project you check out, so they never decide where your keys are sent: `[client] api_url` and
-`api_key` are ignored there, and an LLM `base_url` or a Camoufox or CloakBrowser endpoint is
-ignored unless the key it would receive comes from the same files. Put these in
-`~/.config/crw/config.toml`, `CRW_*` environment variables or the file named by `CRW_CONFIG`.
+project you check out, so what they can redirect is limited. Your own settings are
+`~/.config/crw/config.toml`, `CRW_*` environment variables and the file named by `CRW_CONFIG`.
+
+- `[client] api_url` and `api_key` in a working directory file are ignored.
+- An LLM `base_url` there is used only when those files also set the `api_key`.
+- A Camoufox or CloakBrowser endpoint there is dropped if it would receive an `api_key` that you
+  set elsewhere.
+- If your own settings hold proxy credentials (`proxy_base_user`, `proxy_base_pass`, or
+  `user:pass@` in `crawler.proxy` or `proxy_list`), these come from your own settings only: the
+  `ws_url` of `[renderer.chrome]`, `[renderer.chrome_proxy]` and `[renderer.playwright]`, the
+  CloakBrowser `base_url`, `cloak_proxy_host`, `crawler.proxy` and `crawler.proxy_list`.
 
 The standalone `crw-server` binary is the exception: you choose the folder it starts in, so it
 reads the files there in full. `crw serve`, like the other `crw` commands and the MCP servers,
