@@ -10,6 +10,16 @@ crw looks for configuration in this order:
 2. `config.local.toml` in the working directory
 3. File specified by `CRW_CONFIG` environment variable
 
+Files in the working directory (`config.default.toml`, `config.local.toml`) can come with any
+project you check out, so they never decide where your keys are sent: `[client] api_url` and
+`api_key` are ignored there, and an LLM `base_url` or a Camoufox or CloakBrowser endpoint is
+ignored unless the key it would receive comes from the same files. Put these in
+`~/.config/crw/config.toml`, `CRW_*` environment variables or the file named by `CRW_CONFIG`.
+
+The standalone `crw-server` binary is the exception: you choose the folder it starts in, so it
+reads the files there in full. `crw serve`, like the other `crw` commands and the MCP servers,
+follows the rule above.
+
 ## Full reference
 
 ```toml

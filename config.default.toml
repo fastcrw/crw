@@ -214,6 +214,11 @@ always_run = false
 # to enable. Without this, `formats: ["summary"]` and answer/summarizeResults
 # return HTTP 400 with a clear error pointing back here.
 #
+# `crw-server` reads this file as written. `crw` commands (`crw serve` included)
+# and the MCP servers use a `base_url` from a file in the working directory only
+# if the api_key is set there too; with a key from elsewhere, set
+# CRW_EXTRACTION__LLM__BASE_URL or name the file in CRW_CONFIG.
+#
 # [extraction.llm]
 # provider = "anthropic"        # "anthropic" | "openai" | "openai-responses" | "deepseek" | "azure" | "openai-compatible"
 # api_key = "sk-..."            # or use CRW_EXTRACTION__LLM__API_KEY env var
