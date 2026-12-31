@@ -1100,8 +1100,10 @@ pub async fn discover_urls(opts: DiscoverOptions<'_>) -> CrwResult<DiscoverResul
     // count against `max_urls`. Appending it at the very end instead would push the
     // result to `max_urls + 1` whenever the cap was already full and the base was
     // not among the discovered URLs — a caller asking for 10 would get 11.
+    // Normalized like every discovered URL, or `https://e.com/` is listed next to
+    // the `https://e.com` its own sitemap yields.
     let mut all_urls: HashSet<String> = HashSet::new();
-    all_urls.insert(base_url.to_string());
+    all_urls.insert(normalize_url(base_url));
     let mut sitemaps: Vec<String> = Vec::new();
     let mut sitemap_site_pages: usize = 0;
 
