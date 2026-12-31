@@ -7,6 +7,7 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -63,8 +64,10 @@ pub(crate) fn extract_template(prompt: Option<String>, schema: Option<Value>) ->
 
 pub async fn start_extract(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<V2ExtractRequest>, JsonRejection>,
 ) -> Result<Json<V2ExtractStartResponse>, V2Error> {
+    let state = state.for_request(&headers);
     let Json(req) = body.map_err(AppError::from)?;
     if req.urls.is_empty() {
         return Err(V2Error::from(CrwError::InvalidRequest(
@@ -88,6 +91,8 @@ pub async fn start_extract(
                 .into(),
         )));
     }
+
+    state.check_llm_access(true, None)?;
 
     let mut valid = Vec::with_capacity(req.urls.len());
     for u in &req.urls {

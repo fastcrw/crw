@@ -11,6 +11,7 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
@@ -49,8 +50,10 @@ pub struct BatchStartResponse {
 /// where `scrapeOptions` are the same fields `POST /v1/scrape` accepts (minus `url`).
 pub async fn start_batch(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<BatchStartResponse>, AppError> {
+    let state = state.for_request(&headers);
     let Json(mut raw) = body.map_err(AppError::from)?;
     let obj = raw
         .as_object_mut()
@@ -115,6 +118,10 @@ pub async fn start_batch(
     {
         return Err(CrwError::InvalidRequest(crw_core::network::SCRAPE_ONLY_ERROR.into()).into());
     }
+    state.check_llm_access(
+        crate::state::scrape_needs_llm(&template),
+        template.llm_api_key.as_deref(),
+    )?;
     template.url = String::new();
     for u in &urls {
         crw_crawl::single::check_signed_url(&template, u)?;
@@ -223,7 +230,7 @@ mod tests {
     }
 
     async fn call(state: &AppState, body: Value) -> Result<BatchStartResponse, AppError> {
-        start_batch(State(state.clone()), Ok(Json(body)))
+        start_batch(State(state.clone()), HeaderMap::new(), Ok(Json(body)))
             .await
             .map(|Json(r)| r)
     }

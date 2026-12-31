@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use axum::Json;
 use axum::extract::{Multipart, State};
+use axum::http::HeaderMap;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -75,8 +76,10 @@ struct ParseOptions {
 
 pub async fn parse(
     State(state): State<AppState>,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<V2ScrapeResponse>, V2Error> {
+    let state = state.for_request(&headers);
     if !state.config.document.enabled {
         return Err(V2Error::from(CrwError::ExtractionError(
             "document parsing is disabled on this server ([document] enabled = false)".into(),
@@ -166,6 +169,7 @@ pub async fn parse(
             "summary format requires LLM config: set [extraction.llm] in server config".into(),
         )));
     }
+    state.check_llm_access(crate::state::scrape_needs_llm(&req), None)?;
 
     let source = PdfSource {
         source_url: format!("upload://{}", filename.as_deref().unwrap_or("document")),

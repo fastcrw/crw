@@ -14,7 +14,7 @@
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -122,6 +122,7 @@ async fn kimi_search(
 
 async fn kimi_fetch(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<KimiFetchBody>, JsonRejection>,
 ) -> Response {
     let req = match body {
@@ -144,8 +145,8 @@ async fn kimi_fetch(
     // Empty headers -> no `x-crw-force-cloak` -> force_cloak stays off for this
     // internal reuse (the hint is only ever set by the SaaS front-end).
     match crate::routes::scrape::scrape(
-        State(state),
-        axum::http::HeaderMap::new(),
+        State(state.for_request(&headers)),
+        HeaderMap::new(),
         Ok(Json(scrape_req)),
     )
     .await

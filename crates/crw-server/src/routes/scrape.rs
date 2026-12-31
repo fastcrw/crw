@@ -7,7 +7,7 @@ use crw_core::types::{ApiResponse, OutputFormat, ScrapeData, ScrapeRequest};
 use crw_crawl::single::scrape_url;
 
 use crate::error::AppError;
-use crate::state::{AppState, validate_renderer_pin};
+use crate::state::{AppState, scrape_needs_llm, validate_renderer_pin};
 
 /// Trusted header the SaaS sets when the `deadline_ms` on the body is its own
 /// default, written because the caller sent none (the SaaS always sends one,
@@ -97,6 +97,7 @@ pub async fn scrape(
         .map_err(CrwError::InvalidRequest)?;
     validate_renderer_pin(req.renderer, req.render_js, &state)?;
 
+    let state = state.for_request(&headers);
     let llm_config = state.config.extraction.llm.as_ref();
 
     // Validate LLM-touching formats up front so we fail fast with a clear
@@ -119,23 +120,7 @@ pub async fn scrape(
             NO_LLM_FOR_QUESTION.into(),
         )));
     }
-    if let Some(cfg) = llm_config
-        && let Some(header_name) = cfg.require_byok_header.as_deref()
-        && (req.formats.contains(&OutputFormat::Summary)
-            || req.formats.contains(&OutputFormat::Question)
-            || req.formats.contains(&OutputFormat::Json))
-        && req.llm_api_key.is_none()
-    {
-        // SaaS-fronted deploy: the request transformer must have set the
-        // tenant header. Reject direct public callers.
-        // NOTE: actually checking the header is done at the middleware
-        // layer (see Phase 7a); this catches the missing-header case at
-        // the request level when no BYOK key is supplied.
-        let _ = header_name;
-        return Err(AppError::from(CrwError::InvalidRequest(
-            "LLM features require a per-request llm_api_key (BYOK header guard active)".into(),
-        )));
-    }
+    state.check_llm_access(scrape_needs_llm(&req), req.llm_api_key.as_deref())?;
 
     let user_agent = &state.config.crawler.user_agent;
     let default_stealth =

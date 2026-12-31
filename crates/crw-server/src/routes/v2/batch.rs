@@ -43,6 +43,7 @@ pub async fn start_batch(
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<V2BatchStartResponse>, V2Error> {
+    let state = state.for_request(&headers);
     let Json(mut raw) = body.map_err(AppError::from)?;
     let obj = raw
         .as_object_mut()
@@ -109,6 +110,10 @@ pub async fn start_batch(
     crate::state::validate_renderer_pin(template.renderer, template.render_js, &state)?;
     crw_crawl::single::validate_scrape_template(&template)?;
     crw_crawl::single::check_web_bot_auth_key(&template, &state.renderer)?;
+    state.check_llm_access(
+        crate::state::scrape_needs_llm(&template),
+        template.llm_api_key.as_deref(),
+    )?;
     for u in &urls {
         crw_crawl::single::check_signed_url(&template, u)?;
     }

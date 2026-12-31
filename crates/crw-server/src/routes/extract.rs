@@ -9,6 +9,7 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -79,8 +80,10 @@ pub struct ExtractStartResponse {
 
 pub async fn start_extract(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<ExtractRequest>, JsonRejection>,
 ) -> Result<Json<ExtractStartResponse>, AppError> {
+    let state = state.for_request(&headers);
     let Json(req) = body.map_err(AppError::from)?;
     let prepared = prepare_extract(&state, req).await?;
     let urls = prepared.valid_count;
@@ -150,16 +153,7 @@ pub(crate) async fn prepare_extract(
     }
 
     // LLM-availability guards, upfront (cheaper than failing in the worker).
-    // Mirror /v1/scrape's BYOK-header guard: the worker reaches the LLM directly,
-    // bypassing the scrape handler's check.
-    if let Some(cfg) = state.config.extraction.llm.as_ref()
-        && cfg.require_byok_header.is_some()
-        && req.llm_api_key.is_none()
-    {
-        return Err(CrwError::InvalidRequest(
-            "LLM features require a per-request llm_api_key (BYOK header guard active)".into(),
-        ));
-    }
+    state.check_llm_access(true, req.llm_api_key.as_deref())?;
     if state.config.extraction.llm.is_none() && req.llm_api_key.is_none() {
         return Err(CrwError::InvalidRequest(
             "extraction requires an LLM: set [extraction.llm] in server config or pass \
