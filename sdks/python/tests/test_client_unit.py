@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -511,6 +513,54 @@ class TestSuccessFalseBody:
         ):
             client._http_request("GET", "/v1/x")
         assert err.value.error_code is None
+
+
+@pytest.mark.unit
+class TestRejectedFields:
+    """A 400 names the fields to fix, not only "Invalid request parameters"."""
+
+    @pytest.mark.parametrize(
+        ("details", "suffix"),
+        [
+            (
+                {"query": ["Query is required", "x"], "limit": ["Too big"]},
+                " (query: Query is required; limit: Too big)",
+            ),
+            ({"a": ["1"], "b": ["2"], "c": ["3"], "d": ["4"]}, " (a: 1; b: 2; c: 3)"),
+            (None, ""),
+            ("text", ""),
+            ([], ""),
+            ([["x"]], ""),
+            ({}, ""),
+            ({"query": "text"}, ""),
+            ({"query": []}, ""),
+            ({"query": [1]}, ""),
+        ],
+    )
+    def test_message(self, details: object, suffix: str) -> None:
+        body = {"success": False, "error": "Invalid request parameters", "details": details}
+        refused = urllib.error.HTTPError(
+            "https://api.example", 400, "Bad Request", None, io.BytesIO(json.dumps(body).encode())
+        )
+        client = CrwClient(api_url="https://api.example", api_key="crw_live_test")
+        with (
+            patch("urllib.request.urlopen", side_effect=refused),
+            pytest.raises(CrwApiError) as err,
+        ):
+            client.search("")
+        assert str(err.value) == "Invalid request parameters" + suffix
+        assert err.value.status_code == 400
+
+    def test_an_error_that_is_not_a_string_stays_an_api_error(self) -> None:
+        refused = urllib.error.HTTPError(
+            "https://api.example", 502, "Bad Gateway", None, io.BytesIO(b'{"error": {"code": 1}}')
+        )
+        client = CrwClient(api_url="https://api.example", api_key="crw_live_test")
+        with (
+            patch("urllib.request.urlopen", side_effect=refused),
+            pytest.raises(CrwApiError, match="code"),
+        ):
+            client.search("x")
 
 
 # ---------------------------------------------------------------------------

@@ -95,6 +95,8 @@ def _read_json_response(req: Any) -> dict:
         except Exception:
             raise CrwApiError(f"HTTP {e.code}: {e.reason}") from e
         message = payload.get("error") or payload.get("message") or f"HTTP {e.code}"
+        # `error` is not a string on every gateway, so format, do not add.
+        message = f"{message}{_rejected_fields(payload)}"
         raise CrwApiError(message, e.code, _body_error_code(payload)) from e
 
 
@@ -209,6 +211,22 @@ def _body_error_code(body: dict) -> str | None:
     """A body's machine-readable ``errorCode``, when it is a string."""
     code = body.get("errorCode")
     return code if isinstance(code, str) else None
+
+
+def _rejected_fields(body: dict) -> str:
+    """The first fields of a 400's ``details`` and what is wrong with each.
+
+    The message alone says "Invalid request parameters", which names nothing to fix.
+    """
+    details = body.get("details")
+    if not isinstance(details, dict):
+        return ""
+    fields = [
+        f"{field}: {issues[0]}"
+        for field, issues in details.items()
+        if isinstance(issues, list) and issues and isinstance(issues[0], str)
+    ]
+    return f" ({'; '.join(fields[:3])})" if fields else ""
 
 
 def _query_value(key: str, value: Any) -> str:
