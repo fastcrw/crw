@@ -777,3 +777,24 @@ test("scrape sends mode and maxCredits as given", async () => {
   assert.equal(body.mode, "auto");
   assert.equal(body.maxCredits, 60);
 });
+
+test("a refused request names the fields to fix", async () => {
+  const message = async (details: unknown) => {
+    mockFetch({ success: false, error: "Invalid request parameters", details }, false, 400);
+    const c = new CrwClient({ apiKey: "crw_live_test" });
+    return c.search("").then(
+      () => assert.fail("must reject"),
+      (err: CrwApiError) => err.message,
+    );
+  };
+  assert.equal(
+    await message({ query: ["Query is required", "x"], limit: ["Too big"] }),
+    "Invalid request parameters (query: Query is required; limit: Too big)",
+  );
+  assert.equal(
+    await message({ a: ["1"], b: ["2"], c: ["3"], d: ["4"] }),
+    "Invalid request parameters (a: 1; b: 2; c: 3)",
+  );
+  for (const odd of [undefined, null, "text", [], [["x"]], {}, { query: "text" }, { query: [] }, { query: [1] }])
+    assert.equal(await message(odd), "Invalid request parameters");
+});

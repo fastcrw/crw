@@ -67,6 +67,18 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const bodyErrorCode = (body: Json) => (typeof body.errorCode === "string" ? body.errorCode : undefined);
 
 /**
+ * The first fields of a 400's `details` and what is wrong with each. The
+ * message alone says "Invalid request parameters", which names nothing to fix.
+ */
+function rejectedFields({ details }: Json): string {
+  if (details === null || typeof details !== "object" || Array.isArray(details)) return "";
+  const fields = Object.entries(details)
+    .filter(([, issues]) => Array.isArray(issues) && typeof issues[0] === "string")
+    .map(([field, issues]) => `${field}: ${issues[0]}`);
+  return fields.length ? ` (${fields.slice(0, 3).join("; ")})` : "";
+}
+
+/**
  * Pick `crw_map`'s payload out of whichever shape the local `crw-mcp` returned.
  * It answers flat (`{success, links, sitemaps}`) when it runs embedded and with
  * the REST envelope (`{success, data: {…}}`) when it proxies. It proxies
@@ -642,7 +654,7 @@ export class CrwClient {
     }
     if (!resp.ok) {
       const message = (parsed.error as string) ?? (parsed.message as string) ?? `HTTP ${resp.status}`;
-      throw new CrwApiError(message, resp.status, bodyErrorCode(parsed));
+      throw new CrwApiError(message + rejectedFields(parsed), resp.status, bodyErrorCode(parsed));
     }
     return parsed;
   }
