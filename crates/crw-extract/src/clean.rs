@@ -117,7 +117,84 @@ fn clean_html_impl(
     exclude_tags: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<String, String> {
-    // Phase 1: lol_html streaming removal of always-unwanted tags.
+    // Phase 1: lol_html streaming removal of always-unwanted tags. It refuses
+    // markup whose parse it cannot decide (`<select><style>`), and a page it
+    // refuses used to go out raw, scripts included.
+    let mut result = strip_unwanted(html, depth).unwrap_or_else(|e| {
+        tracing::warn!("cleaner refused the page, cleaning it without its select tags: {e}");
+        strip_unwanted(&without_select_tags(html, depth), depth)
+            .unwrap_or_else(|_| remove_by_selectors(html, &NEVER_CONTENT.map(String::from)))
+    });
+
+    // Phase 2: If include_tags specified, only keep content matching those selectors.
+    if !include_tags.is_empty() {
+        result = keep_only_selectors(&result, include_tags, warnings);
+    }
+
+    // Phase 3: Apply exclude_tags — parse again and collect text/html without excluded.
+    if !exclude_tags.is_empty() {
+        result = remove_by_selectors(&result, exclude_tags);
+    }
+
+    Ok(result)
+}
+
+/// What is never content, for a page the streaming cleaner refuses twice. From
+/// `xmp` on it is raw text to a parser, so a script inside is a string that
+/// no selector reaches.
+const NEVER_CONTENT: [&str; 10] = [
+    "head",
+    "script",
+    "style",
+    "noscript",
+    "iframe",
+    "template",
+    "xmp",
+    "noembed",
+    "noframes",
+    "plaintext",
+];
+
+/// `html` without the tags that make the streaming cleaner give up. It does so
+/// for a raw-text tag inside `<select>` or `<frameset>`, where only a full parser
+/// knows whether the tag counts. Tags go, their text stays: an unclosed
+/// `<select>` or `<xmp>` must not take the rest of the page with it. Option
+/// labels go too where `depth` drops a select. A match ends at the next `<` and
+/// leaves a `-->` alone: a name in a script string or a comment must not take the
+/// end of that script or comment with it.
+fn without_select_tags(html: &str, depth: CleanDepth) -> String {
+    use regex::{Captures, Regex};
+    use std::sync::LazyLock;
+    static START: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<(?:select|frameset)\b").expect("valid regex"));
+    static OPTION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<option(?:[\s/][^<>]*)?>[^<]*").expect("valid regex"));
+    static TAGS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)</?(?:select|optgroup|option|frameset|frame|xmp|noembed|noframes|plaintext|title)(?:[\s/][^<>]*)?>",
+        )
+        .expect("valid regex")
+    });
+
+    let drop = |tag: &Captures, with: &str| match tag[0].contains("-->") {
+        true => tag[0].to_string(),
+        false => with.to_string(),
+    };
+    // Nothing before the first select is in doubt, the page's own <title> least.
+    let (before, after) = html.split_at(START.find(html).map_or(html.len(), |m| m.start()));
+    let after = match depth {
+        CleanDepth::Structural | CleanDepth::Full => {
+            OPTION.replace_all(after, |t: &Captures| drop(t, ""))
+        }
+        CleanDepth::Chrome | CleanDepth::Visible => after.into(),
+    };
+    format!(
+        "{before}{}",
+        TAGS.replace_all(&after, |t: &Captures| drop(t, " "))
+    )
+}
+
+fn strip_unwanted(html: &str, depth: CleanDepth) -> Result<String, String> {
     let mut handlers = vec![
         // <head> carries <title>/<meta>, which htmd would otherwise render as
         // a bare text line at the top of the markdown, duplicating the H1.
@@ -513,19 +590,7 @@ fn clean_html_impl(
         .fold(RewriteStrSettings::new(), |s, h| {
             s.append_element_content_handler(h)
         });
-    let mut result = rewrite_str(html, settings).map_err(|e| e.to_string())?;
-
-    // Phase 2: If include_tags specified, only keep content matching those selectors.
-    if !include_tags.is_empty() {
-        result = keep_only_selectors(&result, include_tags, warnings);
-    }
-
-    // Phase 3: Apply exclude_tags — parse again and collect text/html without excluded.
-    if !exclude_tags.is_empty() {
-        result = remove_by_selectors(&result, exclude_tags);
-    }
-
-    Ok(result)
+    rewrite_str(html, settings).map_err(|e| e.to_string())
 }
 
 /// True when an inline `style` takes the element out of view.
