@@ -343,7 +343,7 @@ services:
     environment:
       - CRW_RENDERER__LIGHTPANDA__WS_URL=ws://lightpanda:9222
   lightpanda:
-    image: lightpanda/browser:1.0.4
+    image: lightpanda/browser:1.0.10
     environment:
       - LIGHTPANDA_DISABLE_TELEMETRY=true
     command:

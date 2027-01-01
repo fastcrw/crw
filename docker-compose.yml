@@ -135,7 +135,7 @@ services:
     # Pinned to the release the engine is tested against (the same version
     # `crw setup` and the embedded launcher install). Bump it with
     # crates/crw-renderer/src/lightpanda_release.rs.
-    image: lightpanda/browser:1.0.4@sha256:a9d899882899802bc3a6b82622a7ca394f8e1b828452869a0965d2e5097e6116
+    image: lightpanda/browser:1.0.10@sha256:a7b937a96cbfd0ded1cdd4cb8e93f69a244ce210c92113da96b8cdba3ed61e0b
     # LightPanda sends usage telemetry to a third-party endpoint by default.
     # Disable it so the default stack makes no unexpected outbound connections —
     # important for air-gapped / compliance deployments.

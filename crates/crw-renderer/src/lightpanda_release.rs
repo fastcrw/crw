@@ -7,7 +7,7 @@
 
 use sha2::{Digest, Sha256};
 
-pub const VERSION: &str = "1.0.4";
+pub const VERSION: &str = "1.0.10";
 
 /// Release asset name and its SHA256 for the running platform, `None` where
 /// crw installs no binary (Intel macOS is published upstream but not wired:
@@ -16,15 +16,15 @@ pub fn asset() -> Option<(&'static str, &'static str)> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some((
             "lightpanda-x86_64-linux",
-            "7d22651129901203abdb95c64f49069c49e88f5211f4d8c4c6828c123c4adab4",
+            "72b2d02b9deddbd168e9aef5ee57636fd016585413d26f6d5846d48944343e82",
         )),
         ("linux", "aarch64") => Some((
             "lightpanda-aarch64-linux",
-            "f021d49a0b66d07bf2633f8e00870b9075293516f872695b0ca4aeb5848b6ea8",
+            "3e48324f29e8894e37794f32d6169b8f5a69bbbeda4744389f8511f0ce6c1260",
         )),
         ("macos", "aarch64") => Some((
             "lightpanda-aarch64-macos",
-            "83b0ba5ae31086b675fb3ba50644bda075a13bebabe46dc5f7543952bc41ae46",
+            "b9d5c9ed8473f46e76e86fabe8fcb5d8b4e16311cfc300b455e39d20849ddb2e",
         )),
         _ => None,
     }
@@ -60,7 +60,7 @@ mod tests {
     fn url_points_at_the_pinned_tag() {
         assert_eq!(
             url("lightpanda-x86_64-linux"),
-            "https://github.com/lightpanda-io/browser/releases/download/1.0.4/lightpanda-x86_64-linux"
+            "https://github.com/lightpanda-io/browser/releases/download/1.0.10/lightpanda-x86_64-linux"
         );
     }
 }
