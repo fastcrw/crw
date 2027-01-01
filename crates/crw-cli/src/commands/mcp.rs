@@ -497,6 +497,7 @@ pub async fn run(args: McpArgs) -> Result<(), CmdError> {
         tracing::info!("API URL: {api_url}");
 
         let client = reqwest::Client::builder()
+            .user_agent(concat!("crw-mcp/", env!("CARGO_PKG_VERSION")))
             .redirect(crw_core::url_safety::safe_redirect_policy())
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()

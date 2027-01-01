@@ -287,6 +287,17 @@ impl Backend {
     }
 }
 
+/// The client for every call to the API. Per-request timeouts are applied in
+/// `proxy_call_tool`: a global one here would cap long endpoints like /map.
+fn proxy_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("crw-mcp/", env!("CARGO_PKG_VERSION")))
+        .redirect(crw_core::url_safety::safe_redirect_policy())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("reqwest client build failed")
+}
+
 /// Whether the API serves data sources. A crw server built from source has no
 /// `/v1/data` routes, so a proxy to it would list `crw_find_data` and
 /// `crw_get_data` and answer every call with `data_sources_unavailable`. Only
@@ -689,13 +700,7 @@ async fn run() -> Result<(), CmdError> {
         tracing::info!("Starting {SERVER_NAME} v{SERVER_VERSION} (proxy mode)");
         tracing::info!("API URL: {api_url}");
 
-        // Per-request timeouts are applied below in proxy_call_tool — do not set
-        // a global .timeout() here, or it would cap long endpoints like /map.
-        let client = reqwest::Client::builder()
-            .redirect(crw_core::url_safety::safe_redirect_policy())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .build()
-            .expect("reqwest client build failed");
+        let client = proxy_client();
 
         let data = Box::new(crw_core::connectors::DataToolContext::new(
             api_url.clone(),
@@ -1345,6 +1350,39 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(resp.error.expect("protocol error").code, -32602);
+    }
+
+    /// Without a User-Agent the API cannot tell an MCP client from a script.
+    #[tokio::test]
+    async fn every_proxy_call_names_the_client() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
+            .mount(&server)
+            .await;
+        let client = proxy_client();
+        data_tools_available(&client, &server.uri()).await;
+        let _ = proxy_call_tool(
+            &client,
+            &server.uri(),
+            &None,
+            "crw_scrape",
+            json!({"url": "https://example.com"}),
+        )
+        .await;
+
+        let calls = server.received_requests().await.expect("recorded");
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert_eq!(
+                call.headers.get("user-agent").expect("user-agent"),
+                concat!("crw-mcp/", env!("CARGO_PKG_VERSION")),
+                "{}",
+                call.url
+            );
+        }
     }
 
     #[tokio::test]
