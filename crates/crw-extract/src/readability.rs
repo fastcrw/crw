@@ -721,8 +721,27 @@ pub fn extract_links(html: &str, base_url: &str) -> Vec<String> {
 
 static A_HREF: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href]").unwrap());
 
-/// Every `a[href]` in document order with its URL joined against the source
-/// URL (not `<base href>`). Fragment-only, `javascript:`, `mailto:`, `data:`,
+/// Like [`extract_links`], for a crawler that stays on the page's origin. A
+/// `<base href>` on another origin (an old `http://` one, a CDN) would put every
+/// relative link out of scope, so there the page URL is the base.
+pub fn extract_crawl_links(html: &str, page_url: &str) -> Vec<String> {
+    let document = Html::parse_document(html);
+    let Ok(page) = url::Url::parse(page_url) else {
+        return extract_links(html, page_url);
+    };
+    let base = crate::md_links::base_of(&document, &page);
+    let base = if base.origin() == page.origin() {
+        base
+    } else {
+        page
+    };
+    links_joined(&document, Some(base))
+        .map(|(_, url)| url)
+        .collect()
+}
+
+/// Every `a[href]` in document order with its URL joined against the page's
+/// `<base href>`, else the source URL. Fragment-only, `javascript:`, `mailto:`, `data:`,
 /// `tel:` and `blob:` hrefs are skipped (case-sensitive prefixes); duplicates
 /// are kept. `links` and `linksWithText` both read it, so they list the same
 /// URLs.
@@ -730,7 +749,16 @@ fn resolved_links<'a>(
     document: &'a Html,
     base_url: &str,
 ) -> impl Iterator<Item = (scraper::ElementRef<'a>, String)> + 'a {
-    let base = url::Url::parse(base_url).ok();
+    let base = url::Url::parse(base_url)
+        .ok()
+        .map(|page| crate::md_links::base_of(document, &page));
+    links_joined(document, base)
+}
+
+fn links_joined(
+    document: &Html,
+    base: Option<url::Url>,
+) -> impl Iterator<Item = (scraper::ElementRef<'_>, String)> {
     document.select(&A_HREF).filter_map(move |el| {
         let href = el.value().attr("href")?;
         if href.starts_with('#')
@@ -2236,6 +2264,37 @@ mod tests {
     }
 
     #[test]
+    fn links_follow_the_base_href() {
+        let page = "https://example.com/a/b.html";
+        let with_base =
+            |base: &str| format!("<head><base href=\"{base}\"></head><a href=\"x\">x</a>");
+        for (base, want) in [
+            ("/docs/", "https://example.com/docs/x"),
+            ("https://cdn.example/r/", "https://cdn.example/r/x"),
+            ("javascript:alert(1)", "https://example.com/a/x"),
+            (
+                &format!("/{}/", "d".repeat(5_000)),
+                "https://example.com/a/x",
+            ),
+        ] {
+            let html = with_base(base);
+            assert_eq!(extract_links(&html, page), [want]);
+            assert_eq!(extract_links_with_text(&html, page).0[0].url, want);
+        }
+        assert_eq!(
+            extract_crawl_links(&with_base("/docs/"), page),
+            ["https://example.com/docs/x"]
+        );
+        // An old http:// base would put the whole site out of the crawl's scope.
+        for off_origin in ["http://example.com/", "https://cdn.example/r/"] {
+            assert_eq!(
+                extract_crawl_links(&with_base(off_origin), page),
+                ["https://example.com/a/x"]
+            );
+        }
+    }
+
+    #[test]
     fn links_stay_byte_identical_and_links_with_text_lists_the_same_urls() {
         let hrefs = [
             "/a",
@@ -2256,9 +2315,7 @@ mod tests {
         let body: String = (0..6_000)
             .map(|i| format!("<a href=\"{}\">l{i}</a>", hrefs[i % hrefs.len()]))
             .collect();
-        let html = format!(
-            "<html><head><base href=\"https://other.example/\"></head><body>{body}</body></html>"
-        );
+        let html = format!("<html><head></head><body>{body}</body></html>");
         for base in ["https://example.com/dir/page", "not a url"] {
             let before = extract_links_before(&html, base);
             let links = extract_links(&html, base);

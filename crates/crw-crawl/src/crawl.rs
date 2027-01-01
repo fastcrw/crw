@@ -4,7 +4,7 @@ use crw_core::log_url::{LogErr, LogUrl};
 use crw_core::types::{
     CrawlRequest, CrawlState, CrawlStatus, LlmUsage, ScrapeData, resolve_pinned_renderer,
 };
-use crw_extract::readability::extract_links;
+use crw_extract::readability::extract_crawl_links;
 use crw_renderer::FallbackRenderer;
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -160,7 +160,7 @@ fn enqueue_discovered_links(
     queue: &mut VecDeque<(String, u32)>,
     depth: u32,
 ) {
-    let page_links = extract_links(html, page_url);
+    let page_links = extract_crawl_links(html, page_url);
     for link in page_links {
         if let Ok(link_url) = url::Url::parse(&link) {
             if !is_safe_url(&link_url) {
@@ -1440,7 +1440,7 @@ pub async fn discover_urls(opts: DiscoverOptions<'_>) -> CrwResult<DiscoverResul
                     break;
                 }
                 let Some((url, html)) = page else { continue };
-                for link in extract_links(&html, &url) {
+                for link in extract_crawl_links(&html, &url) {
                     let Ok(link_url) = url::Url::parse(&link) else {
                         continue;
                     };
