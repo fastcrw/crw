@@ -238,9 +238,19 @@ fn document_base(html: &str, page: &Url) -> Url {
     if !has_base_tag {
         return page.clone();
     }
-    select_attr(&Html::parse_document(html), "base[href]", "href")
+    base_of(&Html::parse_document(html), page)
+}
+
+/// A base is repeated in front of every relative link, so a page could turn one
+/// huge `<base href>` into gigabytes. No real address is near this long.
+const MAX_BASE_LEN: usize = 2048;
+
+/// [`document_base`] of a parsed page.
+pub(crate) fn base_of(document: &Html, page: &Url) -> Url {
+    select_attr(document, "base[href]", "href")
         .and_then(|href| page.join(&href).ok())
         .filter(|base| matches!(base.scheme(), "http" | "https"))
+        .filter(|base| base.as_str().len() <= MAX_BASE_LEN)
         .unwrap_or_else(|| page.clone())
 }
 
