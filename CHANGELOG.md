@@ -2,6 +2,16 @@
 
 All notable changes to CRW are documented here.
 
+## [0.62.2](https://github.com/fastcrw/crw/compare/v0.62.1...v0.62.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **extract:** clean pages the streaming cleaner refuses ([bcb60b6](https://github.com/fastcrw/crw/commit/bcb60b67d3a45ebab2634086b0273cbefba9d6a3))
+* **extract:** resolve links against the page's base href ([51c23d6](https://github.com/fastcrw/crw/commit/51c23d6f7ec0e908cbc372cde1d24137d952bb1c))
+* **mcp:** send a User-Agent on every API call ([73874c6](https://github.com/fastcrw/crw/commit/73874c66f53b47b4689262bf3aac9368ed930108))
+* **sdk:** name the rejected fields in the error message ([0b761a7](https://github.com/fastcrw/crw/commit/0b761a73ff45a89f01f10b40f9939975ac221e9c))
+
 ## [0.62.1](https://github.com/fastcrw/crw/compare/v0.62.0...v0.62.1) (2026-12-31)
 
 
