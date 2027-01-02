@@ -597,7 +597,11 @@ async fn parse_response(resp: reqwest::Response) -> Result<Value, String> {
     })?;
 
     if !status.is_success() {
-        return Err(format!("API error ({}): {}", status, truncate(&body, 500)));
+        return Err(crw_core::mcp::refusal_message(
+            status,
+            status.as_u16(),
+            truncate(&body, 500),
+        ));
     }
 
     serde_json::from_str(&body).map_err(|e| format!("invalid JSON response: {e}"))
@@ -897,6 +901,14 @@ fn resolve_client_credentials(
     cli_url: Option<String>,
     cli_key: Option<String>,
 ) -> (Option<String>, Option<String>, crw_core::config::McpConfig) {
+    let given = cli_key.is_some();
+    let cli_key = crw_core::config::usable_api_key(cli_key);
+    if given && cli_key.is_none() {
+        // Never the value: this is still a key field.
+        tracing::warn!(
+            "CRW_API_KEY is empty or an unfilled placeholder and was ignored: set the variable, or write the key into the MCP config"
+        );
+    }
     let cfg = crw_core::config::AppConfig::load().ok();
     let mcp = cfg.as_ref().map(|c| c.mcp.clone()).unwrap_or_default();
     // `CRW_LOCAL` is the SDKs' "run the engine here, no cloud" opt-in, and they
@@ -1558,6 +1570,62 @@ mod tests {
         assert_eq!(url, None);
         assert_eq!(key, None);
         assert!(!mcp.hide_credits);
+    }
+
+    #[test]
+    fn resolve_credentials_ignores_an_unfilled_placeholder_key() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_crw_env();
+        let dir = ScratchConfigDir::new("placeholder");
+        let url = || Some("https://api.example".to_string());
+        for k in [
+            "${CRW_API_KEY}",
+            "$CRW_API_KEY",
+            "${env:CRW_API_KEY}",
+            "",
+            " ",
+        ] {
+            let (_, key, _) = resolve_client_credentials(url(), Some(k.into()));
+            assert_eq!(key, None, "{k:?}");
+        }
+        for k in ["crw_live_abc", "pa$$word", "$", "$2b$10$abc", "$secret"] {
+            let (_, key, _) = resolve_client_credentials(url(), Some(k.into()));
+            assert_eq!(key.as_deref(), Some(k));
+        }
+        // A key the user did store wins over the placeholder.
+        dir.write_config("[client]\napi_url = \"https://x.example\"\napi_key = \"cfg-key\"\n");
+        // The host sets it as an env var, which the config resolver reads too.
+        // SAFETY: serialized by ENV_LOCK.
+        unsafe { std::env::set_var("CRW_API_KEY", "${CRW_API_KEY}") };
+        let (_, key, _) = resolve_client_credentials(None, Some("${CRW_API_KEY}".into()));
+        clear_crw_env();
+        assert_eq!(key.as_deref(), Some("cfg-key"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_says_what_to_do() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (code, hint) in [(401, "Set CRW_API_KEY"), (402, "credits"), (500, "")] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", l.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let r = format!(
+                    "HTTP/1.1 {code} X\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{{\"error\":1}}"
+                );
+                let _ = s.write_all(r.as_bytes()).await;
+            });
+            let err = parse_response(reqwest::get(url).await.unwrap())
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("{\"error\":1}"),
+                "the server's own text stays: {err}"
+            );
+            assert!(err.contains(hint), "{err}");
+            assert_eq!(err.contains("will not help"), code != 500, "{err}");
+        }
     }
 
     // --- CRW_LOCAL forces embedded mode ---
