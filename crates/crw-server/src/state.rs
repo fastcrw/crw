@@ -880,6 +880,21 @@ impl AppState {
                                         reason,
                                     });
                                 }
+                                // A question nobody answered delivered nothing:
+                                // `/v1/scrape` fails it, so count it blocked here
+                                // and it is not billed.
+                                if d.block.is_none()
+                                    && req.formats.contains(&OutputFormat::Question)
+                                    && d.has_no_content(&req.formats)
+                                {
+                                    d.block = Some(crw_core::types::BlockOutcome {
+                                        vendor: crw_core::types::STRUCTURAL_FAILURE_VENDOR
+                                            .to_string(),
+                                        reason: d.warnings.first().cloned().unwrap_or_else(|| {
+                                            "the question was not answered".to_string()
+                                        }),
+                                    });
+                                }
                                 let blocked = d.block.is_some();
                                 // A wall loses its shell, as on `/v1/scrape`; an
                                 // origin error page, a refused PDF included, stays
