@@ -447,7 +447,11 @@ async fn parse_response(resp: reqwest::Response) -> Result<Value, String> {
     })?;
 
     if !status.is_success() {
-        return Err(format!("API error ({}): {}", status, truncate(&body, 500)));
+        return Err(crw_core::mcp::refusal_message(
+            status,
+            status.as_u16(),
+            truncate(&body, 500),
+        ));
     }
 
     serde_json::from_str(&body).map_err(|e| format!("invalid JSON response: {e}"))
@@ -678,6 +682,14 @@ fn resolve_client_credentials(
     cli_url: Option<String>,
     cli_key: Option<String>,
 ) -> (Option<String>, Option<String>, crw_core::config::McpConfig) {
+    let given = cli_key.is_some();
+    let cli_key = crw_core::config::usable_api_key(cli_key);
+    if given && cli_key.is_none() {
+        // Never the value: this is still a key field.
+        tracing::warn!(
+            "CRW_API_KEY is empty or an unfilled placeholder and was ignored: set the variable, or write the key into the MCP config"
+        );
+    }
     let cfg = crw_core::config::AppConfig::load().ok();
     let mcp = cfg.as_ref().map(|c| c.mcp.clone()).unwrap_or_default();
     // Same guard as the standalone `crw-mcp`, for the same reason: a

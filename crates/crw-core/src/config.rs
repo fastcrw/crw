@@ -33,6 +33,22 @@ pub struct AppConfig {
     pub web_bot_auth: WebBotAuthConfig,
 }
 
+/// The key to send, or `None` when it is empty or an unfilled placeholder. An
+/// MCP host that does not expand variables hands `${CRW_API_KEY}` over as text;
+/// sent as a key, it turned every call into a 401.
+pub fn usable_api_key(key: Option<String>) -> Option<String> {
+    let key = key?;
+    // `${NAME}` in any spelling, `$NAME` only in capitals: `$secret` may be a key.
+    let trimmed = key.trim();
+    let braced = trimmed.starts_with("${") && trimmed.ends_with('}');
+    let bare = trimmed.strip_prefix('$').is_some_and(|n| {
+        n.starts_with(|c: char| c.is_ascii_uppercase())
+            && n.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    });
+    (!trimmed.is_empty() && !braced && !bare).then_some(key)
+}
+
 /// The SDKs' truthiness rule for a flag-like env var, kept identical on
 /// purpose: present, and not `0` / `false` / `no` / empty once trimmed and
 /// lowercased. See `envTruthy` in `sdks/typescript/src/client.ts` and
@@ -2323,7 +2339,7 @@ impl AppConfig {
         if let Some(api_url) = non_empty_trimmed_env("CRW_API_URL") {
             app.client.api_url = Some(api_url);
         }
-        if let Some(api_key) = non_empty_trimmed_env("CRW_API_KEY") {
+        if let Some(api_key) = usable_api_key(non_empty_trimmed_env("CRW_API_KEY")) {
             app.client.api_key = Some(api_key);
         }
 

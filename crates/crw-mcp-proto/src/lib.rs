@@ -72,6 +72,23 @@ pub const EXTRACT_TOOLS: &[&str] = &[
     "crw_cancel_extract",
 ];
 
+// --- REST refusals, shared by the two stdio proxies ---
+
+/// The tool error for a REST call the server refused. A missing key and spent
+/// credits do not change on a repeat, so the text says that and the next step.
+pub fn refusal_message(status: impl std::fmt::Display, code: u16, body: &str) -> String {
+    let next = match code {
+        401 => {
+            " The API key is missing or not valid, and repeating the call will not help. Set CRW_API_KEY in the MCP config; keys for the hosted service are at https://fastcrw.com/dashboard."
+        }
+        402 => {
+            " Repeating the call will not help until the account has credits or a plan that includes this."
+        }
+        _ => "",
+    };
+    format!("API error ({status}): {body}{next}")
+}
+
 // --- JSON-RPC types ---
 
 #[derive(Deserialize)]
