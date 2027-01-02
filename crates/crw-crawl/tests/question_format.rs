@@ -40,6 +40,10 @@ fn http_renderer() -> Arc<FallbackRenderer> {
 
 /// An HTTP tier plus one browser tier that always lands on `rendered`.
 fn js_renderer(rendered: &str) -> Arc<FallbackRenderer> {
+    js_renderer_with(rendered, false)
+}
+
+fn js_renderer_with(rendered: &str, truncated: bool) -> Arc<FallbackRenderer> {
     allow_loopback();
     let mut cfg = RendererConfig {
         mode: RendererMode::None,
@@ -50,7 +54,7 @@ fn js_renderer(rendered: &str) -> Arc<FallbackRenderer> {
         name: "chrome",
         status_code: 200,
         html: rendered.to_string(),
-        truncated: false,
+        truncated,
         budget_settled: false,
     }) as Arc<dyn PageFetcher>;
     Arc::new(
@@ -415,4 +419,34 @@ async fn upload_path_refuses_a_question_without_text() {
         .unwrap_err();
     assert!(matches!(err, CrwError::InvalidRequest(_)), "{err:?}");
     assert!(calls(&llm).await.is_empty());
+}
+
+// new: the browser ran out of its navigation budget with the page already read.
+// The answer is the content, so the request must not end as a timeout.
+#[tokio::test]
+async fn a_truncated_render_with_text_answers_the_question() {
+    let (_o, url) = origin(200, "text/html", PAGE.as_bytes()).await;
+    for extra in [None, Some(OutputFormat::Summary)] {
+        let llm = provider("29 USD").await;
+        let mut formats = vec![OutputFormat::Question];
+        formats.extend(extra);
+        let mut q = req(&url, formats, Some(Q));
+        q.render_js = Some(true);
+        let d = run(&q, &js_renderer_with(PAGE, true), &llm_cfg(&llm))
+            .await
+            .expect("the page was read, so this is not a timeout");
+        assert_eq!(d.answer.as_deref(), Some("29 USD"));
+        assert_eq!(d.markdown, None, "markdown was not asked for");
+        assert!(d.truncated);
+    }
+
+    // guard: nothing read at all is still a timeout, never a billed blank.
+    let llm = provider("29 USD").await;
+    let mut q = req(&url, vec![OutputFormat::Question], Some(Q));
+    q.render_js = Some(true);
+    let blank = "<html><body></body></html>";
+    let err = run(&q, &js_renderer_with(blank, true), &llm_cfg(&llm))
+        .await
+        .expect_err("an empty truncated render has no answer");
+    assert!(matches!(err, CrwError::Timeout(_)), "got {err:?}");
 }

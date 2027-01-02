@@ -1789,16 +1789,6 @@ async fn scrape_url_inner(
         crate::question::run_question_leg(&mut data, req, llm, Some(deadline)).await?;
     }
 
-    // `summary` and `question` read markdown that is computed internally when
-    // the caller did not ask for it; strip it once both legs have run. Gated on
-    // `unusable` like the legs, so a summary-only 404 keeps its markdown.
-    if (formats_include_summary(&req.formats) || formats_include_question(&req.formats))
-        && !unusable
-        && !req.formats.contains(&OutputFormat::Markdown)
-    {
-        data.markdown = None;
-    }
-
     // Drain the per-request debug sink into ScrapeData. The sink is the
     // last shared owner at this point — extract() returned, dropping its
     // clone — so try_unwrap should succeed; if a stray clone is alive we
@@ -1953,6 +1943,17 @@ async fn scrape_url_inner(
             // their `timeout` had been ignored.
             return Err(crw_core::error::CrwError::Timeout(deadline.requested_ms()));
         }
+    }
+
+    // `summary` and `question` read markdown that is computed internally when
+    // the caller did not ask for it; strip it once both legs have run and
+    // the empty-render check above has read it. Gated on `unusable` like the
+    // legs, so a summary-only 404 keeps its markdown.
+    if (formats_include_summary(&req.formats) || formats_include_question(&req.formats))
+        && !unusable
+        && !req.formats.contains(&OutputFormat::Markdown)
+    {
+        data.markdown = None;
     }
 
     // Past the last decision that reads `data.truncated` (the refund above): a
