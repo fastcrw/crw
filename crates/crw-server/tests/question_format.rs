@@ -309,6 +309,37 @@ async fn batch_documents_carry_the_answer() {
     assert_eq!(docs[0]["answer"], "29 USD per month", "{}", docs[0]);
 }
 
+/// The billing count is `completed - blocked`, so an unanswered question has to
+/// be counted blocked: the same page fails on `/v1/scrape`.
+#[tokio::test]
+async fn a_batch_page_whose_question_failed_is_counted_blocked() {
+    let (_mock, url) = upstream().await;
+    let broken_model = MockServer::start().await;
+    let s = app(Some(&broken_model.uri()));
+    for (formats, blocked) in [
+        (json!(["question"]), 1),
+        (json!(["question", "markdown"]), 0),
+    ] {
+        let (_, body) = post(
+            &s,
+            "/v1/batch/scrape",
+            json!({"urls": [url], "formats": formats, "question": "How much is Pro?"}),
+        )
+        .await;
+        let id = body["id"].as_str().unwrap().to_string();
+        let mut job = Value::Null;
+        for _ in 0..200 {
+            job = s.get(&format!("/v1/batch/scrape/{id}")).await.json();
+            if job["status"] == "completed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(job["completed"], 1, "{job}");
+        assert_eq!(job["blocked"].as_u64().unwrap_or(0), blocked, "{job}");
+    }
+}
+
 #[tokio::test]
 async fn crawl_and_search_refuse_the_question_format() {
     let (mock, url) = upstream().await;
