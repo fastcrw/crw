@@ -2,6 +2,15 @@
 
 All notable changes to CRW are documented here.
 
+## [0.62.3](https://github.com/fastcrw/crw/compare/v0.62.2...v0.62.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **batch:** do not count an unanswered question as a delivered page ([43b922b](https://github.com/fastcrw/crw/commit/43b922bfefbf2d147d9860af47f9c1b849fd5732))
+* **mcp:** say what to do when a call is refused ([e2c83ed](https://github.com/fastcrw/crw/commit/e2c83edd6b4152b596c7f712575b64f255e8aa06))
+* **scrape:** answer a question on a page whose render was cut short ([a4b561d](https://github.com/fastcrw/crw/commit/a4b561d9f2a95c1d110257c18bf1f1ea504dc2c5))
+
 ## [0.62.2](https://github.com/fastcrw/crw/compare/v0.62.1...v0.62.2) (2027-01-01)
 
 
